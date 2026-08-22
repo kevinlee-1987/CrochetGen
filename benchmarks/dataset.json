@@ -1,0 +1,191 @@
+{
+  "schemaVersion": "0.1.0",
+  "generator": {
+    "script": "scripts/generate-benchmark-models.mjs",
+    "longitudes": 24,
+    "latitudes": 16,
+    "normalization": "bounding-box diagonal equals 2.0 model units"
+  },
+  "models": [
+    {
+      "id": "sphere",
+      "path": "benchmarks/models/sphere.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "egg",
+      "path": "benchmarks/models/egg.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "drop",
+      "path": "benchmarks/models/drop.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "ellipsoid-tall",
+      "path": "benchmarks/models/ellipsoid-tall.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "ellipsoid-wide",
+      "path": "benchmarks/models/ellipsoid-wide.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "ellipsoid-flat",
+      "path": "benchmarks/models/ellipsoid-flat.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "pear",
+      "path": "benchmarks/models/pear.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "lemon",
+      "path": "benchmarks/models/lemon.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "capsule",
+      "path": "benchmarks/models/capsule.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "rounded-cone",
+      "path": "benchmarks/models/rounded-cone.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "acorn",
+      "path": "benchmarks/models/acorn.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "onion",
+      "path": "benchmarks/models/onion.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "plum",
+      "path": "benchmarks/models/plum.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "pumpkin",
+      "path": "benchmarks/models/pumpkin.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "ribbed-ovoid",
+      "path": "benchmarks/models/ribbed-ovoid.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "waisted-gourd",
+      "path": "benchmarks/models/waisted-gourd.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "snowman",
+      "path": "benchmarks/models/snowman.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "tilted-ovoid",
+      "path": "benchmarks/models/tilted-ovoid.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "bean",
+      "path": "benchmarks/models/bean.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "bell",
+      "path": "benchmarks/models/bell.stl",
+      "expectedSupport": "supported",
+      "triangles": 720
+    },
+    {
+      "id": "open-triangle",
+      "path": "benchmarks/unsupported/open-triangle.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "open edges"
+    },
+    {
+      "id": "open-box",
+      "path": "benchmarks/unsupported/open-box.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "open edges"
+    },
+    {
+      "id": "two-components",
+      "path": "benchmarks/unsupported/two-components.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "multiple connected components"
+    },
+    {
+      "id": "torus",
+      "path": "benchmarks/unsupported/torus.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "through-hole topology"
+    },
+    {
+      "id": "degenerate-collinear",
+      "path": "benchmarks/unsupported/degenerate-collinear.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "zero-area triangle"
+    },
+    {
+      "id": "degenerate-repeated",
+      "path": "benchmarks/unsupported/degenerate-repeated.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "zero-area triangle"
+    },
+    {
+      "id": "non-manifold-edge",
+      "path": "benchmarks/unsupported/non-manifold-edge.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "non-manifold edge"
+    },
+    {
+      "id": "inconsistent-winding",
+      "path": "benchmarks/unsupported/inconsistent-winding.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "inconsistent face winding"
+    },
+    {
+      "id": "empty",
+      "path": "benchmarks/unsupported/empty.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "invalid STL"
+    },
+    {
+      "id": "triangle-limit",
+      "path": "benchmarks/unsupported/triangle-limit.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "triangle limit"
+    }
+  ]
+}

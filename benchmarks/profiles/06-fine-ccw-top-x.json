@@ -1,0 +1,10 @@
+{
+  "auto_l": false,
+  "l": 0.0333333333,
+  "seed_mode": "point",
+  "dir": "ccw",
+  "seed_axis": [0.0, 0.0, 1.0],
+  "seed_dir": [1.0, 0.0, 0.0],
+  "debug": false,
+  "verbosity_level": 0
+}

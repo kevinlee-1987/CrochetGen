@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "0.1.0",
+  "generatedAt": "2026-08-21T16:32:06.139Z",
+  "passed": 10,
+  "total": 10,
+  "results": [
+    {
+      "id": "open-triangle",
+      "expectedReason": "open edges",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 63,
+      "reason": "unsupported STL topology: found 3 open edges; provide a closed watertight mesh"
+    },
+    {
+      "id": "open-box",
+      "expectedReason": "open edges",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 61,
+      "reason": "unsupported STL topology: found 4 open edges; provide a closed watertight mesh"
+    },
+    {
+      "id": "two-components",
+      "expectedReason": "multiple connected components",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 66,
+      "reason": "unsupported STL topology: found 2 connected components; provide one closed body"
+    },
+    {
+      "id": "torus",
+      "expectedReason": "through-hole topology",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 72,
+      "reason": "unsupported STL through-hole topology: Euler characteristic 0; expected 2 for a sphere-like body"
+    },
+    {
+      "id": "degenerate-collinear",
+      "expectedReason": "zero-area triangle",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 65,
+      "reason": "unsupported STL geometry: found 1 degenerate triangle with zero area"
+    },
+    {
+      "id": "degenerate-repeated",
+      "expectedReason": "zero-area triangle",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 63,
+      "reason": "unsupported STL geometry: found 1 degenerate triangle with zero area"
+    },
+    {
+      "id": "non-manifold-edge",
+      "expectedReason": "non-manifold edge",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 73,
+      "reason": "unsupported STL topology: found 1 non-manifold edge; each edge must belong to exactly two faces"
+    },
+    {
+      "id": "inconsistent-winding",
+      "expectedReason": "inconsistent face winding",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 74,
+      "reason": "unsupported STL orientation: found inconsistent face winding across 3 edges"
+    },
+    {
+      "id": "empty",
+      "expectedReason": "invalid STL",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 67,
+      "reason": "invalid ASCII STL: expected three vertices per facet"
+    },
+    {
+      "id": "triangle-limit",
+      "expectedReason": "triangle limit",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "elapsedMs": 68,
+      "reason": "STL exceeds the 50000 triangle limit"
+    }
+  ]
+}

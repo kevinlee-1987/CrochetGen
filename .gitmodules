@@ -1,0 +1,4 @@
+[submodule "vendor/crochetparade-remesher"]
+	path = vendor/crochetparade-remesher
+	url = https://github.com/stassev/CrochetPARADE_Remesher.git
+

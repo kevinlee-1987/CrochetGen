@@ -1,0 +1,22 @@
+{
+  "auto_l": true,
+  "seed_mode": "point",
+  "debug": false,
+  "verbosity_level": 0,
+  "crochetgen": {
+    "candidate_profiles": [
+      {
+        "id": "reverse-direction",
+        "overrides": {
+          "dir": "cw"
+        }
+      },
+      {
+        "id": "opposite-pole",
+        "overrides": {
+          "seed_axis": [0.0, 0.0, -1.0]
+        }
+      }
+    ]
+  }
+}

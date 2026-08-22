@@ -1,0 +1,17 @@
+{
+  "name": "crochetgen-poc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "benchmark:models": "node scripts/generate-benchmark-models.mjs",
+    "benchmark:phase0": "node scripts/run-phase0-benchmark.mjs",
+    "benchmark:supported": "node scripts/run-supported-default-benchmark.mjs",
+    "benchmark:unsupported-models": "node scripts/generate-unsupported-models.mjs",
+    "benchmark:topology": "node scripts/run-topology-rejection-benchmark.mjs"
+  }
+}
