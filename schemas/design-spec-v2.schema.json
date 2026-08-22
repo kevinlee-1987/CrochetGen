@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crochetgen.local/schemas/design-spec-v2.schema.json",
+  "title": "CrochetGen DesignSpec v2",
+  "description": "Versioned, structured design intent for a CrochetGen creative project.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "revision",
+    "name",
+    "promptSummary",
+    "targetDimensionsMm",
+    "style",
+    "pose",
+    "difficulty",
+    "palette",
+    "parts",
+    "accessories",
+    "fieldSources",
+    "status",
+    "createdAt",
+    "confirmedAt"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "2.0.0" },
+    "projectId": { "type": "string", "format": "uuid" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "promptSummary": { "type": "string", "maxLength": 2000 },
+    "targetDimensionsMm": { "$ref": "#/$defs/projectDimensions" },
+    "style": {
+      "type": "array",
+      "maxItems": 12,
+      "items": { "type": "string", "minLength": 1, "maxLength": 40 }
+    },
+    "pose": { "type": "string", "maxLength": 80 },
+    "difficulty": {
+      "enum": ["unspecified", "beginner", "intermediate", "advanced"]
+    },
+    "palette": {
+      "type": "array",
+      "maxItems": 24,
+      "items": { "$ref": "#/$defs/color" }
+    },
+    "parts": {
+      "type": "array",
+      "maxItems": 24,
+      "items": { "$ref": "#/$defs/part" }
+    },
+    "accessories": {
+      "type": "array",
+      "maxItems": 50,
+      "items": { "$ref": "#/$defs/accessory" }
+    },
+    "fieldSources": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": ["user-entered", "ai-suggested", "user-confirmed"]
+      }
+    },
+    "status": { "enum": ["draft", "confirmed"] },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "confirmedAt": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string", "format": "date-time" }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "draft" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": { "confirmedAt": { "type": "null" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "confirmed" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": { "confirmedAt": { "type": "string", "format": "date-time" } }
+      }
+    }
+  ],
+  "$defs": {
+    "nullableDimension": {
+      "type": ["number", "null"],
+      "minimum": 10,
+      "maximum": 2000
+    },
+    "projectDimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["height", "width", "depth"],
+      "properties": {
+        "height": { "$ref": "#/$defs/nullableDimension" },
+        "width": { "$ref": "#/$defs/nullableDimension" },
+        "depth": { "$ref": "#/$defs/nullableDimension" }
+      }
+    },
+    "partDimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "z"],
+      "properties": {
+        "x": { "$ref": "#/$defs/nullableDimension" },
+        "y": { "$ref": "#/$defs/nullableDimension" },
+        "z": { "$ref": "#/$defs/nullableDimension" }
+      }
+    },
+    "color": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "hex"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hex": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        }
+      }
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "quantity",
+        "targetDimensionsMm",
+        "mainAxis",
+        "startSide",
+        "paletteId",
+        "construction"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "quantity": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "targetDimensionsMm": { "$ref": "#/$defs/partDimensions" },
+        "mainAxis": {
+          "type": ["string", "null"],
+          "enum": ["x", "y", "z", null]
+        },
+        "startSide": {
+          "type": ["string", "null"],
+          "enum": ["positive", "negative", null]
+        },
+        "paletteId": { "type": ["string", "null"] },
+        "construction": { "enum": ["crochet", "accessory"] }
+      }
+    },
+    "accessory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "quantity", "specification"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,39}$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "quantity": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "specification": { "type": "string", "maxLength": 200 }
+      }
+    }
+  }
+}
