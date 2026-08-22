@@ -270,9 +270,15 @@ tbody tr:hover { background: rgba(255,255,255,0.035); }
 tbody tr[data-selected="true"] { background: rgba(215,101,76,0.12); box-shadow: inset 3px 0 0 var(--coral); }
 tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 
-.downloads { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.export-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.downloads { display: flex; flex: 1; flex-wrap: wrap; gap: 8px; }
 .downloads a { padding: 10px 12px; border: 1px solid rgba(255,255,255,0.18); border-radius: 9px; color: var(--white); text-decoration: none; font-size: 12px; }
 .downloads a:hover { border-color: var(--coral); background: rgba(215,101,76,0.13); }
+.pdf-export { padding: 10px 13px; border: 1px solid var(--coral); border-radius: 9px; color: var(--white); background: rgba(215,101,76,0.2); font-size: 12px; cursor: pointer; }
+.pdf-export:hover { background: rgba(215,101,76,0.32); }
+.pdf-export:disabled { opacity: 0.55; cursor: wait; }
+.pdf-export-status { margin-top: 8px; min-height: 16px; color: #969b92; font-size: 10px; }
+.pdf-export-status.error { color: #ffb3a4; }
 .feedback-section { margin-top: 24px; padding-top: 22px; border-top: 1px solid rgba(255,255,255,0.12); }
 .feedback-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .feedback-heading > div { display: flex; align-items: center; gap: 12px; }

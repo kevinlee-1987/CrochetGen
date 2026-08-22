@@ -147,7 +147,11 @@
               <tbody id="round-list"></tbody>
             </table>
           </div>
-          <nav id="downloads" class="downloads" aria-label="结果下载"></nav>
+          <div class="export-bar">
+            <nav id="downloads" class="downloads" aria-label="结果下载"></nav>
+            <button id="pdf-export" class="pdf-export" type="button">导出 A4 PDF ↓</button>
+          </div>
+          <div id="pdf-export-status" class="pdf-export-status" aria-live="polite">PDF 将在当前浏览器本地生成，不上传模型或图纸。</div>
 
           <section class="feedback-section" aria-labelledby="feedback-title">
             <div class="feedback-heading">

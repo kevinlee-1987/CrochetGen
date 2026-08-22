@@ -1,4 +1,5 @@
 import { mountPreview } from "/preview.js";
+import { downloadPatternPdf } from "/pdf-export.js";
 
 const form = document.querySelector("#generation-form");
 const modelInput = document.querySelector("#model-input");
@@ -12,6 +13,8 @@ const summary = document.querySelector("#pattern-summary");
 const normalizationNote = document.querySelector("#normalization-note");
 const roundList = document.querySelector("#round-list");
 const downloads = document.querySelector("#downloads");
+const pdfExportButton = document.querySelector("#pdf-export");
+const pdfExportStatus = document.querySelector("#pdf-export-status");
 const feedbackForm = document.querySelector("#physical-feedback-form");
 const feedbackSubmit = document.querySelector("#feedback-submit");
 const feedbackSummary = document.querySelector("#feedback-summary");
@@ -35,6 +38,7 @@ let previewController = null;
 let previewLoadToken = 0;
 let selectedPreviewMode = "overlay";
 let renderedPattern = null;
+let renderedPreviewDescriptor = null;
 let selectedRoundIndex = 0;
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -102,6 +106,7 @@ function clearPreview() {
   previewLoadToken += 1;
   previewController?.destroy();
   previewController = null;
+  renderedPreviewDescriptor = null;
   previewCanvas.hidden = false;
   previewFallback.hidden = true;
   geometrySummary.replaceChildren();
@@ -254,6 +259,7 @@ async function renderPreview(job, pattern) {
   try {
     const descriptor = await responseJson(await fetch(job.preview.url, { cache: "no-store" }));
     if (token !== previewLoadToken || selectedJobId !== job.id) return;
+    renderedPreviewDescriptor = descriptor;
     renderGeometrySummary(descriptor, pattern);
     previewController = await mountPreview({
       descriptor,
@@ -476,15 +482,21 @@ function renderPattern(job, pattern) {
     "pattern-zh.md": "中文图纸",
     "crochetgen-pattern.json": "Pattern JSON",
     "pattern-validation.json": "验证报告",
-    "manifest.json": "生成清单"
+    "manifest.json": "生成清单",
+    "crochetgen-project.json": "项目 JSON"
   };
-  downloads.replaceChildren(...job.files.map((file) => {
+  const exportFiles = [...job.files];
+  if (job.exports?.projectJson) exportFiles.push(job.exports.projectJson);
+  downloads.replaceChildren(...exportFiles.map((file) => {
     const link = document.createElement("a");
     link.href = file.url;
     link.textContent = `${labels[file.name] ?? file.name} ↓`;
     link.download = file.name;
     return link;
   }));
+  pdfExportButton.disabled = false;
+  pdfExportStatus.classList.remove("error");
+  pdfExportStatus.textContent = "PDF 将在当前浏览器本地生成，不上传模型或图纸。";
 }
 
 async function renderCompletedJob(job) {
@@ -500,6 +512,29 @@ async function renderCompletedJob(job) {
 
 feedbackForm.addEventListener("change", (event) => {
   if (event.target.name === "outcome") syncMeasurementRequirements();
+});
+
+pdfExportButton.addEventListener("click", async () => {
+  if (!renderedJob || !renderedPattern) return;
+  pdfExportButton.disabled = true;
+  pdfExportStatus.classList.remove("error");
+  pdfExportStatus.textContent = "正在排版并生成 A4 PDF…";
+  try {
+    if (!renderedPreviewDescriptor && renderedJob.preview?.url) {
+      renderedPreviewDescriptor = await responseJson(await fetch(renderedJob.preview.url, { cache: "no-store" }));
+    }
+    const result = await downloadPatternPdf({
+      job: renderedJob,
+      pattern: renderedPattern,
+      preview: renderedPreviewDescriptor
+    });
+    pdfExportStatus.textContent = `PDF 已生成 · ${result.pageCount} 页 · ${(result.blob.size / 1024 / 1024).toFixed(2)} MB`;
+  } catch (error) {
+    pdfExportStatus.classList.add("error");
+    pdfExportStatus.textContent = `PDF 生成失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    pdfExportButton.disabled = false;
+  }
 });
 
 feedbackForm.addEventListener("submit", async (event) => {

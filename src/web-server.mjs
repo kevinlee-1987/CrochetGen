@@ -13,6 +13,7 @@ const indexPath = path.join(projectRoot, "web", "index.html");
 const stylePath = path.join(projectRoot, "web", "app.css");
 const scriptPath = path.join(projectRoot, "web", "app.js");
 const previewScriptPath = path.join(projectRoot, "web", "preview.js");
+const pdfExportScriptPath = path.join(projectRoot, "web", "pdf-export.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
 const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
 const packageMetadata = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
@@ -65,6 +66,14 @@ function publicJob(job) {
     preview: job.status === "succeeded"
       ? { url: `/api/jobs/${job.id}/preview` }
       : null,
+    exports: job.status === "succeeded"
+      ? {
+        projectJson: {
+          name: "crochetgen-project.json",
+          url: `/api/jobs/${job.id}/export/project.json`
+        }
+      }
+      : null,
     files: job.status === "succeeded"
       ? [...DOWNLOADS.keys()].map((name) => ({
         name,
@@ -116,6 +125,43 @@ async function previewDescriptor(job) {
         }))
       }
     }
+  };
+}
+
+async function projectExport(job) {
+  const [pattern, validation, preview] = await Promise.all([
+    readFile(path.join(job.resultPath, "crochetgen-pattern.json"), "utf8").then(JSON.parse),
+    readFile(path.join(job.resultPath, "pattern-validation.json"), "utf8").then(JSON.parse),
+    previewDescriptor(job)
+  ]);
+  return {
+    schemaVersion: "1.0.0",
+    projectId: job.id,
+    resultVersion: job.id,
+    createdAt: job.createdAt,
+    generatorVersion: job.provenance?.generatorVersion ?? GENERATOR_VERSION,
+    input: {
+      fileName: job.fileName,
+      format: "stl",
+      sha256: job.provenance?.inputSha256 ?? null
+    },
+    parameters: {
+      ...job.parameters,
+      mainAxis: preview.geometry.axis.vector,
+      material: null,
+      hook: null
+    },
+    pattern,
+    rounds: pattern.rounds.map((round, index) => ({
+      ...round,
+      spatialIndex: {
+        axis: "main",
+        normalizedAxisPercent: Math.round((((index + 0.5) / pattern.rounds.length) * 100) * 100) / 100
+      }
+    })),
+    validation,
+    warnings: pattern.warnings ?? [],
+    geometry: preview.geometry
   };
 }
 
@@ -570,6 +616,10 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
         send(response, 200, await readFile(previewScriptPath, "utf8"), "text/javascript");
         return;
       }
+      if (request.method === "GET" && url.pathname === "/pdf-export.js") {
+        send(response, 200, await readFile(pdfExportScriptPath, "utf8"), "text/javascript");
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/jobs") {
         sendJson(response, 200, await listJobs(jobs, dataDir));
         return;
@@ -586,6 +636,16 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
         }
         const job = await createJob({ dataDir, jobs, generationEnv, upload });
         sendJson(response, 202, publicJob(job));
+        return;
+      }
+      const projectExportMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/export\/project\.json$/);
+      if (request.method === "GET" && projectExportMatch) {
+        const job = await resolveJob(jobs, dataDir, projectExportMatch[1]);
+        if (!job || job.status !== "succeeded") {
+          sendJson(response, 404, { error: "project export not found" });
+          return;
+        }
+        sendJson(response, 200, await projectExport(job));
         return;
       }
       const feedbackMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/feedback$/);

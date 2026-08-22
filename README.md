@@ -72,6 +72,12 @@ Synchronized pattern views
   - mouse, touch, and keyboard round navigation
         |
         v
+Local export package
+  - printable A4 PDF generated entirely in the browser
+  - traceable project JSON binding pattern, validation, geometry, and provenance
+  - fail-closed export visibility for unsuccessful jobs
+        |
+        v
 Optional physical-trial feedback
   - bound to the immutable job result fingerprint
   - actual width/height and problematic rounds
@@ -142,6 +148,8 @@ Open `http://127.0.0.1:4173`. The page supports:
 - a local generation history that reopens prior result versions and exposes input/generator/Schema provenance;
 - an interactive original/generated/overlay geometric preview with round guides and axial error warnings;
 - a two-dimensional MR/sc/inc/dec symbol chart synchronized with the text row and three-dimensional round guide;
+- a browser-local printable A4 PDF with metadata, warnings, glossary, rounds, symbols, and finishing instructions;
+- a deterministic project JSON export binding input hash, parameters, Pattern JSON, spatial round indices, validation, and geometry;
 - recovery of the last browser job after refresh or local server restart.
 
 Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed result files are downloadable; uploaded models, generated configs, logs, and arbitrary paths are not exposed through the HTTP API. The server binds to `127.0.0.1` by default. Do not set `CROCHETGEN_HOST` to a public interface without adding authentication, authorization, retention controls, and production-grade process isolation.
@@ -165,6 +173,8 @@ The smoke command uses synthetic 50 mm measurements in a temporary job to verify
 The Web preview renders the uploaded STL and generated patch locally without a third-party viewer dependency. Its round guides are geometric approximations, and the page falls back to the numeric error summary if WebGL or an asset is unavailable. See [Geometric preview v1](docs/geometric-preview-v1.md).
 
 The two-dimensional chart reads the validated Pattern JSON tokens directly and uses a visible US-terminology legend. Selecting a round synchronizes the symbol row, text row, axial position track, and highlighted WebGL guide. See [Two-dimensional symbol chart v1](docs/symbol-chart-v1.md).
+
+The A4 PDF is rendered locally in the browser and embeds each page as an image so Chinese text and crochet symbols need no external font service. Successful jobs also expose a deterministic `crochetgen-project.json`; failed jobs expose neither ready-to-trial export. See [PDF and project JSON export v1](docs/export-v1.md).
 
 The optional `crochetgen.candidate_profiles` array in the config defines at most seven bounded fallback attempts. Each item has an `id` and shallow `overrides` for Remesher settings. CrochetGen tries them in order only when the baseline is rejected, records every attempt in `manifest.json`, and publishes the first fully validated candidate. `configs/phase0-default.json` currently uses the data-backed direction and opposite-pole fallbacks.
 
@@ -252,4 +262,5 @@ This currently covers fourteen deterministic cases and requires every case to ex
 - [Local job history v1](docs/local-job-history-v1.md)
 - [Geometric preview v1](docs/geometric-preview-v1.md)
 - [Two-dimensional symbol chart v1](docs/symbol-chart-v1.md)
+- [PDF and project JSON export v1](docs/export-v1.md)
 - [Pinned upstream](UPSTREAM.md)

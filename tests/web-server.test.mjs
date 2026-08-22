@@ -53,19 +53,24 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /role="listbox"/);
     assert.match(html, /US terminology/);
     assert.match(html, /×N 表示同一符号连续重复 N 次/);
+    assert.match(html, /id="pdf-export"/);
+    assert.match(html, /id="pdf-export-status"/);
     assert.match(html, /aria-live="polite"/);
 
-    const [styleResponse, scriptResponse, previewScriptResponse] = await Promise.all([
+    const [styleResponse, scriptResponse, previewScriptResponse, pdfScriptResponse] = await Promise.all([
       fetch(`${baseUrl}/app.css`),
       fetch(`${baseUrl}/app.js`),
-      fetch(`${baseUrl}/preview.js`)
+      fetch(`${baseUrl}/preview.js`),
+      fetch(`${baseUrl}/pdf-export.js`)
     ]);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);
+    assert.equal(pdfScriptResponse.status, 200);
     assert.match(styleResponse.headers.get("content-type"), /^text\/css/);
     assert.match(scriptResponse.headers.get("content-type"), /^text\/javascript/);
     assert.match(previewScriptResponse.headers.get("content-type"), /^text\/javascript/);
+    assert.match(pdfScriptResponse.headers.get("content-type"), /^text\/javascript/);
     const script = await scriptResponse.text();
     assert.match(script, /\/api\/jobs/);
     assert.match(script, /\/feedback/);
@@ -73,6 +78,7 @@ test("local web app serves the upload workflow", async () => {
     assert.match(script, /mountPreview/);
     assert.match(script, /crochetgen\.activeJobId/);
     assert.match(await previewScriptResponse.text(), /WebGL/);
+    assert.match(await pdfScriptResponse.text(), /application\/pdf/);
   } finally {
     await close(server);
   }
@@ -120,6 +126,12 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     assert.deepEqual(job.preview, {
       url: `/api/jobs/${created.id}/preview`
     });
+    assert.deepEqual(job.exports, {
+      projectJson: {
+        name: "crochetgen-project.json",
+        url: `/api/jobs/${created.id}/export/project.json`
+      }
+    });
     assert.deepEqual(job.files.map(({ name }) => name).sort(), [
       "crochetgen-pattern.json",
       "manifest.json",
@@ -155,6 +167,44 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     assert.equal(preview.geometry.axis.binCount, 20);
     assert.equal(preview.geometry.axis.bins.length, 20);
     assert.equal(typeof preview.geometry.symmetric.p95Percent, "number");
+
+    const projectExportResponse = await fetch(`${baseUrl}${job.exports.projectJson.url}`);
+    const projectExportText = await projectExportResponse.text();
+    assert.equal(projectExportResponse.status, 200, projectExportText);
+    assert.match(projectExportResponse.headers.get("content-type"), /^application\/json/);
+    const projectExport = JSON.parse(projectExportText);
+    assert.equal(projectExport.schemaVersion, "1.0.0");
+    assert.equal(projectExport.projectId, created.id);
+    assert.equal(projectExport.resultVersion, created.id);
+    assert.equal(projectExport.generatorVersion, "0.1.0");
+    assert.equal(projectExport.input.fileName, "sphere.stl");
+    assert.equal(projectExport.input.format, "stl");
+    assert.equal(
+      projectExport.input.sha256,
+      "31bcafb42c6b82c4c2248fd7b42256ebe007af1cca00af5c2089bbd380b96b0f"
+    );
+    assert.deepEqual(projectExport.parameters, {
+      targetLongestMm: 50,
+      stitchesPer10cm: 20,
+      roundsPer10cm: 22,
+      mainAxis: [0, 0, 1],
+      material: null,
+      hook: null
+    });
+    assert.equal(projectExport.pattern.terminology, "US");
+    assert.equal(projectExport.pattern.rounds.length, 1);
+    assert.equal(projectExport.rounds.length, projectExport.pattern.rounds.length);
+    assert.deepEqual(projectExport.rounds[0].spatialIndex, {
+      axis: "main",
+      normalizedAxisPercent: 50
+    });
+    assert.deepEqual(projectExport.warnings, projectExport.pattern.warnings);
+    assert.equal(projectExport.validation.status, "pass");
+    assert.equal(projectExport.geometry.symmetric.p95Percent, preview.geometry.symmetric.p95Percent);
+    assert.equal(
+      await (await fetch(`${baseUrl}${job.exports.projectJson.url}`)).text(),
+      projectExportText
+    );
 
     const [sourceAsset, generatedAsset, bufferAsset] = await Promise.all([
       fetch(`${baseUrl}${preview.assets.original}`),
@@ -293,9 +343,14 @@ test("invalid uploaded geometry becomes a readable failed job", async () => {
     }
     assert.equal(job.status, "failed");
     assert.equal(job.preview, null);
+    assert.equal(job.exports, null);
     assert.match(job.error, /不是有效的 STL/);
     assert.match(job.error, /重新导出/);
     assert.deepEqual(job.files, []);
+    assert.equal(
+      (await fetch(`${baseUrl}/api/jobs/${created.id}/export/project.json`)).status,
+      404
+    );
   } finally {
     await close(server);
   }
