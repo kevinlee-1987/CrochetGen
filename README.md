@@ -4,6 +4,8 @@ CrochetGen is a research project that evaluates whether a constrained 3D model c
 
 The current deliverable is a fail-closed command-line adapter, not the final product UI.
 
+It also includes a localhost-only Web MVP for the self-use research workflow. This is not an authenticated or internet-facing deployment.
+
 ## Current architecture
 
 ```text
@@ -98,6 +100,32 @@ Success produces:
 - validator diagnostic artifacts
 
 Any failed gate returns a non-zero exit code and publishes no candidate directory.
+
+## Run the local Web MVP
+
+Build the pinned Remesher first, then start the local server:
+
+```powershell
+npm.cmd start
+```
+
+Open `http://127.0.0.1:4173`. The page supports:
+
+- STL upload up to 25 MB;
+- target longest dimension from 50–500 mm;
+- separate horizontal and vertical gauge values;
+- asynchronous generation status and actionable failure messages;
+- validated round-by-round pattern display;
+- downloads for Chinese Markdown, Pattern JSON, validation report, and manifest;
+- recovery of the last browser job after refresh or local server restart.
+
+Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed result files are downloadable; uploaded models, generated configs, logs, and arbitrary paths are not exposed through the HTTP API. The server binds to `127.0.0.1` by default. Do not set `CROCHETGEN_HOST` to a public interface without adding authentication, authorization, retention controls, and production-grade process isolation.
+
+Run a real Remesher sphere upload through the HTTP boundary with:
+
+```powershell
+npm.cmd run smoke:web
+```
 
 `stitch-report.json` derives round counts and parent/child coverage from the CrochetPARADE validator's base graph. Explicit `sk` instructions count as consumed previous-round stitches; they do not excuse a current-round stitch without a parent connection.
 

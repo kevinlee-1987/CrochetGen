@@ -16,7 +16,7 @@
 |---|---|
 | Remesher locked dependency build | Pass |
 | Remesher upstream unit tests | Pass: 4/4 |
-| CrochetGen automated tests | Pass: 27/27 |
+| CrochetGen automated tests | Pass: 30/30 |
 | Remesher release build | Pass |
 | Official `ellipse.stl` generation | Upstream exits successfully |
 | CrochetPARADE base validation | Pass |
@@ -38,6 +38,10 @@
 | Maximum sampled geometry error | 0.838%; 0/20 models cross the 5% research line |
 | Human-readable pattern normalization | Pass: 50 mm sphere, 15 rounds, MR/sc/inc/dec/FO only |
 | Human-pattern arithmetic validation | Pass: every round consumes and produces the declared stitch counts |
+| Local Web API/UI tests | Pass: upload, async success/failure, allow-listed downloads, restart recovery |
+| Real Web HTTP smoke test | Pass: 50 mm sphere, 15 rounds, maximum 31 stitches |
+| Browser desktop/narrow-screen QA | Pass: empty, success, failure, refresh-recovery states; no horizontal overflow |
+| Lighthouse snapshot | 100 accessibility, 100 best practices, 100 SEO, 100 agentic browsing |
 
 ## Findings
 
@@ -60,6 +64,7 @@
 17. Horizontal and vertical gauge are stored separately. Horizontal gauge determines the nominal Remesher `L`; vertical gauge determines round height and the estimated axial round count. CrochetPARADE still uses one isotropic `L`, so physical trials must validate whether vertical compensation is needed.
 18. A raw CrochetPARADE graph can pass structural validation while still containing non-MVP instructions or an instruction row whose textual consumption crosses a round boundary. Optional human-pattern export now rebuilds a deterministic executable sequence from the validated count profile, restricts output to MR/sc/inc/dec/FO, and validates consumption/production again before publication.
 19. The 50 mm sphere automatically normalizes the source profile `1, 5, 11, ..., 8, 2` to `6, 11, ..., 8`: it removes the chain foundation, raises the first round to avoid a triple increase, and replaces the final 8-to-2 extreme decrease with a sewn closure. These transformations are visible warnings, and the result remains `ready-for-physical-trial` until measured by hand.
+20. A localhost-only Web MVP now exposes the public upload and result workflow. Each task uses a UUID directory, survives page refresh, reloads completed metadata after a server restart, and exposes only four named result files. Common geometry failures are translated into Chinese messages that explain the blocker and the next corrective action.
 
 ## Benchmark artifacts
 

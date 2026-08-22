@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { createCrochetGenServer } from "../src/web-server.mjs";
+
+let server;
+let dataDir;
+let baseUrl = process.env.CROCHETGEN_WEB_URL;
+
+try {
+  if (!baseUrl) {
+    dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-smoke-"));
+    server = createCrochetGenServer({ dataDir });
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    baseUrl = `http://127.0.0.1:${server.address().port}`;
+  }
+
+  const form = new FormData();
+  form.append(
+    "model",
+    new Blob([await readFile(path.resolve("benchmarks", "models", "sphere.stl"))]),
+    "sphere.stl"
+  );
+  form.append("targetLongestMm", "50");
+  form.append("stitchesPer10cm", "20");
+  form.append("roundsPer10cm", "22");
+  const createResponse = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
+  const createBody = await createResponse.text();
+  assert.equal(createResponse.status, 202, createBody);
+  let job = JSON.parse(createBody);
+
+  for (let attempt = 0; attempt < 180; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const response = await fetch(`${baseUrl}/api/jobs/${job.id}`);
+    assert.equal(response.status, 200);
+    job = await response.json();
+    if (job.status === "succeeded" || job.status === "failed") break;
+  }
+  assert.equal(job.status, "succeeded", job.error);
+  const patternResponse = await fetch(
+    `${baseUrl}${job.files.find(({ name }) => name === "crochetgen-pattern.json").url}`
+  );
+  const pattern = await patternResponse.json();
+  assert.equal(pattern.status, "ready-for-physical-trial");
+  assert.equal(pattern.rounds.length, 15);
+  process.stdout.write(`${JSON.stringify({
+    status: "pass",
+    jobId: job.id,
+    patternStatus: pattern.status,
+    rounds: pattern.rounds.length,
+    maximumStitches: Math.max(...pattern.rounds.map(({ endCount }) => endCount))
+  })}\n`);
+} finally {
+  if (server) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  if (dataDir) {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}

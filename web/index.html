@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4efe5">
+  <meta name="description" content="CrochetGen 本地研究工具：将受支持的 STL 模型转换为经过针数校验的连续螺旋短针图纸。">
+  <title>CrochetGen 本地研究台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23d7654c'/%3E%3Ctext x='32' y='38' text-anchor='middle' font-family='Arial' font-size='19' font-weight='700' fill='white'%3ECG%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/">
+      <span class="brand-mark">CG</span>
+      <span>CrochetGen</span>
+    </a>
+    <span class="build-badge">LOCAL RESEARCH BUILD</span>
+  </header>
+
+  <main class="page-shell">
+    <section class="intro" aria-labelledby="page-title">
+      <p class="eyebrow">3D MODEL → CROCHET PATTERN</p>
+      <h1 id="page-title">把简单造型，变成<br><em>能够验证</em>的钩织初稿。</h1>
+      <p class="lede">上传封闭的单主体 STL，输入实际钩织密度。系统会先拒绝不适合连续螺旋短针的模型，再生成逐圈图纸。</p>
+    </section>
+
+    <div class="workspace">
+      <section class="panel input-panel" aria-labelledby="input-title">
+        <div class="panel-heading">
+          <div>
+            <span class="step">01</span>
+            <h2 id="input-title">模型与实测参数</h2>
+          </div>
+          <span class="scope">STL · 25 MB 内</span>
+        </div>
+
+        <form id="generation-form">
+          <label class="drop-zone" for="model-input">
+            <input id="model-input" name="model" type="file" accept=".stl" required>
+            <span class="drop-icon" aria-hidden="true">↗</span>
+            <strong>上传 STL</strong>
+            <span id="file-label">点击选择一个封闭、单主体模型</span>
+          </label>
+
+          <fieldset>
+            <legend>目标尺寸与 gauge</legend>
+            <div class="parameter-grid">
+              <label>
+                <span>目标尺寸</span>
+                <span class="input-unit"><input name="targetLongestMm" type="number" value="50" min="50" max="500" step="1" required><b>mm</b></span>
+              </label>
+              <label>
+                <span>每 10 cm 针数</span>
+                <input name="stitchesPer10cm" type="number" value="20" min="1" max="1000" step="0.1" required>
+              </label>
+              <label>
+                <span>每 10 cm 圈数</span>
+                <input name="roundsPer10cm" type="number" value="22" min="1" max="1000" step="0.1" required>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="boundary-note">
+            <strong>当前支持范围</strong>
+            <span>单色、封闭、无分叉、无孔洞、连续螺旋短针。STL 的原始单位会按目标尺寸重新缩放。</span>
+          </div>
+
+          <button id="submit-button" class="primary-action" type="submit">
+            <span>开始生成</span><span aria-hidden="true">→</span>
+          </button>
+        </form>
+
+        <div id="job-status" class="status-card" aria-live="polite" hidden></div>
+      </section>
+
+      <section class="panel result-panel" aria-labelledby="result-title">
+        <div class="panel-heading">
+          <div>
+            <span class="step">02</span>
+            <h2 id="result-title">逐圈图纸</h2>
+          </div>
+          <span id="result-badge" class="result-badge">等待生成</span>
+        </div>
+
+        <div id="empty-result" class="empty-result">
+          <div class="loop-graphic" aria-hidden="true"><i></i><i></i><i></i></div>
+          <p>图纸会显示在这里</p>
+          <span>通过结构校验后，才会出现下载入口。</span>
+        </div>
+
+        <div id="pattern-result" hidden>
+          <div id="pattern-summary" class="summary-grid"></div>
+          <div id="normalization-note" class="normalization-note"></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>圈</th><th>指令</th><th>圈末针数</th></tr></thead>
+              <tbody id="round-list"></tbody>
+            </table>
+          </div>
+          <nav id="downloads" class="downloads" aria-label="结果下载"></nav>
+        </div>
+      </section>
+    </div>
+
+    <p class="research-warning"><strong>研究状态：</strong>“可开始实物试钩”表示语法和针数守恒通过，不代表尺寸与形状已经过实物验证。</p>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

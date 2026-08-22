@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+
+import { createServer } from "node:http";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const indexPath = path.join(projectRoot, "web", "index.html");
+const stylePath = path.join(projectRoot, "web", "app.css");
+const scriptPath = path.join(projectRoot, "web", "app.js");
+const cliPath = path.join(projectRoot, "src", "cli.mjs");
+const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
+const MAX_MODEL_BYTES = 25 * 1024 * 1024;
+const MAX_MULTIPART_BYTES = MAX_MODEL_BYTES + (64 * 1024);
+const DOWNLOADS = new Map([
+  ["crochetgen-pattern.json", "application/json"],
+  ["manifest.json", "application/json"],
+  ["pattern-validation.json", "application/json"],
+  ["pattern-zh.md", "text/markdown"]
+]);
+
+function send(response, status, body, contentType) {
+  response.writeHead(status, {
+    "content-type": `${contentType}; charset=utf-8`,
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY"
+  });
+  response.end(body);
+}
+
+function sendJson(response, status, value) {
+  send(response, status, `${JSON.stringify(value)}\n`, "application/json");
+}
+
+function publicJob(job) {
+  return {
+    id: job.id,
+    status: job.status,
+    fileName: job.fileName,
+    parameters: job.parameters,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    error: job.error,
+    files: job.status === "succeeded"
+      ? [...DOWNLOADS.keys()].map((name) => ({
+        name,
+        url: `/api/jobs/${job.id}/files/${name}`
+      }))
+      : []
+  };
+}
+
+function requireNumber(form, name, { minimum, maximum }) {
+  const value = Number(form.get(name));
+  if (!Number.isFinite(value) || value < minimum || value > maximum) {
+    throw new Error(`${name} must be between ${minimum} and ${maximum}`);
+  }
+  return value;
+}
+
+async function parseUpload(request) {
+  const contentLength = Number(request.headers["content-length"] ?? 0);
+  if (contentLength > MAX_MULTIPART_BYTES) {
+    const error = new Error("STL file must not exceed 25 MB");
+    error.statusCode = 413;
+    throw error;
+  }
+  const webRequest = new Request("http://localhost/api/jobs", {
+    method: "POST",
+    headers: request.headers,
+    body: Readable.toWeb(request),
+    duplex: "half"
+  });
+  const form = await webRequest.formData();
+  const model = form.get("model");
+  if (!(model instanceof Blob) || typeof model.name !== "string") {
+    throw new Error("model STL file is required");
+  }
+  if (!/\.stl$/i.test(model.name)) {
+    throw new Error("only STL files are supported by the current local MVP");
+  }
+  if (model.size === 0 || model.size > MAX_MODEL_BYTES) {
+    const error = new Error("STL file must be between 1 byte and 25 MB");
+    error.statusCode = model.size > MAX_MODEL_BYTES ? 413 : 400;
+    throw error;
+  }
+  return {
+    model,
+    parameters: {
+      targetLongestMm: requireNumber(form, "targetLongestMm", { minimum: 50, maximum: 500 }),
+      stitchesPer10cm: requireNumber(form, "stitchesPer10cm", { minimum: 1, maximum: 1000 }),
+      roundsPer10cm: requireNumber(form, "roundsPer10cm", { minimum: 1, maximum: 1000 })
+    }
+  };
+}
+
+async function persistJob(job) {
+  await writeFile(
+    path.join(job.jobDir, "job.json"),
+    `${JSON.stringify(publicJob(job), null, 2)}\n`,
+    "utf8"
+  );
+}
+
+function humanizeGenerationError(rawError) {
+  const raw = String(rawError ?? "").trim();
+  const rules = [
+    {
+      pattern: /invalid (?:ASCII|binary) STL|expected three vertices per facet/i,
+      message: "模型文件不是有效的 STL：无法读取完整三角面。请在建模软件中重新导出为 ASCII 或二进制 STL 后再上传。"
+    },
+    {
+      pattern: /open edges/i,
+      message: "模型不是封闭网格：存在开放边，连续螺旋钩会留下无法处理的开口。请先执行封孔或实体化后重新上传。"
+    },
+    {
+      pattern: /connected components/i,
+      message: "模型包含多个彼此分离的主体，当前版本只能生成一个连续主体。请合并模型，或只保留需要生成的主体。"
+    },
+    {
+      pattern: /through-hole|Euler characteristic/i,
+      message: "模型包含孔洞或非球面拓扑，无法用当前的连续螺旋短针结构表达。请封闭孔洞后重新上传。"
+    },
+    {
+      pattern: /multiple contours/i,
+      message: "模型在同一高度出现多个轮廓，通常意味着分叉或相互分离的截面。请简化为每层只有一个封闭轮廓的主体。"
+    },
+    {
+      pattern: /thin structure|thin physical target/i,
+      message: "模型局部过薄，按当前尺寸和 gauge 不足以容纳最低针数。请增大目标尺寸、使用更细的 gauge，或加粗该部位。"
+    },
+    {
+      pattern: /self-intersection|intersecting triangle/i,
+      message: "模型表面存在自相交，无法可靠建立钩织圈层。请在建模软件中修复相交面后重新上传。"
+    },
+    {
+      pattern: /no candidate profile passed|human pattern export failed/i,
+      message: "模型通过了基础检查，但没有候选结果能同时满足连续单线、无接缝和可执行图纸规则。请简化造型或调整目标尺寸后重试。"
+    }
+  ];
+  return rules.find(({ pattern }) => pattern.test(raw))?.message
+    ?? `生成失败：${raw.slice(0, 1000) || "生成器没有返回详细原因，请检查本地日志。"}`;
+}
+
+function runGeneration(job, generationEnv) {
+  job.status = "running";
+  job.updatedAt = new Date().toISOString();
+  void persistJob(job);
+  const child = spawn(
+    process.execPath,
+    [
+      cliPath,
+      "generate",
+      "--input", job.inputPath,
+      "--config", job.configPath,
+      "--output", job.resultPath
+    ],
+    {
+      cwd: projectRoot,
+      env: generationEnv,
+      windowsHide: true
+    }
+  );
+  const stderr = [];
+  let completionStarted = false;
+  child.stdout.resume();
+  child.stderr.on("data", (chunk) => {
+    stderr.push(chunk);
+    if (stderr.reduce((total, value) => total + value.length, 0) > 64 * 1024) stderr.shift();
+  });
+  child.once("error", async (error) => {
+    if (completionStarted) return;
+    completionStarted = true;
+    const completed = {
+      ...job,
+      status: "failed",
+      error: `无法启动生成器：${error.message}`,
+      updatedAt: new Date().toISOString()
+    };
+    await persistJob(completed);
+    Object.assign(job, completed);
+  });
+  child.once("exit", async (code) => {
+    if (completionStarted) return;
+    completionStarted = true;
+    const rawError = Buffer.concat(stderr).toString("utf8").trim();
+    if (rawError) {
+      await writeFile(path.join(job.jobDir, "generation.stderr.log"), `${rawError}\n`, "utf8");
+    }
+    const completed = {
+      ...job,
+      status: code === 0 ? "succeeded" : "failed",
+      error: code === 0
+        ? null
+        : humanizeGenerationError(rawError || `生成器退出码 ${code}`),
+      updatedAt: new Date().toISOString()
+    };
+    await persistJob(completed);
+    Object.assign(job, completed);
+  });
+}
+
+async function createJob({ dataDir, jobs, generationEnv, upload }) {
+  const id = randomUUID();
+  const jobDir = path.join(path.resolve(dataDir), "jobs", id);
+  const inputPath = path.join(jobDir, "input.stl");
+  const configPath = path.join(jobDir, "config.json");
+  const resultPath = path.join(jobDir, "result");
+  await mkdir(jobDir, { recursive: true });
+  const config = JSON.parse(await readFile(configTemplatePath, "utf8"));
+  config.crochetgen.physical = {
+    target_longest_mm: upload.parameters.targetLongestMm,
+    stitches_per_10cm: upload.parameters.stitchesPer10cm,
+    rounds_per_10cm: upload.parameters.roundsPer10cm
+  };
+  await Promise.all([
+    writeFile(inputPath, Buffer.from(await upload.model.arrayBuffer())),
+    writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8")
+  ]);
+  const now = new Date().toISOString();
+  const job = {
+    id,
+    status: "queued",
+    fileName: upload.model.name,
+    parameters: upload.parameters,
+    createdAt: now,
+    updatedAt: now,
+    error: null,
+    jobDir,
+    inputPath,
+    configPath,
+    resultPath
+  };
+  jobs.set(id, job);
+  await persistJob(job);
+  setImmediate(() => runGeneration(job, generationEnv));
+  return job;
+}
+
+async function resolveJob(jobs, dataDir, id) {
+  const active = jobs.get(id);
+  if (active) return active;
+  const jobDir = path.join(path.resolve(dataDir), "jobs", id);
+  let stored;
+  try {
+    stored = JSON.parse(await readFile(path.join(jobDir, "job.json"), "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+  const job = {
+    ...stored,
+    jobDir,
+    inputPath: path.join(jobDir, "input.stl"),
+    configPath: path.join(jobDir, "config.json"),
+    resultPath: path.join(jobDir, "result")
+  };
+  if (job.status === "queued" || job.status === "running") {
+    job.status = "failed";
+    job.error = "本地服务在任务完成前重新启动；请重新提交模型。";
+    job.updatedAt = new Date().toISOString();
+    await persistJob(job);
+  }
+  jobs.set(id, job);
+  return job;
+}
+
+export function createCrochetGenServer({ dataDir, generationEnv = process.env }) {
+  if (typeof dataDir !== "string" || dataDir.length === 0) {
+    throw new Error("dataDir is required");
+  }
+  const jobs = new Map();
+  return createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url ?? "/", "http://localhost");
+      if (request.method === "GET" && url.pathname === "/") {
+        send(response, 200, await readFile(indexPath, "utf8"), "text/html");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/app.css") {
+        send(response, 200, await readFile(stylePath, "utf8"), "text/css");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/app.js") {
+        send(response, 200, await readFile(scriptPath, "utf8"), "text/javascript");
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/jobs") {
+        let upload;
+        try {
+          upload = await parseUpload(request);
+        } catch (error) {
+          sendJson(response, error.statusCode ?? 400, {
+            error: error instanceof Error ? error.message : String(error)
+          });
+          return;
+        }
+        const job = await createJob({ dataDir, jobs, generationEnv, upload });
+        sendJson(response, 202, publicJob(job));
+        return;
+      }
+      const jobMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
+      if (request.method === "GET" && jobMatch) {
+        const job = await resolveJob(jobs, dataDir, jobMatch[1]);
+        if (!job) {
+          sendJson(response, 404, { error: "generation job not found" });
+          return;
+        }
+        sendJson(response, 200, publicJob(job));
+        return;
+      }
+      const fileMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/files\/([^/]+)$/);
+      if (request.method === "GET" && fileMatch) {
+        const job = await resolveJob(jobs, dataDir, fileMatch[1]);
+        const fileName = fileMatch[2];
+        if (!job || job.status !== "succeeded" || !DOWNLOADS.has(fileName)) {
+          sendJson(response, 404, { error: "result file not found" });
+          return;
+        }
+        send(
+          response,
+          200,
+          await readFile(path.join(job.resultPath, fileName)),
+          DOWNLOADS.get(fileName)
+        );
+        return;
+      }
+      send(response, 404, "Not found\n", "text/plain");
+    } catch (error) {
+      send(response, 500, `${error instanceof Error ? error.message : String(error)}\n`, "text/plain");
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const port = Number.parseInt(process.env.CROCHETGEN_PORT ?? "4173", 10);
+  const host = process.env.CROCHETGEN_HOST ?? "127.0.0.1";
+  const dataDir = path.resolve(process.env.CROCHETGEN_DATA_DIR ?? ".tmp/web-data");
+  const server = createCrochetGenServer({ dataDir });
+  server.listen(port, host, () => {
+    process.stdout.write(`CrochetGen local web app: http://${host}:${port}\n`);
+  });
+}
