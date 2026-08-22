@@ -1,3 +1,5 @@
+import { mountPreview } from "/preview.js";
+
 const form = document.querySelector("#generation-form");
 const modelInput = document.querySelector("#model-input");
 const fileLabel = document.querySelector("#file-label");
@@ -16,10 +18,20 @@ const feedbackSummary = document.querySelector("#feedback-summary");
 const feedbackMessage = document.querySelector("#feedback-message");
 const historyList = document.querySelector("#history-list");
 const refreshHistoryButton = document.querySelector("#refresh-history");
+const previewCanvas = document.querySelector("#preview-canvas");
+const previewFallback = document.querySelector("#preview-fallback");
+const previewStatus = document.querySelector("#preview-status");
+const geometrySummary = document.querySelector("#geometry-summary");
+const axisErrorChart = document.querySelector("#axis-error-chart");
+const roundMarkerTrack = document.querySelector("#round-marker-track");
+const previewModeButtons = [...document.querySelectorAll("[data-preview-mode]")];
 const ACTIVE_JOB_KEY = "crochetgen.activeJobId";
 let renderedJob = null;
 let renderedRoundCount = 0;
 let selectedJobId = null;
+let previewController = null;
+let previewLoadToken = 0;
+let selectedPreviewMode = "overlay";
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -61,6 +73,118 @@ function summaryItem(label, value) {
   strong.textContent = value;
   item.append(caption, strong);
   return item;
+}
+
+function geometryMetric(label, value) {
+  const item = document.createElement("div");
+  item.className = "geometry-metric";
+  const caption = document.createElement("span");
+  caption.textContent = label;
+  const strong = document.createElement("strong");
+  strong.textContent = value;
+  item.append(caption, strong);
+  return item;
+}
+
+function setPreviewMode(mode) {
+  selectedPreviewMode = mode;
+  for (const button of previewModeButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.previewMode === mode));
+  }
+  previewController?.setMode(mode);
+}
+
+function clearPreview() {
+  previewLoadToken += 1;
+  previewController?.destroy();
+  previewController = null;
+  previewCanvas.hidden = false;
+  previewFallback.hidden = true;
+  geometrySummary.replaceChildren();
+  axisErrorChart.replaceChildren();
+  roundMarkerTrack.replaceChildren();
+}
+
+function renderGeometrySummary(descriptor, pattern) {
+  const { symmetric, axis } = descriptor.geometry;
+  geometrySummary.replaceChildren(
+    geometryMetric("整体 P95 误差", `${symmetric.p95Percent}%`),
+    geometryMetric("最大误差", `${symmetric.maxPercent}%`),
+    geometryMetric("研究警戒线", `${axis.warningThresholdPercent}%`)
+  );
+
+  const chartScale = Math.max(
+    axis.warningThresholdPercent,
+    ...axis.bins.map((bin) => bin.p95Percent),
+    0.01
+  );
+  axisErrorChart.replaceChildren(...axis.bins.map((bin) => {
+    const bar = document.createElement("span");
+    bar.className = `axis-bin${bin.warning ? " warning" : ""}`;
+    bar.style.setProperty("--bar-height", `${Math.min(100, Math.max(4, bin.p95Percent / chartScale * 100))}%`);
+    const range = `${bin.startPercent}%–${bin.endPercent}%`;
+    bar.title = `主轴 ${range}：P95 误差 ${bin.p95Percent}%${bin.warning ? "，超过研究警戒线" : ""}`;
+    bar.setAttribute("role", "img");
+    bar.setAttribute("aria-label", bar.title);
+    return bar;
+  }));
+
+  roundMarkerTrack.replaceChildren(...pattern.rounds.map((round) => {
+    const marker = document.createElement("span");
+    const hasIncrease = /\binc\b|加针/i.test(round.instructionZh);
+    const hasDecrease = /\bdec\b|减针/i.test(round.instructionZh);
+    const kind = hasIncrease && hasDecrease ? "both" : hasIncrease ? "inc" : hasDecrease ? "dec" : "neutral";
+    marker.className = `round-marker ${kind}`;
+    marker.title = `R${round.round}：${round.instructionZh}`;
+    marker.setAttribute("role", "img");
+    marker.setAttribute("aria-label", marker.title);
+    return marker;
+  }));
+}
+
+function showPreviewFallback(message) {
+  previewController?.destroy();
+  previewController = null;
+  previewCanvas.hidden = true;
+  previewFallback.hidden = false;
+  previewFallback.textContent = message;
+  previewStatus.textContent = "交互预览已降级，误差摘要仍可查看";
+}
+
+async function renderPreview(job, pattern) {
+  clearPreview();
+  const token = previewLoadToken;
+  setPreviewMode("overlay");
+  previewStatus.textContent = "正在读取预览数据…";
+  if (!job.preview?.url) {
+    showPreviewFallback("这个结果版本没有可用的预览资源，请重新生成图纸。");
+    return;
+  }
+
+  try {
+    const descriptor = await responseJson(await fetch(job.preview.url, { cache: "no-store" }));
+    if (token !== previewLoadToken || selectedJobId !== job.id) return;
+    renderGeometrySummary(descriptor, pattern);
+    previewController = await mountPreview({
+      descriptor,
+      canvas: previewCanvas,
+      rounds: pattern.rounds,
+      onContextLost: () => showPreviewFallback("三维渲染上下文已中断。可继续查看误差摘要，刷新页面可重试交互预览。")
+    });
+    if (token !== previewLoadToken || selectedJobId !== job.id) {
+      previewController.destroy();
+      previewController = null;
+      return;
+    }
+    setPreviewMode(selectedPreviewMode);
+    const warningCount = descriptor.geometry.axis.warningBins.length;
+    previewStatus.textContent = warningCount > 0
+      ? `${warningCount} 个主轴区间超过研究警戒线；拖动旋转、滚轮缩放`
+      : "全部主轴区间低于研究警戒线；拖动旋转、滚轮缩放";
+  } catch (error) {
+    if (token !== previewLoadToken) return;
+    showPreviewFallback(`当前设备无法显示交互三维视图：${error instanceof Error ? error.message : String(error)}。误差摘要和图纸下载不受影响。`);
+  }
 }
 
 function setFeedbackMessage(message, isError = false) {
@@ -197,6 +321,7 @@ async function refreshHistory() {
 
 async function openHistoryJob(id) {
   submitButton.disabled = true;
+  clearPreview();
   patternResult.hidden = true;
   emptyResult.hidden = false;
   resultBadge.textContent = "打开版本";
@@ -265,7 +390,7 @@ async function renderCompletedJob(job) {
   if (!patternFile) throw new Error("任务缺少 Pattern JSON，请重新生成。");
   const pattern = await responseJson(await fetch(patternFile.url, { cache: "no-store" }));
   renderPattern(job, pattern);
-  await restoreFeedback(job);
+  await Promise.all([restoreFeedback(job), renderPreview(job, pattern)]);
   void refreshHistory();
   showStatus("图纸已通过结构与针数校验，可以开始实物试钩。");
 }
@@ -308,6 +433,7 @@ feedbackForm.addEventListener("submit", async (event) => {
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   submitButton.disabled = true;
+  clearPreview();
   resultBadge.textContent = "生成中";
   patternResult.hidden = true;
   emptyResult.hidden = false;
@@ -355,5 +481,8 @@ async function restoreLastJob() {
 }
 
 refreshHistoryButton.addEventListener("click", () => void refreshHistory());
+for (const button of previewModeButtons) {
+  button.addEventListener("click", () => setPreviewMode(button.dataset.previewMode));
+}
 void refreshHistory();
 void restoreLastJob();

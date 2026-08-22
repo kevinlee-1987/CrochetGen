@@ -12,6 +12,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const indexPath = path.join(projectRoot, "web", "index.html");
 const stylePath = path.join(projectRoot, "web", "app.css");
 const scriptPath = path.join(projectRoot, "web", "app.js");
+const previewScriptPath = path.join(projectRoot, "web", "preview.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
 const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
 const packageMetadata = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
@@ -25,6 +26,11 @@ const DOWNLOADS = new Map([
   ["manifest.json", "application/json"],
   ["pattern-validation.json", "application/json"],
   ["pattern-zh.md", "text/markdown"]
+]);
+const PREVIEW_ASSETS = new Map([
+  ["input.stl", { contentType: "model/stl", location: (job) => job.inputPath }],
+  ["patch.gltf", { contentType: "model/gltf+json", location: (job) => path.join(job.resultPath, "patch.gltf") }],
+  ["patch.bin", { contentType: "application/octet-stream", location: (job) => path.join(job.resultPath, "patch.bin") }]
 ]);
 
 function send(response, status, body, contentType) {
@@ -56,12 +62,60 @@ function publicJob(job) {
     physicalStatus: job.status === "succeeded"
       ? (job.physicalStatus ?? "awaiting-trial")
       : "not-ready",
+    preview: job.status === "succeeded"
+      ? { url: `/api/jobs/${job.id}/preview` }
+      : null,
     files: job.status === "succeeded"
       ? [...DOWNLOADS.keys()].map((name) => ({
         name,
         url: `/api/jobs/${job.id}/files/${name}`
       }))
       : []
+  };
+}
+
+function normalizedPercent(value) {
+  return Math.round((value * 100) * 100) / 100;
+}
+
+async function previewDescriptor(job) {
+  const report = JSON.parse(await readFile(
+    path.join(job.resultPath, "geometry-report.json"),
+    "utf8"
+  ));
+  const baseUrl = `/api/jobs/${job.id}/preview`;
+  const symmetric = report.metrics.symmetric;
+  return {
+    kind: "approximate-geometric-preview",
+    disclaimer: report.disclaimer,
+    assets: {
+      original: `${baseUrl}/input.stl`,
+      generated: `${baseUrl}/patch.gltf`,
+      buffer: `${baseUrl}/patch.bin`
+    },
+    geometry: {
+      status: report.status,
+      metric: report.metric,
+      symmetric: {
+        meanPercent: normalizedPercent(symmetric.meanNormalized),
+        rmsPercent: normalizedPercent(symmetric.rmsNormalized),
+        p95Percent: normalizedPercent(symmetric.p95Normalized),
+        maxPercent: normalizedPercent(symmetric.maxNormalized)
+      },
+      axis: {
+        vector: report.axis.vector,
+        binCount: report.axis.binCount,
+        warningThresholdPercent: normalizedPercent(report.axis.researchWarningThresholdNormalized),
+        warningBins: report.axis.warningBins,
+        bins: report.axis.bins.map((bin) => ({
+          index: bin.index,
+          startPercent: normalizedPercent(bin.startNormalized),
+          endPercent: normalizedPercent(bin.endNormalized),
+          p95Percent: normalizedPercent(bin.p95Normalized),
+          warning: bin.warning
+        }))
+      }
+    }
   };
 }
 
@@ -512,6 +566,10 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
         send(response, 200, await readFile(scriptPath, "utf8"), "text/javascript");
         return;
       }
+      if (request.method === "GET" && url.pathname === "/preview.js") {
+        send(response, 200, await readFile(previewScriptPath, "utf8"), "text/javascript");
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/jobs") {
         sendJson(response, 200, await listJobs(jobs, dataDir));
         return;
@@ -553,6 +611,35 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
           sendJson(response, error.statusCode ?? 500, {
             error: error instanceof Error ? error.message : String(error)
           });
+        }
+        return;
+      }
+      const previewMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/preview$/);
+      if (request.method === "GET" && previewMatch) {
+        const job = await resolveJob(jobs, dataDir, previewMatch[1]);
+        if (!job || job.status !== "succeeded") {
+          sendJson(response, 404, { error: "preview not found" });
+          return;
+        }
+        sendJson(response, 200, await previewDescriptor(job));
+        return;
+      }
+      const previewAssetMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/preview\/([^/]+)$/);
+      if (request.method === "GET" && previewAssetMatch) {
+        const job = await resolveJob(jobs, dataDir, previewAssetMatch[1]);
+        const asset = PREVIEW_ASSETS.get(previewAssetMatch[2]);
+        if (!job || job.status !== "succeeded" || !asset) {
+          sendJson(response, 404, { error: "preview asset not found" });
+          return;
+        }
+        try {
+          send(response, 200, await readFile(asset.location(job)), asset.contentType);
+        } catch (error) {
+          if (error?.code === "ENOENT") {
+            sendJson(response, 404, { error: "preview asset not found" });
+            return;
+          }
+          throw error;
         }
         return;
       }

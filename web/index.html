@@ -90,6 +90,39 @@
         </div>
 
         <div id="pattern-result" hidden>
+          <section class="preview-section" aria-labelledby="preview-title">
+            <div class="preview-heading">
+              <div>
+                <h3 id="preview-title">近似三维预览</h3>
+                <span id="preview-status">正在读取预览数据…</span>
+              </div>
+              <div class="preview-modes" role="group" aria-label="预览模式">
+                <button id="preview-mode-original" type="button" data-preview-mode="original" aria-pressed="false">原始</button>
+                <button id="preview-mode-generated" type="button" data-preview-mode="generated" aria-pressed="false">生成</button>
+                <button id="preview-mode-overlay" type="button" data-preview-mode="overlay" aria-pressed="true">叠加</button>
+              </div>
+            </div>
+            <div class="preview-layout">
+              <div class="preview-stage">
+                <canvas id="preview-canvas" aria-label="原始模型与生成外形的可旋转近似三维预览"></canvas>
+                <div id="preview-fallback" class="preview-fallback" role="status" hidden>当前设备无法显示交互三维视图，误差摘要仍可查看。</div>
+                <div class="preview-legend" aria-label="预览图例">
+                  <span><i class="legend-original"></i>原始模型</span>
+                  <span><i class="legend-generated"></i>生成外形</span>
+                  <span><i class="legend-axis"></i>主轴</span>
+                </div>
+              </div>
+              <div class="geometry-panel">
+                <div id="geometry-summary" class="geometry-summary"></div>
+                <div>
+                  <div class="axis-chart-heading"><strong>主轴分区 P95 误差</strong><span>由底部到顶部</span></div>
+                  <div id="axis-error-chart" class="axis-error-chart" aria-label="20 个主轴高度区间的几何误差"></div>
+                </div>
+                <div id="round-marker-track" class="round-marker-track" aria-label="各圈加减针位置"></div>
+              </div>
+            </div>
+            <p class="preview-disclaimer">拖动旋转，滚轮缩放。圈层位置为几何近似；此视图未完整模拟纱线弹性、填充量、gauge 波动和个人手劲。</p>
+          </section>
           <div id="pattern-summary" class="summary-grid"></div>
           <div id="normalization-note" class="normalization-note"></div>
           <div class="table-wrap">

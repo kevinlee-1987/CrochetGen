@@ -59,6 +59,13 @@ Sampled geometric reconstruction report
 Atomic candidate publication
         |
         v
+Local geometric preview
+  - original, generated, and transparent overlay modes
+  - main axis and approximate increase/decrease round guides
+  - P95/max summary and 20 axial error bins
+  - fail-soft static fallback when WebGL is unavailable
+        |
+        v
 Optional physical-trial feedback
   - bound to the immutable job result fingerprint
   - actual width/height and problematic rounds
@@ -127,6 +134,7 @@ Open `http://127.0.0.1:4173`. The page supports:
 - optional physical-trial feedback with actual dimensions, problematic rounds, notes, and calculated error;
 - persistent `awaiting-trial`, `physically-verified`, and `trial-failed` states;
 - a local generation history that reopens prior result versions and exposes input/generator/Schema provenance;
+- an interactive original/generated/overlay geometric preview with round guides and axial error warnings;
 - recovery of the last browser job after refresh or local server restart.
 
 Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed result files are downloadable; uploaded models, generated configs, logs, and arbitrary paths are not exposed through the HTTP API. The server binds to `127.0.0.1` by default. Do not set `CROCHETGEN_HOST` to a public interface without adding authentication, authorization, retention controls, and production-grade process isolation.
@@ -146,6 +154,8 @@ The smoke command uses synthetic 50 mm measurements in a temporary job to verify
 `stitch-report.json` derives round counts and parent/child coverage from the CrochetPARADE validator's base graph. Explicit `sk` instructions count as consumed previous-round stitches; they do not excuse a current-round stitch without a parent connection.
 
 `geometry-report.json` records deterministic sampled symmetric point-to-triangle distances normalized by the input bounding-box diagonal. It also reports 20 axial bins. The current 5% line is a non-blocking Phase 0 research warning, not an approved release threshold and not a physical yarn simulation.
+
+The Web preview renders the uploaded STL and generated patch locally without a third-party viewer dependency. Its round guides are geometric approximations, and the page falls back to the numeric error summary if WebGL or an asset is unavailable. See [Geometric preview v1](docs/geometric-preview-v1.md).
 
 The optional `crochetgen.candidate_profiles` array in the config defines at most seven bounded fallback attempts. Each item has an `id` and shallow `overrides` for Remesher settings. CrochetGen tries them in order only when the baseline is rejected, records every attempt in `manifest.json`, and publishes the first fully validated candidate. `configs/phase0-default.json` currently uses the data-backed direction and opposite-pole fallbacks.
 
@@ -231,4 +241,5 @@ This currently covers fourteen deterministic cases and requires every case to ex
 - [50 mm sphere physical trial package](trials/sphere-50mm-v1/README.md)
 - [Physical-trial feedback v1](docs/physical-trial-feedback-v1.md)
 - [Local job history v1](docs/local-job-history-v1.md)
+- [Geometric preview v1](docs/geometric-preview-v1.md)
 - [Pinned upstream](UPSTREAM.md)

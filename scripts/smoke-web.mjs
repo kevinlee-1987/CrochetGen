@@ -50,6 +50,24 @@ try {
   const pattern = await patternResponse.json();
   assert.equal(pattern.status, "ready-for-physical-trial");
   assert.equal(pattern.rounds.length, 15);
+  assert.ok(job.preview?.url, "successful job must publish a preview descriptor");
+  const previewResponse = await fetch(`${baseUrl}${job.preview.url}`);
+  assert.equal(previewResponse.status, 200);
+  const preview = await previewResponse.json();
+  assert.equal(preview.kind, "approximate-geometric-preview");
+  assert.equal(preview.geometry.axis.binCount, 20);
+  assert.equal(preview.geometry.axis.bins.length, 20);
+  assert.equal(preview.geometry.symmetric.p95Percent, 0.44);
+  assert.equal(preview.geometry.symmetric.maxPercent, 0.69);
+  assert.equal(preview.geometry.axis.warningThresholdPercent, 5);
+  const previewAssets = await Promise.all(
+    Object.values(preview.assets).map((url) => fetch(`${baseUrl}${url}`))
+  );
+  assert.ok(previewAssets.every((response) => response.ok));
+  const previewAssetSizes = await Promise.all(
+    previewAssets.map(async (response) => (await response.arrayBuffer()).byteLength)
+  );
+  assert.ok(previewAssetSizes.every((size) => size > 0));
   const feedbackResponse = await fetch(`${baseUrl}/api/jobs/${job.id}/feedback`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -84,6 +102,9 @@ try {
     feedbackRevision: feedback.revision,
     historyTotal: history.total,
     inputSha256: historyItem.provenance.inputSha256,
+    previewP95Percent: preview.geometry.symmetric.p95Percent,
+    previewWarningBins: preview.geometry.axis.warningBins.length,
+    previewAssetSizes,
     syntheticMeanAbsoluteErrorPercent: feedback.errorPercent.meanAbsolute,
     rounds: pattern.rounds.length,
     maximumStitches: Math.max(...pattern.rounds.map(({ endCount }) => endCount))

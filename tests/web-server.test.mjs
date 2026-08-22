@@ -42,21 +42,31 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="feedback-summary"/);
     assert.match(html, /id="job-history"/);
     assert.match(html, /id="history-list"/);
+    assert.match(html, /id="preview-canvas"/);
+    assert.match(html, /id="preview-mode-overlay"/);
+    assert.match(html, /id="geometry-summary"/);
+    assert.match(html, /id="axis-error-chart"/);
+    assert.match(html, /id="preview-fallback"/);
     assert.match(html, /aria-live="polite"/);
 
-    const [styleResponse, scriptResponse] = await Promise.all([
+    const [styleResponse, scriptResponse, previewScriptResponse] = await Promise.all([
       fetch(`${baseUrl}/app.css`),
-      fetch(`${baseUrl}/app.js`)
+      fetch(`${baseUrl}/app.js`),
+      fetch(`${baseUrl}/preview.js`)
     ]);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
+    assert.equal(previewScriptResponse.status, 200);
     assert.match(styleResponse.headers.get("content-type"), /^text\/css/);
     assert.match(scriptResponse.headers.get("content-type"), /^text\/javascript/);
+    assert.match(previewScriptResponse.headers.get("content-type"), /^text\/javascript/);
     const script = await scriptResponse.text();
     assert.match(script, /\/api\/jobs/);
     assert.match(script, /\/feedback/);
     assert.match(script, /refreshHistory/);
+    assert.match(script, /mountPreview/);
     assert.match(script, /crochetgen\.activeJobId/);
+    assert.match(await previewScriptResponse.text(), /WebGL/);
   } finally {
     await close(server);
   }
@@ -101,6 +111,9 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     }
     assert.equal(job.status, "succeeded", job.error);
     assert.equal(job.physicalStatus, "awaiting-trial");
+    assert.deepEqual(job.preview, {
+      url: `/api/jobs/${created.id}/preview`
+    });
     assert.deepEqual(job.files.map(({ name }) => name).sort(), [
       "crochetgen-pattern.json",
       "manifest.json",
@@ -120,6 +133,38 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       generatorVersion: "0.1.0",
       patternSchemaVersion: "1.0.0"
     });
+
+    const previewResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/preview`);
+    const previewBody = await previewResponse.text();
+    assert.equal(previewResponse.status, 200, previewBody);
+    const preview = JSON.parse(previewBody);
+    assert.equal(preview.kind, "approximate-geometric-preview");
+    assert.match(preview.disclaimer, /does not model yarn elasticity/);
+    assert.deepEqual(preview.assets, {
+      original: `/api/jobs/${created.id}/preview/input.stl`,
+      generated: `/api/jobs/${created.id}/preview/patch.gltf`,
+      buffer: `/api/jobs/${created.id}/preview/patch.bin`
+    });
+    assert.equal(preview.geometry.metric, "deterministic sampled symmetric point-to-triangle surface distance");
+    assert.equal(preview.geometry.axis.binCount, 20);
+    assert.equal(preview.geometry.axis.bins.length, 20);
+    assert.equal(typeof preview.geometry.symmetric.p95Percent, "number");
+
+    const [sourceAsset, generatedAsset, bufferAsset] = await Promise.all([
+      fetch(`${baseUrl}${preview.assets.original}`),
+      fetch(`${baseUrl}${preview.assets.generated}`),
+      fetch(`${baseUrl}${preview.assets.buffer}`)
+    ]);
+    assert.match(sourceAsset.headers.get("content-type"), /^model\/stl/);
+    assert.match(generatedAsset.headers.get("content-type"), /^model\/gltf\+json/);
+    assert.match(bufferAsset.headers.get("content-type"), /^application\/octet-stream/);
+    assert.ok((await sourceAsset.arrayBuffer()).byteLength > 1000);
+    assert.ok((await generatedAsset.arrayBuffer()).byteLength > 10);
+    assert.ok((await bufferAsset.arrayBuffer()).byteLength > 0);
+    assert.equal(
+      (await fetch(`${baseUrl}/api/jobs/${created.id}/preview/job.json`)).status,
+      404
+    );
 
     const patternResponse = await fetch(
       `${baseUrl}/api/jobs/${created.id}/files/crochetgen-pattern.json`
@@ -241,6 +286,7 @@ test("invalid uploaded geometry becomes a readable failed job", async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(job.status, "failed");
+    assert.equal(job.preview, null);
     assert.match(job.error, /不是有效的 STL/);
     assert.match(job.error, /重新导出/);
     assert.deepEqual(job.files, []);
