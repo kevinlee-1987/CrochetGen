@@ -14,9 +14,12 @@ const feedbackForm = document.querySelector("#physical-feedback-form");
 const feedbackSubmit = document.querySelector("#feedback-submit");
 const feedbackSummary = document.querySelector("#feedback-summary");
 const feedbackMessage = document.querySelector("#feedback-message");
+const historyList = document.querySelector("#history-list");
+const refreshHistoryButton = document.querySelector("#refresh-history");
 const ACTIVE_JOB_KEY = "crochetgen.activeJobId";
 let renderedJob = null;
 let renderedRoundCount = 0;
+let selectedJobId = null;
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -117,8 +120,108 @@ async function restoreFeedback(job) {
   setFeedbackMessage("已恢复这份图纸最近一次保存的试钩记录。");
 }
 
+function historyStatus(job) {
+  if (job.status === "failed") return { label: "生成失败", state: "failed" };
+  if (job.status === "queued" || job.status === "running") return { label: "生成中", state: "running" };
+  const physical = {
+    "awaiting-trial": "待试钩",
+    "physically-verified": "实物已验证",
+    "trial-failed": "试钩失败"
+  };
+  return { label: physical[job.physicalStatus] ?? "已生成", state: job.physicalStatus };
+}
+
+function renderHistory(history) {
+  if (history.items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "history-empty";
+    empty.textContent = "还没有生成记录。完成第一次生成后，结果版本会保存在这里。";
+    historyList.replaceChildren(empty);
+    return;
+  }
+  const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+  historyList.replaceChildren(...history.items.map((job) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "history-item";
+    button.setAttribute("aria-current", String(selectedJobId === job.id));
+    const top = document.createElement("span");
+    top.className = "history-item-top";
+    const name = document.createElement("strong");
+    name.textContent = job.fileName;
+    const status = historyStatus(job);
+    const badge = document.createElement("span");
+    badge.className = "history-state";
+    badge.dataset.state = status.state;
+    badge.textContent = status.label;
+    top.append(name, badge);
+    const meta = document.createElement("span");
+    meta.className = "history-item-meta";
+    for (const value of [
+      `${job.parameters.targetLongestMm} mm`,
+      `${job.parameters.stitchesPer10cm} 针 / ${job.parameters.roundsPer10cm} 圈`,
+      dateFormatter.format(new Date(job.createdAt))
+    ]) {
+      const item = document.createElement("span");
+      item.textContent = value;
+      meta.append(item);
+    }
+    const provenance = document.createElement("code");
+    const inputHash = job.provenance?.inputSha256?.slice(0, 10) ?? "unknown";
+    provenance.textContent = `结果 ${job.id.slice(0, 8)} · 输入 ${inputHash} · Schema ${job.provenance?.patternSchemaVersion ?? "—"}`;
+    button.append(top, meta, provenance);
+    button.addEventListener("click", () => void openHistoryJob(job.id));
+    return button;
+  }));
+}
+
+async function refreshHistory() {
+  refreshHistoryButton.disabled = true;
+  try {
+    const history = await responseJson(await fetch("/api/jobs", { cache: "no-store" }));
+    renderHistory(history);
+  } catch (error) {
+    const failure = document.createElement("p");
+    failure.className = "history-empty";
+    failure.textContent = `无法读取历史：${error instanceof Error ? error.message : String(error)}`;
+    historyList.replaceChildren(failure);
+  } finally {
+    refreshHistoryButton.disabled = false;
+  }
+}
+
+async function openHistoryJob(id) {
+  submitButton.disabled = true;
+  patternResult.hidden = true;
+  emptyResult.hidden = false;
+  resultBadge.textContent = "打开版本";
+  selectedJobId = id;
+  renderedJob = null;
+  try {
+    localStorage.setItem(ACTIVE_JOB_KEY, id);
+    let job = await responseJson(await fetch(`/api/jobs/${id}`, { cache: "no-store" }));
+    job = await waitForJob(job);
+    if (job.status === "failed") {
+      resultBadge.textContent = "生成失败";
+      throw new Error(job.error || "这个结果版本生成失败，请检查记录中的原因。");
+    }
+    await renderCompletedJob(job);
+  } catch (error) {
+    showStatus(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    submitButton.disabled = false;
+    await refreshHistory();
+  }
+}
+
 function renderPattern(job, pattern) {
   renderedJob = job;
+  selectedJobId = job.id;
   renderedRoundCount = pattern.rounds.length;
   emptyResult.hidden = true;
   patternResult.hidden = false;
@@ -163,6 +266,7 @@ async function renderCompletedJob(job) {
   const pattern = await responseJson(await fetch(patternFile.url, { cache: "no-store" }));
   renderPattern(job, pattern);
   await restoreFeedback(job);
+  void refreshHistory();
   showStatus("图纸已通过结构与针数校验，可以开始实物试钩。");
 }
 
@@ -192,6 +296,7 @@ feedbackForm.addEventListener("submit", async (event) => {
       body: JSON.stringify(payload)
     }));
     renderFeedback(feedback);
+    void refreshHistory();
     setFeedbackMessage("试钩记录已保存在本机，并绑定到当前图纸版本。");
   } catch (error) {
     setFeedbackMessage(error instanceof Error ? error.message : String(error), true);
@@ -229,6 +334,7 @@ form.addEventListener("submit", async (event) => {
 async function restoreLastJob() {
   const id = localStorage.getItem(ACTIVE_JOB_KEY);
   if (!id) return;
+  selectedJobId = id;
   submitButton.disabled = true;
   resultBadge.textContent = "恢复任务";
   try {
@@ -248,4 +354,6 @@ async function restoreLastJob() {
   }
 }
 
+refreshHistoryButton.addEventListener("click", () => void refreshHistory());
+void refreshHistory();
 void restoreLastJob();

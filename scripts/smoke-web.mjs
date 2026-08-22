@@ -69,11 +69,21 @@ try {
   const updatedJobResponse = await fetch(`${baseUrl}/api/jobs/${job.id}`);
   assert.equal(updatedJobResponse.status, 200);
   assert.equal((await updatedJobResponse.json()).physicalStatus, "physically-verified");
+  const historyResponse = await fetch(`${baseUrl}/api/jobs`);
+  assert.equal(historyResponse.status, 200);
+  const history = await historyResponse.json();
+  const historyItem = history.items.find(({ id }) => id === job.id);
+  assert.ok(historyItem, "generated job must appear in local history");
+  assert.equal(historyItem.provenance.inputSha256, "31bcafb42c6b82c4c2248fd7b42256ebe007af1cca00af5c2089bbd380b96b0f");
+  assert.equal(historyItem.provenance.generatorVersion, "0.1.0");
+  assert.equal(historyItem.provenance.patternSchemaVersion, "1.0.0");
   process.stdout.write(`${JSON.stringify({
     status: "pass",
     jobId: job.id,
     patternStatus: pattern.status,
     feedbackRevision: feedback.revision,
+    historyTotal: history.total,
+    inputSha256: historyItem.provenance.inputSha256,
     syntheticMeanAbsoluteErrorPercent: feedback.errorPercent.meanAbsolute,
     rounds: pattern.rounds.length,
     maximumStitches: Math.max(...pattern.rounds.map(({ endCount }) => endCount))

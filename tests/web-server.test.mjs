@@ -40,6 +40,8 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="generation-form"/);
     assert.match(html, /id="physical-feedback-form"/);
     assert.match(html, /id="feedback-summary"/);
+    assert.match(html, /id="job-history"/);
+    assert.match(html, /id="history-list"/);
     assert.match(html, /aria-live="polite"/);
 
     const [styleResponse, scriptResponse] = await Promise.all([
@@ -53,6 +55,7 @@ test("local web app serves the upload workflow", async () => {
     const script = await scriptResponse.text();
     assert.match(script, /\/api\/jobs/);
     assert.match(script, /\/feedback/);
+    assert.match(script, /refreshHistory/);
     assert.match(script, /crochetgen\.activeJobId/);
   } finally {
     await close(server);
@@ -104,6 +107,19 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       "pattern-validation.json",
       "pattern-zh.md"
     ]);
+
+    const historyResponse = await fetch(`${baseUrl}/api/jobs`);
+    const historyBody = await historyResponse.text();
+    assert.equal(historyResponse.status, 200, historyBody);
+    const history = JSON.parse(historyBody);
+    assert.equal(history.total, 1);
+    assert.equal(history.items[0].id, created.id);
+    assert.equal(history.items[0].physicalStatus, "awaiting-trial");
+    assert.deepEqual(history.items[0].provenance, {
+      inputSha256: "31bcafb42c6b82c4c2248fd7b42256ebe007af1cca00af5c2089bbd380b96b0f",
+      generatorVersion: "0.1.0",
+      patternSchemaVersion: "1.0.0"
+    });
 
     const patternResponse = await fetch(
       `${baseUrl}/api/jobs/${created.id}/files/crochetgen-pattern.json`
@@ -194,6 +210,11 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     const recoveredFeedback = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`);
     assert.equal(recoveredFeedback.status, 200);
     assert.equal((await recoveredFeedback.json()).revision, 2);
+    const recoveredHistory = await fetch(`${baseUrl}/api/jobs`);
+    assert.equal(recoveredHistory.status, 200);
+    const recoveredHistoryBody = await recoveredHistory.json();
+    assert.equal(recoveredHistoryBody.total, 1);
+    assert.equal(recoveredHistoryBody.items[0].physicalStatus, "trial-failed");
   } finally {
     await close(server);
   }

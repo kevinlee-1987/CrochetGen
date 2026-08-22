@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createServer } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
@@ -14,9 +14,12 @@ const stylePath = path.join(projectRoot, "web", "app.css");
 const scriptPath = path.join(projectRoot, "web", "app.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
 const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
+const packageMetadata = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
 const MAX_MODEL_BYTES = 25 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = MAX_MODEL_BYTES + (64 * 1024);
 const MAX_FEEDBACK_BYTES = 16 * 1024;
+const GENERATOR_VERSION = packageMetadata.version;
+const JOB_ID_PATTERN = /^[0-9a-f-]{36}$/;
 const DOWNLOADS = new Map([
   ["crochetgen-pattern.json", "application/json"],
   ["manifest.json", "application/json"],
@@ -49,6 +52,7 @@ function publicJob(job) {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     error: job.error,
+    provenance: job.provenance ?? null,
     physicalStatus: job.status === "succeeded"
       ? (job.physicalStatus ?? "awaiting-trial")
       : "not-ready",
@@ -247,6 +251,32 @@ async function persistJob(job) {
   );
 }
 
+async function ensureJobProvenance(job) {
+  const provenance = {
+    inputSha256: job.provenance?.inputSha256 ?? null,
+    generatorVersion: job.provenance?.generatorVersion ?? GENERATOR_VERSION,
+    patternSchemaVersion: job.provenance?.patternSchemaVersion ?? null
+  };
+  let changed = JSON.stringify(job.provenance ?? null) !== JSON.stringify(provenance);
+  if (!provenance.inputSha256) {
+    provenance.inputSha256 = createHash("sha256").update(await readFile(job.inputPath)).digest("hex");
+    changed = true;
+  }
+  if (job.status === "succeeded" && !provenance.patternSchemaVersion) {
+    const pattern = JSON.parse(await readFile(
+      path.join(job.resultPath, "crochetgen-pattern.json"),
+      "utf8"
+    ));
+    provenance.patternSchemaVersion = pattern.schemaVersion ?? null;
+    changed = true;
+  }
+  if (changed) {
+    job.provenance = provenance;
+    await persistJob(job);
+  }
+  return job;
+}
+
 function humanizeGenerationError(rawError) {
   const raw = String(rawError ?? "").trim();
   const rules = [
@@ -332,10 +362,26 @@ function runGeneration(job, generationEnv) {
     if (rawError) {
       await writeFile(path.join(job.jobDir, "generation.stderr.log"), `${rawError}\n`, "utf8");
     }
+    let provenance = job.provenance;
+    if (code === 0) {
+      try {
+        const pattern = JSON.parse(await readFile(
+          path.join(job.resultPath, "crochetgen-pattern.json"),
+          "utf8"
+        ));
+        provenance = {
+          ...provenance,
+          patternSchemaVersion: pattern.schemaVersion ?? null
+        };
+      } catch {
+        provenance = { ...provenance, patternSchemaVersion: null };
+      }
+    }
     const completed = {
       ...job,
       status: code === 0 ? "succeeded" : "failed",
       physicalStatus: code === 0 ? "awaiting-trial" : "not-ready",
+      provenance,
       error: code === 0
         ? null
         : humanizeGenerationError(rawError || `生成器退出码 ${code}`),
@@ -359,8 +405,9 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
     stitches_per_10cm: upload.parameters.stitchesPer10cm,
     rounds_per_10cm: upload.parameters.roundsPer10cm
   };
+  const modelBytes = Buffer.from(await upload.model.arrayBuffer());
   await Promise.all([
-    writeFile(inputPath, Buffer.from(await upload.model.arrayBuffer())),
+    writeFile(inputPath, modelBytes),
     writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8")
   ]);
   const now = new Date().toISOString();
@@ -373,6 +420,11 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
     updatedAt: now,
     error: null,
     physicalStatus: "not-ready",
+    provenance: {
+      inputSha256: createHash("sha256").update(modelBytes).digest("hex"),
+      generatorVersion: GENERATOR_VERSION,
+      patternSchemaVersion: null
+    },
     jobDir,
     inputPath,
     configPath,
@@ -408,8 +460,36 @@ async function resolveJob(jobs, dataDir, id) {
     job.updatedAt = new Date().toISOString();
     await persistJob(job);
   }
+  await ensureJobProvenance(job);
   jobs.set(id, job);
   return job;
+}
+
+async function listJobs(jobs, dataDir) {
+  const jobsRoot = path.join(path.resolve(dataDir), "jobs");
+  let entries;
+  try {
+    entries = await readdir(jobsRoot, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return { items: [], total: 0 };
+    throw error;
+  }
+  const resolved = await Promise.all(entries
+    .filter((entry) => entry.isDirectory() && JOB_ID_PATTERN.test(entry.name))
+    .map(async (entry) => {
+      try {
+        return await resolveJob(jobs, dataDir, entry.name);
+      } catch {
+        return null;
+      }
+    }));
+  const ordered = resolved
+    .filter(Boolean)
+    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+  return {
+    items: ordered.slice(0, 50).map(publicJob),
+    total: ordered.length
+  };
 }
 
 export function createCrochetGenServer({ dataDir, generationEnv = process.env }) {
@@ -430,6 +510,10 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
       }
       if (request.method === "GET" && url.pathname === "/app.js") {
         send(response, 200, await readFile(scriptPath, "utf8"), "text/javascript");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/jobs") {
+        sendJson(response, 200, await listJobs(jobs, dataDir));
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/jobs") {

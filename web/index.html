@@ -144,6 +144,22 @@
       </section>
     </div>
 
+    <section id="job-history" class="history-panel" aria-labelledby="history-title">
+      <div class="history-heading">
+        <div>
+          <span class="step">04</span>
+          <div>
+            <h2 id="history-title">本机生成历史</h2>
+            <p>每次生成都是独立结果版本；选择一项可重新打开图纸、校验结果和试钩反馈。</p>
+          </div>
+        </div>
+        <button id="refresh-history" type="button">刷新历史</button>
+      </div>
+      <div id="history-list" class="history-list" aria-live="polite">
+        <p class="history-empty">正在读取本机历史…</p>
+      </div>
+    </section>
+
     <p class="research-warning"><strong>研究状态：</strong>“可开始实物试钩”表示语法和针数守恒通过，不代表尺寸与形状已经过实物验证。</p>
   </main>
 
