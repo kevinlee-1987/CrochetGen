@@ -31,6 +31,12 @@ const feedbackSummary = document.querySelector("#feedback-summary");
 const feedbackMessage = document.querySelector("#feedback-message");
 const historyList = document.querySelector("#history-list");
 const refreshHistoryButton = document.querySelector("#refresh-history");
+const multiPartProjectForm = document.querySelector("#multi-part-project-form");
+const multiPartProjectName = document.querySelector("#multi-part-project-name");
+const projectPartPicker = document.querySelector("#project-part-picker");
+const createMultiPartProjectButton = document.querySelector("#create-multi-part-project");
+const multiPartProjectStatus = document.querySelector("#multi-part-project-status");
+const multiPartProjectList = document.querySelector("#multi-part-project-list");
 const previewCanvas = document.querySelector("#preview-canvas");
 const previewFallback = document.querySelector("#preview-fallback");
 const previewStatus = document.querySelector("#preview-status");
@@ -675,11 +681,161 @@ function renderHistory(history) {
   }));
 }
 
+function defaultPartName(fileName) {
+  return fileName.replace(/\.(?:obj|stl)$/i, "");
+}
+
+function currentPartPickerState() {
+  return new Map([...projectPartPicker.querySelectorAll("[data-project-job-id]")].map((checkbox) => {
+    const option = checkbox.closest(".project-part-option");
+    return [checkbox.dataset.projectJobId, {
+      checked: checkbox.checked,
+      name: option.querySelector("[data-project-part-name]").value,
+      quantity: option.querySelector("[data-project-part-quantity]").value
+    }];
+  }));
+}
+
+function renderProjectPartPicker(history) {
+  const previous = currentPartPickerState();
+  const candidates = history.items.filter((job) => job.status === "succeeded");
+  if (candidates.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "history-empty";
+    empty.textContent = "还没有可组合的成功结果。请先生成至少两个简单部件。";
+    projectPartPicker.replaceChildren(empty);
+    return;
+  }
+
+  projectPartPicker.replaceChildren(...candidates.map((job) => {
+    const saved = previous.get(job.id);
+    const option = document.createElement("div");
+    option.className = "project-part-option";
+
+    const choose = document.createElement("label");
+    choose.className = "project-part-choice";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.id = `project-part-${job.id}`;
+    checkbox.name = `selectedPart-${job.id}`;
+    checkbox.dataset.projectJobId = job.id;
+    checkbox.checked = saved?.checked ?? false;
+    const identity = document.createElement("span");
+    const file = document.createElement("strong");
+    file.textContent = job.fileName;
+    const meta = document.createElement("small");
+    meta.textContent = `${job.parameters.targetLongestMm} mm · 结果 ${job.id.slice(0, 8)}`;
+    identity.append(file, meta);
+    choose.append(checkbox, identity);
+
+    const fields = document.createElement("div");
+    fields.className = "project-part-fields";
+    const nameLabel = document.createElement("label");
+    nameLabel.textContent = "部件名称";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.id = `project-part-name-${job.id}`;
+    nameInput.name = `partName-${job.id}`;
+    nameInput.autocomplete = "off";
+    nameInput.maxLength = 80;
+    nameInput.dataset.projectPartName = "";
+    nameInput.value = saved?.name ?? defaultPartName(job.fileName);
+    nameLabel.append(nameInput);
+    const quantityLabel = document.createElement("label");
+    quantityLabel.textContent = "数量";
+    const quantityInput = document.createElement("input");
+    quantityInput.type = "number";
+    quantityInput.id = `project-part-quantity-${job.id}`;
+    quantityInput.name = `partQuantity-${job.id}`;
+    quantityInput.min = "1";
+    quantityInput.max = "20";
+    quantityInput.step = "1";
+    quantityInput.inputMode = "numeric";
+    quantityInput.dataset.projectPartQuantity = "";
+    quantityInput.value = saved?.quantity ?? "1";
+    quantityLabel.append(quantityInput);
+    fields.append(nameLabel, quantityLabel);
+    option.append(choose, fields);
+    return option;
+  }));
+}
+
+function setMultiPartProjectStatus(message, isError = false) {
+  multiPartProjectStatus.textContent = message;
+  multiPartProjectStatus.classList.toggle("error", isError);
+}
+
+function renderMultiPartProjects(projects) {
+  if (projects.items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "history-empty";
+    empty.textContent = "还没有多部件项目。选择至少两个成功结果后即可创建。";
+    multiPartProjectList.replaceChildren(empty);
+    return;
+  }
+  const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+  multiPartProjectList.replaceChildren(...projects.items.map((project) => {
+    const card = document.createElement("article");
+    card.className = "multi-part-project-card";
+    const heading = document.createElement("div");
+    heading.className = "project-card-heading";
+    const title = document.createElement("div");
+    const name = document.createElement("h3");
+    name.textContent = project.name;
+    const meta = document.createElement("p");
+    meta.textContent = `${project.parts.length} 种部件 · 共 ${project.totalPieces} 件 · ${dateFormatter.format(new Date(project.createdAt))}`;
+    title.append(name, meta);
+    const badge = document.createElement("span");
+    badge.textContent = "部件图纸已就绪";
+    heading.append(title, badge);
+
+    const partList = document.createElement("div");
+    partList.className = "project-parts";
+    for (const part of project.parts) {
+      const row = document.createElement("div");
+      row.className = "project-part-row";
+      const description = document.createElement("div");
+      const partName = document.createElement("strong");
+      partName.textContent = `${part.name} ×${part.quantity}`;
+      const partMeta = document.createElement("span");
+      partMeta.textContent = `${part.fileName} · ${part.parameters.targetLongestMm} mm · 结果 ${part.resultVersion.slice(0, 8)}`;
+      description.append(partName, partMeta);
+      const open = document.createElement("button");
+      open.type = "button";
+      open.textContent = "打开图纸";
+      open.addEventListener("click", () => void openHistoryJob(part.jobId));
+      row.append(description, open);
+      partList.append(row);
+    }
+    card.append(heading, partList);
+    return card;
+  }));
+}
+
+async function refreshMultiPartProjects() {
+  try {
+    const projects = await responseJson(await fetch("/api/projects", { cache: "no-store" }));
+    renderMultiPartProjects(projects);
+  } catch (error) {
+    const failure = document.createElement("p");
+    failure.className = "history-empty";
+    failure.textContent = `无法读取多部件项目：${error instanceof Error ? error.message : String(error)}`;
+    multiPartProjectList.replaceChildren(failure);
+  }
+}
+
 async function refreshHistory() {
   refreshHistoryButton.disabled = true;
   try {
     const history = await responseJson(await fetch("/api/jobs", { cache: "no-store" }));
     renderHistory(history);
+    renderProjectPartPicker(history);
   } catch (error) {
     const failure = document.createElement("p");
     failure.className = "history-empty";
@@ -888,6 +1044,42 @@ feedbackForm.addEventListener("submit", async (event) => {
   }
 });
 
+multiPartProjectForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const parts = [...projectPartPicker.querySelectorAll("[data-project-job-id]:checked")].map((checkbox) => {
+    const option = checkbox.closest(".project-part-option");
+    return {
+      jobId: checkbox.dataset.projectJobId,
+      name: option.querySelector("[data-project-part-name]").value.trim(),
+      quantity: Number(option.querySelector("[data-project-part-quantity]").value)
+    };
+  });
+  if (parts.length < 2) {
+    setMultiPartProjectStatus("请至少选择两个不同的成功结果。重复部件请使用数量。", true);
+    return;
+  }
+
+  createMultiPartProjectButton.disabled = true;
+  setMultiPartProjectStatus("正在锁定部件结果并创建项目…");
+  try {
+    const project = await responseJson(await fetch("/api/projects", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: multiPartProjectName.value.trim(), parts })
+    }));
+    multiPartProjectName.value = "";
+    for (const checkbox of projectPartPicker.querySelectorAll("[data-project-job-id]:checked")) {
+      checkbox.checked = false;
+    }
+    setMultiPartProjectStatus(`项目“${project.name}”已创建，共 ${project.totalPieces} 件。`);
+    await Promise.all([refreshHistory(), refreshMultiPartProjects()]);
+  } catch (error) {
+    setMultiPartProjectStatus(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    createMultiPartProjectButton.disabled = false;
+  }
+});
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   submitButton.disabled = true;
@@ -949,6 +1141,7 @@ for (const button of previewModeButtons) {
   button.addEventListener("click", () => setPreviewMode(button.dataset.previewMode));
 }
 void refreshHistory();
+void refreshMultiPartProjects();
 void loadTrialProfiles().catch((error) => setTrialProfileStatus(
   `无法读取预设：${error instanceof Error ? error.message : String(error)}`,
   true

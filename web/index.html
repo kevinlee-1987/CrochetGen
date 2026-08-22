@@ -362,10 +362,40 @@
       </section>
     </div>
 
-    <section id="job-history" class="history-panel" aria-labelledby="history-title">
+    <section id="multi-part-projects" class="history-panel project-panel" aria-labelledby="multi-part-project-title">
       <div class="history-heading">
         <div>
           <span class="step">04</span>
+          <div>
+            <h2 id="multi-part-project-title">组合多部件项目</h2>
+            <p>先分别生成身体、头部、四肢等简单部件，再选择至少 2 个成功结果组成完整玩偶。重复部件用数量表示。</p>
+          </div>
+        </div>
+      </div>
+      <form id="multi-part-project-form" class="project-builder">
+        <label class="project-name-field" for="multi-part-project-name">
+          <span>项目名称</span>
+          <input id="multi-part-project-name" name="projectName" type="text" maxlength="100" required autocomplete="off" placeholder="例如：小兔子 v1">
+        </label>
+        <div class="project-picker-heading">
+          <strong>选择部件结果</strong>
+          <span>项目会锁定每个部件当前的结果版本</span>
+        </div>
+        <div id="project-part-picker" class="project-part-picker" aria-live="polite">
+          <p class="history-empty">正在读取可用部件…</p>
+        </div>
+        <button id="create-multi-part-project" class="project-create-action" type="submit">创建多部件项目</button>
+        <p id="multi-part-project-status" class="project-status" aria-live="polite"></p>
+      </form>
+      <div id="multi-part-project-list" class="multi-part-project-list" aria-live="polite">
+        <p class="history-empty">正在读取项目…</p>
+      </div>
+    </section>
+
+    <section id="job-history" class="history-panel" aria-labelledby="history-title">
+      <div class="history-heading">
+        <div>
+          <span class="step">05</span>
           <div>
             <h2 id="history-title">本机生成历史</h2>
             <p>每次生成都是独立结果版本；选择一项可重新打开图纸、校验结果和试钩反馈。</p>

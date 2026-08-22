@@ -164,6 +164,7 @@ Open `http://127.0.0.1:4173`. The page supports:
 - optional physical-trial feedback with tester, duration, stuffing level, structured pattern changes, actual dimensions, problematic rounds, notes, and calculated error;
 - persistent `awaiting-trial`, `physically-verified`, and `trial-failed` states;
 - a local generation history that reopens prior result versions and exposes input/generator/Schema provenance;
+- manual multi-part projects that group 2–24 successful result versions, with part names and repeat quantities;
 - an interactive original/generated/overlay geometric preview with round guides and axial error warnings;
 - a two-dimensional MR/sc/inc/dec symbol chart synchronized with the text row and three-dimensional round guide;
 - a browser-local printable A4 PDF with metadata, warnings, glossary, rounds, symbols, and finishing instructions;
@@ -175,6 +176,8 @@ Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed resu
 Physical feedback is optional and remains local. The latest record is stored as `feedback.json`; immutable revisions are retained under `feedback-revisions/` and bound to the generated Pattern JSON SHA-256 fingerprint. Reusable profiles are stored locally, while each generated job keeps an immutable profile snapshot so later preset edits do not rewrite old results. A successful automated generation remains `awaiting-trial` until the user explicitly submits a trial outcome. See [Generation parameters v1](docs/generation-parameters-v1.md) and [Physical-trial feedback v1](docs/physical-trial-feedback-v1.md).
 
 `GET /api/jobs` returns the newest 50 local generation attempts. Every upload creates a new UUID result version rather than overwriting an earlier job. History items include the exact uploaded model SHA-256, generator version, Pattern Schema version, parameters, and generation/physical state. See [Local job history v1](docs/local-job-history-v1.md).
+
+Multi-part projects are stored under `.tmp/web-data/projects/<uuid>.json`. A project snapshots each selected result version, its material/gauge parameters, physical state, artifact links, part name, and quantity, so it can be restored after a server restart without rewriting its source jobs. This first slice is manual grouping; automatic model splitting, attachment anchors, assembly order, and a combined project PDF remain later phases. See [Multi-part projects v1](docs/multi-part-projects-v1.md).
 
 Run a real Remesher sphere upload through the HTTP boundary with:
 

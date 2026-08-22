@@ -24,6 +24,7 @@ const MAX_MODEL_BYTES = 25 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = MAX_MODEL_BYTES + (64 * 1024);
 const MAX_FEEDBACK_BYTES = 16 * 1024;
 const MAX_PROFILE_BYTES = 16 * 1024;
+const MAX_PROJECT_BYTES = 64 * 1024;
 const GENERATOR_VERSION = packageMetadata.version;
 const JOB_ID_PATTERN = /^[0-9a-f-]{36}$/;
 const DOWNLOADS = new Map([
@@ -453,6 +454,129 @@ async function updateTrialProfile(dataDir, id, input) {
     "utf8"
   );
   return updated;
+}
+
+function projectInputFields(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    const error = new Error("project must be a JSON object");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!Array.isArray(input.parts) || input.parts.length < 2 || input.parts.length > 24) {
+    const error = new Error("parts must contain between 2 and 24 result versions");
+    error.statusCode = 400;
+    throw error;
+  }
+  const parts = input.parts.map((part, index) => {
+    if (!part || typeof part !== "object" || Array.isArray(part)) {
+      const error = new Error(`parts[${index}] must be an object`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const jobId = profileText(part, "jobId", { required: true, maximumLength: 36 });
+    if (!JOB_ID_PATTERN.test(jobId)) {
+      const error = new Error(`parts[${index}].jobId must be a valid result ID`);
+      error.statusCode = 400;
+      throw error;
+    }
+    if (!Number.isInteger(part.quantity) || part.quantity < 1 || part.quantity > 20) {
+      const error = new Error(`parts[${index}].quantity must be an integer from 1 to 20`);
+      error.statusCode = 400;
+      throw error;
+    }
+    return {
+      jobId,
+      name: profileText(part, "name", { required: true, maximumLength: 80 }),
+      quantity: part.quantity
+    };
+  });
+  if (new Set(parts.map(({ jobId }) => jobId)).size !== parts.length) {
+    const error = new Error("parts must reference unique result versions; use quantity for repeats");
+    error.statusCode = 400;
+    throw error;
+  }
+  return {
+    name: profileText(input, "name", { required: true, maximumLength: 100 }),
+    parts
+  };
+}
+
+async function createMultiPartProject(dataDir, jobs, input) {
+  const fields = projectInputFields(input);
+  const resolvedParts = await Promise.all(fields.parts.map(async (part) => {
+    const job = await resolveJob(jobs, dataDir, part.jobId);
+    if (!job || job.status !== "succeeded") {
+      const error = new Error(`result version ${part.jobId} is not available as a successful part`);
+      error.statusCode = 409;
+      throw error;
+    }
+    return {
+      id: randomUUID(),
+      name: part.name,
+      quantity: part.quantity,
+      jobId: job.id,
+      resultVersion: job.id,
+      fileName: job.fileName,
+      parameters: job.parameters,
+      trialProfile: job.trialProfile ?? null,
+      provenance: job.provenance ?? null,
+      physicalStatus: job.physicalStatus ?? "awaiting-trial",
+      artifacts: {
+        patternJson: `/api/jobs/${job.id}/files/crochetgen-pattern.json`,
+        projectJson: `/api/jobs/${job.id}/export/project.json`,
+        preview: `/api/jobs/${job.id}/preview`
+      }
+    };
+  }));
+  const now = new Date().toISOString();
+  const project = {
+    schemaVersion: "1.0.0",
+    id: randomUUID(),
+    revision: 1,
+    name: fields.name,
+    status: "parts-ready",
+    assemblyStatus: "not-planned",
+    totalPieces: resolvedParts.reduce((total, part) => total + part.quantity, 0),
+    parts: resolvedParts,
+    createdAt: now,
+    updatedAt: now
+  };
+  const projectDir = path.join(path.resolve(dataDir), "projects");
+  await mkdir(projectDir, { recursive: true });
+  await writeFile(
+    path.join(projectDir, `${project.id}.json`),
+    `${JSON.stringify(project, null, 2)}\n`,
+    "utf8"
+  );
+  return project;
+}
+
+async function readMultiPartProject(dataDir, id) {
+  try {
+    return JSON.parse(await readFile(
+      path.join(path.resolve(dataDir), "projects", `${id}.json`),
+      "utf8"
+    ));
+  } catch (error) {
+    if (error?.code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+async function listMultiPartProjects(dataDir) {
+  const projectDir = path.join(path.resolve(dataDir), "projects");
+  let entries;
+  try {
+    entries = await readdir(projectDir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return { items: [], total: 0 };
+    throw error;
+  }
+  const items = await Promise.all(entries
+    .filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.json$/.test(entry.name))
+    .map((entry) => readFile(path.join(projectDir, entry.name), "utf8").then(JSON.parse)));
+  items.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  return { items, total: items.length };
 }
 
 function requireFeedbackMeasurement(value, name, required) {
@@ -1201,6 +1325,34 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
       }
       if (request.method === "GET" && url.pathname === "/api/jobs") {
         sendJson(response, 200, await listJobs(jobs, dataDir));
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/projects") {
+        sendJson(response, 200, await listMultiPartProjects(dataDir));
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/projects") {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "project",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await createMultiPartProject(dataDir, jobs, input));
+        } catch (error) {
+          sendJson(response, error.statusCode ?? 500, {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+        return;
+      }
+      const multiPartProjectMatch = url.pathname.match(/^\/api\/projects\/([0-9a-f-]{36})$/);
+      if (request.method === "GET" && multiPartProjectMatch) {
+        const project = await readMultiPartProject(dataDir, multiPartProjectMatch[1]);
+        if (!project) {
+          sendJson(response, 404, { error: "multi-part project not found" });
+          return;
+        }
+        sendJson(response, 200, project);
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/jobs") {

@@ -87,6 +87,12 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="feedback-summary"/);
     assert.match(html, /id="job-history"/);
     assert.match(html, /id="history-list"/);
+    assert.match(html, /id="multi-part-projects"/);
+    assert.match(html, /id="multi-part-project-form"/);
+    assert.match(html, /id="multi-part-project-name"/);
+    assert.match(html, /id="project-part-picker"/);
+    assert.match(html, /id="create-multi-part-project"/);
+    assert.match(html, /id="multi-part-project-list"/);
     assert.match(html, /id="preview-canvas"/);
     assert.match(html, /id="preview-mode-overlay"/);
     assert.match(html, /id="geometry-summary"/);
@@ -123,6 +129,8 @@ test("local web app serves the upload workflow", async () => {
     assert.match(script, /\/api\/jobs/);
     assert.match(script, /\/feedback/);
     assert.match(script, /refreshHistory/);
+    assert.match(script, /\/api\/projects/);
+    assert.match(script, /refreshMultiPartProjects/);
     assert.match(script, /mountPreview/);
     assert.match(script, /crochetgen\.activeJobId/);
     assert.match(await previewScriptResponse.text(), /WebGL/);
@@ -782,6 +790,110 @@ f 1 2 3 4
     assert.equal(response.status, 400);
     assert.match((await response.json()).error, /OBJ.*exactly three vertices/i);
     assert.deepEqual(await responseJson(`${baseUrl}/api/jobs`), { items: [], total: 0 });
+  } finally {
+    await close(server);
+  }
+});
+
+test("user groups successful result versions into a persistent multi-part project", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-project-"));
+  const generationEnv = {
+    ...process.env,
+    CROCHETGEN_REMESHER_BIN: process.execPath,
+    CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeRemesherPath]),
+    CROCHETGEN_VALIDATOR_BIN: process.execPath,
+    CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+  };
+  let server = createCrochetGenServer({ dataDir, generationEnv });
+  let baseUrl = await listen(server);
+  const createPart = async (fileName, targetLongestMm) => {
+    const form = new FormData();
+    form.append(
+      "model",
+      new Blob([await readFile(path.join(projectRoot, "benchmarks", "models", "sphere.stl"))]),
+      fileName
+    );
+    form.append("targetLongestMm", String(targetLongestMm));
+    form.append("stitchesPer10cm", "20");
+    form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "z");
+    form.append("startSide", "positive");
+    form.append("sourceUnit", "mm");
+    let job = await (await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form })).json();
+    for (let attempt = 0; attempt < 40 && !["succeeded", "failed"].includes(job.status); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      job = await responseJson(`${baseUrl}/api/jobs/${job.id}`);
+    }
+    assert.equal(job.status, "succeeded", job.error);
+    return job;
+  };
+
+  try {
+    const body = await createPart("body.stl", 80);
+    const arm = await createPart("arm.stl", 50);
+    const createResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "小兔子 v1",
+        parts: [
+          { jobId: body.id, name: "身体", quantity: 1 },
+          { jobId: arm.id, name: "手臂", quantity: 2 }
+        ]
+      })
+    });
+    const createBody = await createResponse.text();
+    assert.equal(createResponse.status, 201, createBody);
+    const project = JSON.parse(createBody);
+    assert.match(project.id, /^[0-9a-f-]{36}$/);
+    assert.equal(project.schemaVersion, "1.0.0");
+    assert.equal(project.revision, 1);
+    assert.equal(project.name, "小兔子 v1");
+    assert.equal(project.status, "parts-ready");
+    assert.equal(project.assemblyStatus, "not-planned");
+    assert.equal(project.totalPieces, 3);
+    assert.deepEqual(project.parts.map((part) => ({
+      name: part.name,
+      quantity: part.quantity,
+      jobId: part.jobId,
+      resultVersion: part.resultVersion,
+      fileName: part.fileName,
+      targetLongestMm: part.parameters.targetLongestMm,
+      physicalStatus: part.physicalStatus
+    })), [
+      {
+        name: "身体",
+        quantity: 1,
+        jobId: body.id,
+        resultVersion: body.id,
+        fileName: "body.stl",
+        targetLongestMm: 80,
+        physicalStatus: "awaiting-trial"
+      },
+      {
+        name: "手臂",
+        quantity: 2,
+        jobId: arm.id,
+        resultVersion: arm.id,
+        fileName: "arm.stl",
+        targetLongestMm: 50,
+        physicalStatus: "awaiting-trial"
+      }
+    ]);
+    assert.deepEqual(project.parts[0].artifacts, {
+      patternJson: `/api/jobs/${body.id}/files/crochetgen-pattern.json`,
+      projectJson: `/api/jobs/${body.id}/export/project.json`,
+      preview: `/api/jobs/${body.id}/preview`
+    });
+
+    const list = await responseJson(`${baseUrl}/api/projects`);
+    assert.equal(list.total, 1);
+    assert.deepEqual(list.items[0], project);
+
+    await close(server);
+    server = createCrochetGenServer({ dataDir, generationEnv });
+    baseUrl = await listen(server);
+    assert.deepEqual(await responseJson(`${baseUrl}/api/projects/${project.id}`), project);
   } finally {
     await close(server);
   }

@@ -50,4 +50,4 @@ Every new job records:
 
 Jobs created before this feature are backfilled when first read, using their retained input STL and result Pattern JSON. Invalid or corrupted directories are omitted instead of being exposed as history items.
 
-This is local single-user storage, not a multi-user project service. It does not yet provide named projects, deletion, retention policy, authentication, or server-side pagination beyond the newest 50 items.
+This is local single-user storage, not a multi-user project service. Named multi-part projects can group successful immutable jobs, but deletion, retention policy, authentication, and server-side pagination beyond the newest 50 jobs are not provided.
