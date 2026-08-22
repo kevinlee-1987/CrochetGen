@@ -138,6 +138,7 @@ export function buildPdfDocumentModel({ job, pattern, preview }) {
       roundsPer10cm: job.parameters?.roundsPer10cm,
       direction: formatDirection(job.parameters?.mainAxis, job.parameters?.startSide),
       sourceUnit: job.parameters?.sourceUnit ?? "未记录",
+      sourceFormat: job.modelSummary?.format === "obj" ? "OBJ" : "STL",
       yarn: yarn || "未填写（当前研究版）",
       hook: job.parameters?.hookSizeMm ? `${job.parameters.hookSizeMm} mm` : "未填写（当前研究版）",
       trialProfile: trialProfile ? `${trialProfile.name} · v${trialProfile.profileRevision}` : "未使用预设",
@@ -259,7 +260,7 @@ function drawCover(model, pageNumber, pageCount) {
   ) + 34;
   y = Math.max(
     drawLabelValue(context, "生成方向", metadata.direction, PAGE_MARGIN, y, columnWidth),
-    drawLabelValue(context, "STL 原始单位", metadata.sourceUnit, 650, y, columnWidth)
+    drawLabelValue(context, "模型格式 / 原始单位", `${metadata.sourceFormat} · ${metadata.sourceUnit}`, 650, y, columnWidth)
   ) + 34;
   y = Math.max(
     drawLabelValue(context, "材料", metadata.yarn, PAGE_MARGIN, y, columnWidth),

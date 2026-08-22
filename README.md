@@ -9,7 +9,10 @@ It also includes a localhost-only Web MVP for the self-use research workflow. Th
 ## Current architecture
 
 ```text
-STL + target size + measured gauge
+OBJ/STL + target size + measured gauge
+        |
+        v
+OBJ normalization to an internal triangle STL
         |
         v
 Topology and crochetability preflight
@@ -23,7 +26,7 @@ Physical scale derivation
   - horizontal gauge -> nominal Remesher L
   - vertical gauge -> round-height estimate
   - signed X/Y/Z seed axis and explicit start end
-  - declared STL source unit plus optional yarn/fiber/hook provenance
+  - declared model source unit plus optional yarn/fiber/hook provenance
         |
         v
 CrochetPARADE Remesher (pinned Rust CLI)
@@ -145,14 +148,14 @@ npm.cmd start
 
 Open `http://127.0.0.1:4173`. The page supports:
 
-- STL upload up to 25 MB;
+- triangular OBJ plus ASCII/binary STL upload up to 25 MB and 50,000 triangles;
 - target longest dimension from 50–500 mm;
 - separate horizontal and vertical gauge values;
-- explicit X/Y/Z main axis, positive/negative start end, and STL source-unit declaration;
+- explicit X/Y/Z main axis, positive/negative start end, and model source-unit declaration;
 - optional yarn name, weight category, fiber, and hook size carried into saved results and exports;
 - a visible “needs regeneration” state with proportional round/stitch estimates after parameter edits;
 - asynchronous generation status and actionable failure messages;
-- an upload preflight summary with STL format, file size, triangle count, raw bounding box, and confirmed source unit;
+- an upload preflight summary with OBJ/STL format, file size, triangle count, raw bounding box, and confirmed source unit;
 - validated round-by-round pattern display;
 - a four-section validation report that separates blocking errors, research warnings, and informational evidence;
 - a safe diagnostic JSON download for failed topology or generation jobs, without model contents or raw logs;
@@ -171,7 +174,7 @@ Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed resu
 
 Physical feedback is optional and remains local. The latest record is stored as `feedback.json`; immutable revisions are retained under `feedback-revisions/` and bound to the generated Pattern JSON SHA-256 fingerprint. Reusable profiles are stored locally, while each generated job keeps an immutable profile snapshot so later preset edits do not rewrite old results. A successful automated generation remains `awaiting-trial` until the user explicitly submits a trial outcome. See [Generation parameters v1](docs/generation-parameters-v1.md) and [Physical-trial feedback v1](docs/physical-trial-feedback-v1.md).
 
-`GET /api/jobs` returns the newest 50 local generation attempts. Every upload creates a new UUID result version rather than overwriting an earlier job. History items include the uploaded STL SHA-256, generator version, Pattern Schema version, parameters, and generation/physical state. See [Local job history v1](docs/local-job-history-v1.md).
+`GET /api/jobs` returns the newest 50 local generation attempts. Every upload creates a new UUID result version rather than overwriting an earlier job. History items include the exact uploaded model SHA-256, generator version, Pattern Schema version, parameters, and generation/physical state. See [Local job history v1](docs/local-job-history-v1.md).
 
 Run a real Remesher sphere upload through the HTTP boundary with:
 
@@ -185,13 +188,13 @@ The smoke command uses synthetic 50 mm measurements in a temporary job to verify
 
 `geometry-report.json` records deterministic sampled symmetric point-to-triangle distances normalized by the input bounding-box diagonal. It also reports 20 axial bins. The current 5% line is a non-blocking Phase 0 research warning, not an approved release threshold and not a physical yarn simulation.
 
-The Web preview renders the uploaded STL and generated patch locally without a third-party viewer dependency. Its round guides are geometric approximations, and the page falls back to the numeric error summary if WebGL or an asset is unavailable. See [Geometric preview v1](docs/geometric-preview-v1.md).
+The Web preview renders the uploaded STL—or the normalized triangle mesh produced from an OBJ—and the generated patch locally without a third-party viewer dependency. Its round guides are geometric approximations, and the page falls back to the numeric error summary if WebGL or an asset is unavailable. See [Geometric preview v1](docs/geometric-preview-v1.md).
 
 The two-dimensional chart reads the validated Pattern JSON tokens directly and uses a visible US-terminology legend. Selecting a round synchronizes the symbol row, text row, axial position track, and highlighted WebGL guide. See [Two-dimensional symbol chart v1](docs/symbol-chart-v1.md).
 
 The A4 PDF is rendered locally in the browser and embeds each page as an image so Chinese text and crochet symbols need no external font service. Successful jobs also expose a deterministic `crochetgen-project.json`; failed jobs expose neither ready-to-trial export. See [PDF and project JSON export v1](docs/export-v1.md).
 
-Generation direction maps directly to CrochetPARADE's signed seed axis; preview round guides and axial error bins run from the chosen start end to the finish end. STL units are recorded as provenance while target-size rescaling remains authoritative. See [Generation parameters v1](docs/generation-parameters-v1.md).
+Generation direction maps directly to CrochetPARADE's signed seed axis; preview round guides and axial error bins run from the chosen start end to the finish end. OBJ/STL units are recorded as provenance while target-size rescaling remains authoritative. See [Generation parameters v1](docs/generation-parameters-v1.md).
 
 Upload parsing evidence, the successful-job aggregate validation endpoint, and the failed-job diagnostic boundary are documented in [Preflight, validation, and failure diagnostics v1](docs/preflight-validation-v1.md).
 

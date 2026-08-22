@@ -13,7 +13,7 @@ The upload form requires:
 
 CrochetPARADE chooses the model point with the largest dot product along `seed_axis` as the magic-ring seed. CrochetGen therefore maps the chosen axis and side directly to a signed vector. For example, X axis plus negative start becomes `seed_axis: [-1, 0, 0]`. The bounded `opposite-pole` fallback receives the exact inverse vector.
 
-STL source units are provenance only. The generator still rescales the source bounding box to `targetLongestMm`, because STL files do not carry a dependable unit declaration.
+OBJ/STL source units are provenance only. The generator still rescales the source bounding box to `targetLongestMm`, because these mesh files do not carry a dependable unit declaration for this workflow.
 
 The preview reads the signed axis from the geometry report. Its main-axis line starts at the selected seed end, and its numbered round guides progress toward the opposite finish end. Axial error bins exposed by the Web API are ordered from start to finish.
 

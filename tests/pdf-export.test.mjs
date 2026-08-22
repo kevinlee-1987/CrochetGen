@@ -23,8 +23,9 @@ test("PDF document model is traceable to the current job, pattern, and geometry"
   const model = buildPdfDocumentModel({
     job: {
       id: "12345678-abcd-4000-8000-123456789abc",
-      fileName: "sphere.stl",
+      fileName: "sphere.obj",
       createdAt: "2026-08-22T08:00:00.000Z",
+      modelSummary: { format: "obj" },
       parameters: {
         targetLongestMm: 50,
         stitchesPer10cm: 20,
@@ -81,6 +82,7 @@ test("PDF document model is traceable to the current job, pattern, and geometry"
   assert.equal(model.metadata.geometryP95Percent, 3.2);
   assert.equal(model.metadata.direction, "起针 −X → 收口 +X");
   assert.equal(model.metadata.sourceUnit, "cm");
+  assert.equal(model.metadata.sourceFormat, "OBJ");
   assert.equal(model.metadata.yarn, "Cotton 8/4 · fine · 100% cotton");
   assert.equal(model.metadata.hook, "2.5 mm");
   assert.equal(model.metadata.trialProfile, "王老师棉线标准配方 · v2");

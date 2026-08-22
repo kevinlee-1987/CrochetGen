@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4efe5">
-  <meta name="description" content="CrochetGen 本地研究工具：将受支持的 STL 模型转换为经过针数校验的连续螺旋短针图纸。">
+  <meta name="description" content="CrochetGen 本地研究工具：将受支持的 OBJ/STL 模型转换为经过针数校验的连续螺旋短针图纸。">
   <title>CrochetGen 本地研究台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23d7654c'/%3E%3Ctext x='32' y='38' text-anchor='middle' font-family='Arial' font-size='19' font-weight='700' fill='white'%3ECG%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/app.css">
@@ -22,7 +22,7 @@
     <section class="intro" aria-labelledby="page-title">
       <p class="eyebrow">3D MODEL → CROCHET PATTERN</p>
       <h1 id="page-title">把简单造型，变成<br><em>能够验证</em>的钩织初稿。</h1>
-      <p class="lede">上传封闭的单主体 STL，输入实际钩织密度。系统会先拒绝不适合连续螺旋短针的模型，再生成逐圈图纸。</p>
+      <p class="lede">上传封闭的单主体 OBJ 或 STL，输入实际钩织密度。系统会先拒绝不适合连续螺旋短针的模型，再生成逐圈图纸。</p>
     </section>
 
     <div class="workspace">
@@ -32,14 +32,14 @@
             <span class="step">01</span>
             <h2 id="input-title">模型与实测参数</h2>
           </div>
-          <span class="scope">STL · 25 MB 内</span>
+          <span class="scope">OBJ / STL · 25 MB 内</span>
         </div>
 
         <form id="generation-form">
           <label class="drop-zone" for="model-input">
-            <input id="model-input" name="model" type="file" accept=".stl" required>
+            <input id="model-input" name="model" type="file" accept=".stl,.obj" required>
             <span class="drop-icon" aria-hidden="true">↗</span>
-            <strong>上传 STL</strong>
+            <strong>上传 OBJ / STL</strong>
             <span id="file-label">点击选择一个封闭、单主体模型</span>
           </label>
           <section id="model-summary" class="model-summary" aria-labelledby="model-summary-title" hidden>
@@ -69,7 +69,7 @@
                 </select>
               </label>
               <label>
-                <span>STL 原始单位</span>
+                <span>模型原始单位</span>
                 <select name="sourceUnit" required>
                   <option value="mm" selected>毫米 mm</option>
                   <option value="cm">厘米 cm</option>
@@ -78,7 +78,7 @@
                 </select>
               </label>
             </div>
-            <p class="field-help">CrochetPARADE 从所选轴的起针端建立魔术环；STL 单位仅用于记录，模型仍按目标最长尺寸重新缩放。</p>
+            <p class="field-help">CrochetPARADE 从所选轴的起针端建立魔术环；OBJ/STL 单位仅用于记录，模型仍按目标最长尺寸重新缩放。</p>
           </fieldset>
 
           <fieldset>
@@ -179,7 +179,7 @@
 
           <div class="boundary-note">
             <strong>当前支持范围</strong>
-            <span>单色、封闭、无分叉、无孔洞、连续螺旋短针。STL 的原始单位会按目标尺寸重新缩放。</span>
+            <span>单色、封闭、无分叉、无孔洞、连续螺旋短针。OBJ/STL 的原始单位会按目标尺寸重新缩放。</span>
           </div>
 
           <button id="submit-button" class="primary-action" type="submit">

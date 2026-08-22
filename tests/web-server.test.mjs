@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +11,18 @@ import { createCrochetGenServer } from "../src/web-server.mjs";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fakeRemesherPath = path.join(projectRoot, "tests", "helpers", "fake-remesher-valid.mjs");
 const fakeValidatorPath = path.join(projectRoot, "tests", "helpers", "fake-validator-pass.mjs");
+const VALID_TETRAHEDRON_OBJ = `# closed triangular tetrahedron
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 0 0 1
+vt 0 0
+vn 0 0 -1
+f 1/1/1 3/1/1 2/1/1 # inline comment
+f 1 2 4
+f 1 4 3
+f -3 -2 -1
+`;
 
 async function listen(server) {
   await new Promise((resolve, reject) => {
@@ -34,7 +47,8 @@ test("local web app serves the upload workflow", async () => {
     assert.match(response.headers.get("content-type"), /^text\/html/);
     assert.match(response.headers.get("content-security-policy"), /default-src 'self'/);
     const html = await response.text();
-    assert.match(html, /上传 STL/);
+    assert.match(html, /上传 OBJ \/ STL/);
+    assert.match(html, /accept="\.stl,\.obj"/);
     assert.match(html, /目标尺寸/);
     assert.match(html, /开始生成/);
     assert.match(html, /id="generation-form"/);
@@ -679,6 +693,95 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     const recoveredHistoryBody = await recoveredHistory.json();
     assert.equal(recoveredHistoryBody.total, 1);
     assert.equal(recoveredHistoryBody.items[0].physicalStatus, "trial-failed");
+  } finally {
+    await close(server);
+  }
+});
+
+test("user uploads a triangular OBJ through the existing generation workflow", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-obj-"));
+  const generationEnv = {
+    ...process.env,
+    CROCHETGEN_REMESHER_BIN: process.execPath,
+    CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeRemesherPath]),
+    CROCHETGEN_VALIDATOR_BIN: process.execPath,
+    CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+  };
+  const server = createCrochetGenServer({ dataDir, generationEnv });
+  const baseUrl = await listen(server);
+  try {
+    const form = new FormData();
+    form.append("model", new Blob([VALID_TETRAHEDRON_OBJ]), "tetrahedron.obj");
+    form.append("targetLongestMm", "50");
+    form.append("stitchesPer10cm", "20");
+    form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "z");
+    form.append("startSide", "positive");
+    form.append("sourceUnit", "mm");
+    form.append("yarnName", "Cotton 8/4");
+    form.append("yarnWeight", "fine");
+    form.append("fiber", "Cotton");
+    form.append("hookSizeMm", "2.5");
+
+    const createdResponse = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
+    const createdBody = await createdResponse.text();
+    assert.equal(createdResponse.status, 202, createdBody);
+    const created = JSON.parse(createdBody);
+    let job = created;
+    for (let attempt = 0; attempt < 40 && !["succeeded", "failed"].includes(job.status); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      job = await responseJson(`${baseUrl}/api/jobs/${created.id}`);
+    }
+
+    assert.equal(job.status, "succeeded", job.error);
+    assert.equal(job.fileName, "tetrahedron.obj");
+    assert.deepEqual(job.modelSummary, {
+      format: "obj",
+      fileSizeBytes: Buffer.byteLength(VALID_TETRAHEDRON_OBJ),
+      triangleCount: 4,
+      boundingBoxModelUnits: [1, 1, 1],
+      sourceUnit: "mm",
+      unitStatus: "user-confirmed"
+    });
+    assert.equal(
+      job.provenance.inputSha256,
+      createHash("sha256").update(VALID_TETRAHEDRON_OBJ).digest("hex")
+    );
+    const project = await responseJson(`${baseUrl}${job.exports.projectJson.url}`);
+    assert.equal(project.input.fileName, "tetrahedron.obj");
+    assert.equal(project.input.format, "obj");
+    assert.equal(project.input.sha256, job.provenance.inputSha256);
+    const previewSource = await fetch(`${baseUrl}${(await responseJson(`${baseUrl}${job.preview.url}`)).assets.original}`);
+    assert.equal(previewSource.status, 200);
+    assert.match(previewSource.headers.get("content-type"), /^model\/stl/);
+  } finally {
+    await close(server);
+  }
+});
+
+test("OBJ upload rejects polygon faces before creating a generation job", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-obj-polygon-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const form = new FormData();
+    form.append("model", new Blob([`v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+f 1 2 3 4
+`]), "quad.obj");
+    form.append("targetLongestMm", "50");
+    form.append("stitchesPer10cm", "20");
+    form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "z");
+    form.append("startSide", "positive");
+    form.append("sourceUnit", "mm");
+
+    const response = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /OBJ.*exactly three vertices/i);
+    assert.deepEqual(await responseJson(`${baseUrl}/api/jobs`), { items: [], total: 0 });
   } finally {
     await close(server);
   }

@@ -4,7 +4,7 @@ The local Web MVP exposes an approximate, interactive comparison for every succe
 
 ## User-visible behavior
 
-- **Original** renders the uploaded STL.
+- **Original** renders the uploaded STL or the normalized triangle mesh converted from an OBJ.
 - **Generated** renders the triangle surface from `patch.gltf` and draws approximate round guides.
 - **Overlay** renders both surfaces with transparency so shape differences are visible.
 - The gold line is the generation main axis. Round guides are coral for increase rounds, blue for decrease rounds, and muted for neutral rounds.
@@ -28,7 +28,7 @@ Successful jobs include:
 
 The descriptor returns curated percentages and three fixed asset URLs:
 
-- `input.stl`: the uploaded source geometry;
+- `input.stl`: the source geometry used by the generator (native STL or normalized OBJ geometry);
 - `patch.gltf`: the generated triangle mesh descriptor;
 - `patch.bin`: the generated mesh buffer.
 

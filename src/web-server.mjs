@@ -8,6 +8,7 @@ import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inspectStlBuffer } from "./stl-preflight.mjs";
+import { normalizeObjBuffer } from "./obj-import.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -163,7 +164,7 @@ async function projectExport(job) {
     generatorVersion: job.provenance?.generatorVersion ?? GENERATOR_VERSION,
     input: {
       fileName: job.fileName,
-      format: "stl",
+    format: job.modelSummary?.format === "obj" ? "obj" : "stl",
       sha256: job.provenance?.inputSha256 ?? null
     },
     parameters: {
@@ -218,7 +219,7 @@ async function validationReport(job) {
     {
       severity: "info",
       code: "MODEL_PREFLIGHT_PASSED",
-      message: "The uploaded STL was parsed within the configured file and triangle limits.",
+      message: `The uploaded ${job.modelSummary?.format === "obj" ? "OBJ" : "STL"} was parsed within the configured file and triangle limits.`,
       source: "upload-preflight",
       triangleCount: job.modelSummary?.triangleCount ?? null
     },
@@ -666,7 +667,7 @@ function selectedAxis(parameters) {
 async function parseUpload(request) {
   const contentLength = Number(request.headers["content-length"] ?? 0);
   if (contentLength > MAX_MULTIPART_BYTES) {
-    const error = new Error("STL file must not exceed 25 MB");
+    const error = new Error("model file must not exceed 25 MB");
     error.statusCode = 413;
     throw error;
   }
@@ -679,13 +680,14 @@ async function parseUpload(request) {
   const form = await webRequest.formData();
   const model = form.get("model");
   if (!(model instanceof Blob) || typeof model.name !== "string") {
-    throw new Error("model STL file is required");
+    throw new Error("model OBJ or STL file is required");
   }
-  if (!/\.stl$/i.test(model.name)) {
-    throw new Error("only STL files are supported by the current local MVP");
+  const extension = path.extname(model.name).toLowerCase();
+  if (![".stl", ".obj"].includes(extension)) {
+    throw new Error("only STL and OBJ files are supported by the current local MVP");
   }
   if (model.size === 0 || model.size > MAX_MODEL_BYTES) {
-    const error = new Error("STL file must be between 1 byte and 25 MB");
+    const error = new Error("model file must be between 1 byte and 25 MB");
     error.statusCode = model.size > MAX_MODEL_BYTES ? 413 : 400;
     throw error;
   }
@@ -695,6 +697,7 @@ async function parseUpload(request) {
   }
   return {
     model,
+    format: extension.slice(1),
     trialProfileId: trialProfileId || null,
     parameters: {
       targetLongestMm: requireNumber(form, "targetLongestMm", { minimum: 50, maximum: 500 }),
@@ -727,7 +730,7 @@ async function ensureJobProvenance(job) {
   };
   let changed = JSON.stringify(job.provenance ?? null) !== JSON.stringify(provenance);
   if (!provenance.inputSha256) {
-    provenance.inputSha256 = createHash("sha256").update(await readFile(job.inputPath)).digest("hex");
+    provenance.inputSha256 = createHash("sha256").update(await readFile(job.sourcePath ?? job.inputPath)).digest("hex");
     changed = true;
   }
   if (job.status === "succeeded" && !provenance.patternSchemaVersion) {
@@ -1001,11 +1004,14 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
       stuffingLevel: selected.stuffingLevel
     };
   }
-  const modelBytes = Buffer.from(await upload.model.arrayBuffer());
+  const sourceBytes = Buffer.from(await upload.model.arrayBuffer());
+  let modelBytes = sourceBytes;
   let modelSummary;
   try {
+    const normalized = upload.format === "obj" ? normalizeObjBuffer(sourceBytes) : null;
+    if (normalized) modelBytes = normalized.stlBytes;
     modelSummary = {
-      ...inspectStlBuffer(modelBytes),
+      ...(normalized?.summary ?? inspectStlBuffer(modelBytes)),
       sourceUnit: upload.parameters.sourceUnit,
       unitStatus: "user-confirmed"
     };
@@ -1016,6 +1022,7 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
   const id = randomUUID();
   const jobDir = path.join(path.resolve(dataDir), "jobs", id);
   const inputPath = path.join(jobDir, "input.stl");
+  const sourcePath = upload.format === "obj" ? path.join(jobDir, "source.obj") : inputPath;
   const configPath = path.join(jobDir, "config.json");
   const resultPath = path.join(jobDir, "result");
   await mkdir(jobDir, { recursive: true });
@@ -1031,6 +1038,7 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
   };
   await Promise.all([
     writeFile(inputPath, modelBytes),
+    ...(upload.format === "obj" ? [writeFile(sourcePath, sourceBytes)] : []),
     writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8")
   ]);
   const now = new Date().toISOString();
@@ -1046,12 +1054,13 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
     error: null,
     physicalStatus: "not-ready",
     provenance: {
-      inputSha256: createHash("sha256").update(modelBytes).digest("hex"),
+      inputSha256: createHash("sha256").update(sourceBytes).digest("hex"),
       generatorVersion: GENERATOR_VERSION,
       patternSchemaVersion: null
     },
     jobDir,
     inputPath,
+    sourcePath,
     configPath,
     resultPath
   };
@@ -1076,6 +1085,9 @@ async function resolveJob(jobs, dataDir, id) {
     ...stored,
     jobDir,
     inputPath: path.join(jobDir, "input.stl"),
+    sourcePath: stored.modelSummary?.format === "obj"
+      ? path.join(jobDir, "source.obj")
+      : path.join(jobDir, "input.stl"),
     configPath: path.join(jobDir, "config.json"),
     resultPath: path.join(jobDir, "result")
   };

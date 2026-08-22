@@ -252,9 +252,14 @@ function renderModelSummary(job) {
     return;
   }
   const model = job.modelSummary;
+  const formatLabel = {
+    obj: "OBJ",
+    "binary-stl": "二进制 STL",
+    "ascii-stl": "ASCII STL"
+  }[model.format] ?? model.format;
   const labels = [
     ["文件", job.fileName],
-    ["格式与面数", `${model.format === "binary-stl" ? "二进制 STL" : "ASCII STL"} · ${model.triangleCount.toLocaleString("zh-CN")} 面`],
+    ["格式与面数", `${formatLabel} · ${model.triangleCount.toLocaleString("zh-CN")} 面`],
     ["文件大小", `${(model.fileSizeBytes / 1024).toFixed(1)} KB`],
     ["原始包围盒", `${model.boundingBoxModelUnits.map((value) => Number(value.toFixed(3))).join(" × ")} ${model.sourceUnit}`]
   ];
@@ -719,6 +724,7 @@ function renderPattern(job, pattern) {
   renderedRoundCount = pattern.rounds.length;
   selectedProfileDirty = false;
   feedbackForm.elements.modificationRound.max = String(renderedRoundCount);
+  const sourceFormat = job.modelSummary?.format === "obj" ? "OBJ" : "STL";
   renderModelSummary(job);
   syncFormParameters(job.parameters);
   if (job.trialProfile) {
@@ -728,7 +734,7 @@ function renderPattern(job, pattern) {
     setTrialProfileStatus(`当前结果使用 ${job.trialProfile.name} · v${job.trialProfile.profileRevision} 的锁定快照。`);
   }
   parameterChangeStatus.classList.remove("dirty");
-  parameterChangeStatus.textContent = `当前图纸参数已同步 · ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · STL 原始单位 ${job.parameters.sourceUnit ?? "未记录"}`;
+  parameterChangeStatus.textContent = `当前图纸参数已同步 · ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · ${sourceFormat} 原始单位 ${job.parameters.sourceUnit ?? "未记录"}`;
   axisDirection.lastChild.textContent = ` ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)}`;
   emptyResult.hidden = true;
   failureResult.hidden = true;
@@ -742,7 +748,7 @@ function renderPattern(job, pattern) {
     summaryItem("总圈数", `${pattern.rounds.length} 圈`),
     summaryItem("最大针数", `${maximum} 针`),
     summaryItem("收口针数", `${pattern.finish.remainingStitches} 针`),
-    summaryItem("生成方向", `${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · STL ${job.parameters.sourceUnit ?? "未记录"}`),
+    summaryItem("生成方向", `${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · ${sourceFormat} ${job.parameters.sourceUnit ?? "未记录"}`),
     summaryItem("材料", material),
     summaryItem("钩针", job.parameters.hookSizeMm ? `${job.parameters.hookSizeMm} mm` : "未填写")
   );
@@ -893,8 +899,8 @@ form.addEventListener("submit", async (event) => {
   try {
     if (selectedProfileDirty) throw new Error("所选预设已被页面改动，请先更新预设或改为不使用预设。");
     const file = modelInput.files[0];
-    if (!file) throw new Error("请先选择 STL 文件。");
-    if (file.size > 25 * 1024 * 1024) throw new Error("STL 文件不能超过 25 MB。");
+    if (!file) throw new Error("请先选择 OBJ 或 STL 文件。");
+    if (file.size > 25 * 1024 * 1024) throw new Error("模型文件不能超过 25 MB。");
     showStatus("正在上传模型…");
     let job = await responseJson(await fetch("/api/jobs", {
       method: "POST",

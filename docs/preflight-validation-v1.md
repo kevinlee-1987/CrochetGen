@@ -6,13 +6,13 @@ The local Web MVP now exposes three separate levels of evidence instead of treat
 
 Every accepted upload stores a deterministic `modelSummary` on the immutable job record:
 
-- detected `ascii-stl` or `binary-stl` format;
+- detected `obj`, `ascii-stl`, or `binary-stl` format;
 - file size in bytes;
 - triangle count;
 - raw bounding-box dimensions in the declared STL source unit;
 - explicit `user-confirmed` unit status.
 
-The summary is returned by `POST /api/jobs`, `GET /api/jobs/:id`, and `GET /api/jobs`. It is shown immediately after job creation and restored with local history. A malformed STL is rejected with HTTP 400 before an executable job is registered. This summary proves only that the file can be parsed within the configured size and triangle limits; successful generation is still required for the full topology and crochetability gates.
+The summary is returned by `POST /api/jobs`, `GET /api/jobs/:id`, and `GET /api/jobs`. It is shown immediately after job creation and restored with local history. A malformed OBJ/STL is rejected with HTTP 400 before an executable job is registered. OBJ input must use triangle faces; positive/negative vertex indices and `v/vt/vn` references are accepted, while materials and textures are ignored. Accepted OBJ geometry is converted to an internal ASCII STL and then passes through the same topology and crochetability gates as native STL. This summary proves only that the file can be parsed within the configured size and triangle limits; successful generation is still required for the full gates.
 
 ## Successful-job validation report
 
@@ -36,7 +36,7 @@ Failed jobs expose `GET /api/jobs/:id/diagnostic.json` and a download link on th
 - a user-facing message and next action;
 - generator provenance and failure time.
 
-The public diagnostic deliberately excludes STL bytes, generated configs, command arguments, raw stderr, and local log contents. Detailed logs remain inside the local job directory for the researcher and are never served by the HTTP allow-list.
+The public diagnostic deliberately excludes uploaded model bytes, normalized meshes, generated configs, command arguments, raw stderr, and local log contents. Detailed logs remain inside the local job directory for the researcher and are never served by the HTTP allow-list.
 
 ## Compatibility and trust boundary
 

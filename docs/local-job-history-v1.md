@@ -41,7 +41,7 @@ Items are ordered by creation time, newest first. They include queued, running, 
 
 Every new job records:
 
-- SHA-256 of the exact uploaded STL bytes;
+- SHA-256 of the exact uploaded OBJ/STL bytes;
 - the CrochetGen generator version;
 - the Pattern JSON schema version after successful generation;
 - physical target and gauge parameters;
