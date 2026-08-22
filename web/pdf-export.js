@@ -166,6 +166,134 @@ export function buildPdfDocumentModel({ job, pattern, preview }) {
   };
 }
 
+const PROJECT_ORIENTATION_LABELS = {
+  forward: "朝前",
+  backward: "朝后",
+  upward: "朝上",
+  downward: "朝下",
+  outward: "向外",
+  custom: "自定义"
+};
+const PROJECT_METHOD_LABELS = {
+  sew: "缝合",
+  "crochet-together": "边钩边连接",
+  other: "其他"
+};
+
+export function buildMultiPartPdfDocumentModel({ project, patterns }) {
+  if (!project?.id || project.assemblyStatus !== "planned" || !project.assemblyPlan?.steps?.length) {
+    throw new Error("项目必须先完成连接点与装配方案，才能导出整套 PDF");
+  }
+  if (!patterns || typeof patterns !== "object") {
+    throw new Error("项目缺少部件图纸数据");
+  }
+  const partsById = new Map(project.parts.map((part) => [part.id, part]));
+  const attachedPartIds = new Set(project.assemblyPlan.steps.map((step) => step.partId));
+  const basePart = project.parts.find((part) => !attachedPartIds.has(part.id));
+  const parts = project.parts.map((part) => {
+    const pattern = patterns[part.id];
+    if (!pattern?.rounds?.length) {
+      throw new Error(`部件“${part.name}”缺少可导出的 Pattern JSON`);
+    }
+    const material = [
+      part.parameters?.yarnName,
+      part.parameters?.yarnWeight,
+      part.parameters?.fiber
+    ].filter(Boolean).join(" · ");
+    return {
+      id: part.id,
+      name: part.name,
+      quantity: part.quantity,
+      fileName: part.fileName,
+      resultVersion: part.resultVersion,
+      targetLongestMm: part.parameters?.targetLongestMm,
+      stitchesPer10cm: part.parameters?.stitchesPer10cm,
+      roundsPer10cm: part.parameters?.roundsPer10cm,
+      material: material || "未填写（当前研究版）",
+      hook: part.parameters?.hookSizeMm ? `${part.parameters.hookSizeMm} mm` : "未填写（当前研究版）",
+      trialProfile: part.trialProfile
+        ? `${part.trialProfile.name} · v${part.trialProfile.profileRevision}`
+        : "未使用预设",
+      terminology: pattern.terminology ?? "US",
+      glossary: Object.entries(pattern.glossary ?? {}).map(([term, meaning]) => `${term}: ${meaning}`),
+      warnings: (pattern.warnings ?? []).map((warning) => `${warning.code}: ${warning.message}`),
+      rounds: pattern.rounds.map((round) => ({
+        round: round.round,
+        instruction: round.instructionZh,
+        startCount: round.startCount,
+        endCount: round.endCount,
+        symbols: round.tokens.map(symbolText).join("  ")
+      })),
+      finish: pattern.finish
+    };
+  });
+  const steps = [...project.assemblyPlan.steps]
+    .sort((left, right) => left.order - right.order)
+    .map((step) => {
+      const part = partsById.get(step.partId);
+      const targetPart = partsById.get(step.targetPartId);
+      if (!part || !targetPart) throw new Error("装配方案引用了不存在的项目部件");
+      return {
+        order: step.order,
+        partName: `${part.name} ×${part.quantity}`,
+        targetPartName: `${targetPart.name} ×${targetPart.quantity}`,
+        targetRound: step.targetRound,
+        position: step.position,
+        orientation: PROJECT_ORIENTATION_LABELS[step.orientation] ?? step.orientation,
+        method: PROJECT_METHOD_LABELS[step.method] ?? step.method,
+        instructions: step.instructions
+      };
+    });
+  return {
+    fileName: `crochetgen-project-${project.id.slice(0, 8)}-r${project.revision}.pdf`,
+    title: "CrochetGen 整套玩偶项目",
+    subtitle: project.name,
+    metadata: {
+      projectId: project.id,
+      projectRevision: project.revision,
+      assemblyRevision: project.assemblyPlan.revision,
+      createdAt: project.createdAt,
+      updatedAt: project.updatedAt,
+      distinctPartCount: project.parts.length,
+      totalPieces: project.totalPieces,
+      basePartName: basePart ? `${basePart.name} ×${basePart.quantity}` : "未识别"
+    },
+    parts,
+    assembly: {
+      steps,
+      finishingNotes: project.assemblyPlan.finishingNotes || "无额外收尾说明。"
+    },
+    disclaimer: "本文件汇总部件算法图纸与人工编写的装配方案。每个部件及整套实物装配仍须由钩针老师试钩、测量并确认连接强度、位置和最终形状。"
+  };
+}
+
+export function buildMultiPartPdfPagePlan(model) {
+  const pages = [{ kind: "cover" }];
+  for (let index = 0; index < model.parts.length; index += 6) {
+    pages.push({ kind: "parts-overview", parts: model.parts.slice(index, index + 6) });
+  }
+  for (const part of model.parts) {
+    for (let index = 0; index < part.rounds.length; index += 9) {
+      pages.push({
+        kind: "part-rounds",
+        part,
+        rounds: part.rounds.slice(index, index + 9),
+        first: index === 0,
+        last: index + 9 >= part.rounds.length
+      });
+    }
+  }
+  for (let index = 0; index < model.assembly.steps.length; index += 4) {
+    pages.push({
+      kind: "assembly",
+      steps: model.assembly.steps.slice(index, index + 4),
+      first: index === 0,
+      last: index + 4 >= model.assembly.steps.length
+    });
+  }
+  return pages;
+}
+
 function createPageCanvas() {
   const canvas = document.createElement("canvas");
   canvas.width = PAGE_WIDTH;
@@ -375,6 +503,201 @@ function drawRoundsPage(model, rounds, pageNumber, pageCount) {
   return canvas;
 }
 
+function drawProjectCover(model, pageNumber, pageCount) {
+  const { canvas, context } = createPageCanvas();
+  context.fillStyle = "#65745b";
+  context.fillRect(0, 0, 24, PAGE_HEIGHT);
+  context.fillStyle = "#252824";
+  setFont(context, 53, 700);
+  context.fillText(model.title, PAGE_MARGIN, 92);
+  context.fillStyle = "#d7654c";
+  setFont(context, 34, 700);
+  drawWrapped(context, model.subtitle, PAGE_MARGIN, 170, PAGE_WIDTH - (PAGE_MARGIN * 2), 43, 2);
+  drawRule(context, 278);
+
+  const { metadata } = model;
+  let y = 325;
+  const columnWidth = 490;
+  y = Math.max(
+    drawLabelValue(context, "项目版本", `r${metadata.projectRevision} · 装配 v${metadata.assemblyRevision}`, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "部件规模", `${metadata.distinctPartCount} 种 · ${metadata.totalPieces} 件`, 650, y, columnWidth)
+  ) + 38;
+  y = Math.max(
+    drawLabelValue(context, "主体部件", metadata.basePartName, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "项目状态", "部件图纸与装配方案已就绪", 650, y, columnWidth)
+  ) + 38;
+  y = Math.max(
+    drawLabelValue(context, "创建时间", metadata.createdAt, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "最后更新", metadata.updatedAt, 650, y, columnWidth)
+  ) + 54;
+
+  context.fillStyle = "#252824";
+  setFont(context, 29, 700);
+  context.fillText("本文件包含", PAGE_MARGIN, y);
+  y += 53;
+  context.fillStyle = "#42463f";
+  setFont(context, 24);
+  for (const item of [
+    "01 · 全部部件的尺寸、材料、gauge 与锁定结果版本",
+    "02 · 每种部件的逐圈文字图纸与二维符号序列",
+    "03 · 连接目标、目标圈数、位置、朝向与连接方式",
+    "04 · 按顺序执行的装配步骤与整体收尾说明"
+  ]) {
+    context.fillText(item, PAGE_MARGIN, y);
+    y += 51;
+  }
+
+  context.fillStyle = "rgba(215,101,76,0.10)";
+  context.fillRect(PAGE_MARGIN, 1260, PAGE_WIDTH - (PAGE_MARGIN * 2), 280);
+  context.fillStyle = "#a54635";
+  setFont(context, 25, 700);
+  context.fillText("实物验证要求", PAGE_MARGIN + 28, 1290);
+  context.fillStyle = "#4f554d";
+  setFont(context, 21);
+  drawWrapped(context, model.disclaimer, PAGE_MARGIN + 28, 1340, PAGE_WIDTH - (PAGE_MARGIN * 2) - 56, 31, 5);
+  drawFooter(context, pageNumber, pageCount, metadata.projectId);
+  return canvas;
+}
+
+function drawPartsOverviewPage(model, parts, pageNumber, pageCount) {
+  const { canvas, context } = createPageCanvas();
+  context.fillStyle = "#252824";
+  setFont(context, 38, 700);
+  context.fillText("部件与材料清单", PAGE_MARGIN, 72);
+  context.fillStyle = "#74786f";
+  setFont(context, 20);
+  context.fillText(`${model.subtitle} · 尺寸与 gauge 均来自锁定的生成结果`, PAGE_MARGIN, 125);
+  drawRule(context, 170);
+
+  let y = 205;
+  for (const part of parts) {
+    context.fillStyle = "rgba(255,255,255,0.55)";
+    context.fillRect(PAGE_MARGIN, y, PAGE_WIDTH - (PAGE_MARGIN * 2), 205);
+    context.fillStyle = "#d7654c";
+    setFont(context, 28, 700);
+    context.fillText(`${part.name} ×${part.quantity}`, PAGE_MARGIN + 22, y + 20);
+    context.fillStyle = "#74786f";
+    setFont(context, 18);
+    context.fillText(`${part.fileName} · 结果 ${part.resultVersion.slice(0, 8)} · ${part.rounds.length} 圈`, PAGE_MARGIN + 22, y + 61);
+    context.fillStyle = "#252824";
+    setFont(context, 21, 600);
+    context.fillText(`目标 ${part.targetLongestMm} mm`, PAGE_MARGIN + 22, y + 101);
+    context.fillText(`${part.stitchesPer10cm} 针 / ${part.roundsPer10cm} 圈（每 10 cm）`, 335, y + 101);
+    context.fillText(`钩针 ${part.hook}`, 790, y + 101);
+    context.fillStyle = "#555a52";
+    setFont(context, 19);
+    drawWrapped(context, `材料：${part.material}`, PAGE_MARGIN + 22, y + 140, 520, 27, 2);
+    drawWrapped(context, `试钩预设：${part.trialProfile}`, 650, y + 140, 480, 27, 2);
+    y += 224;
+  }
+  drawFooter(context, pageNumber, pageCount, model.metadata.projectId);
+  return canvas;
+}
+
+function drawProjectRoundsPage(model, page, pageNumber, pageCount) {
+  const { part, rounds } = page;
+  const { canvas, context } = createPageCanvas();
+  context.fillStyle = "#252824";
+  setFont(context, 37, 700);
+  context.fillText(`${part.name} ×${part.quantity} · 逐圈图纸`, PAGE_MARGIN, 68);
+  context.fillStyle = "#74786f";
+  setFont(context, 18);
+  context.fillText(
+    `${part.targetLongestMm} mm · ${part.stitchesPer10cm} 针 / ${part.roundsPer10cm} 圈（每 10 cm） · ${part.material} · 钩针 ${part.hook}`,
+    PAGE_MARGIN,
+    120
+  );
+  context.fillText("○ MR　× sc　∨ inc　∧ dec　· US terminology", PAGE_MARGIN, 151);
+  drawRule(context, 188);
+
+  let y = 218;
+  for (const round of rounds) {
+    context.fillStyle = "#d7654c";
+    setFont(context, 27, 700);
+    context.fillText(`R${round.round}`, PAGE_MARGIN, y);
+    context.fillStyle = "#252824";
+    setFont(context, 23, 600);
+    const instructionEnd = drawWrapped(context, round.instruction, 175, y, 665, 31, 2);
+    context.fillStyle = "#3f443d";
+    setFont(context, 25, 700);
+    drawWrapped(context, round.symbols, 875, y, 275, 30, 2);
+    context.fillStyle = "#74786f";
+    setFont(context, 18);
+    context.fillText(`${round.startCount} → ${round.endCount} 针`, 875, y + 61);
+    y = Math.max(instructionEnd, y + 84) + 17;
+    drawRule(context, y);
+    y += 17;
+  }
+  if (page.last) {
+    context.fillStyle = "#252824";
+    setFont(context, 23, 700);
+    context.fillText("部件收尾", PAGE_MARGIN, Math.min(y + 8, 1480));
+    context.fillStyle = "#42463f";
+    setFont(context, 20);
+    drawWrapped(
+      context,
+      part.finish?.instructionZh ?? "按图纸断线收尾。",
+      250,
+      Math.min(y + 8, 1480),
+      PAGE_WIDTH - 336,
+      28,
+      3
+    );
+  }
+  drawFooter(context, pageNumber, pageCount, model.metadata.projectId);
+  return canvas;
+}
+
+function drawAssemblyPage(model, page, pageNumber, pageCount) {
+  const { canvas, context } = createPageCanvas();
+  context.fillStyle = "#252824";
+  setFont(context, 38, 700);
+  context.fillText("连接点与装配顺序", PAGE_MARGIN, 72);
+  context.fillStyle = "#74786f";
+  setFont(context, 20);
+  context.fillText(`主体：${model.metadata.basePartName} · 装配方案 v${model.metadata.assemblyRevision}`, PAGE_MARGIN, 125);
+  drawRule(context, 170);
+
+  let y = 205;
+  for (const step of page.steps) {
+    context.fillStyle = "rgba(101,116,91,0.09)";
+    context.fillRect(PAGE_MARGIN, y, PAGE_WIDTH - (PAGE_MARGIN * 2), 270);
+    context.fillStyle = "#65745b";
+    setFont(context, 25, 700);
+    context.fillText(`步骤 ${step.order}`, PAGE_MARGIN + 22, y + 20);
+    context.fillStyle = "#252824";
+    setFont(context, 28, 700);
+    context.fillText(`${step.partName} → ${step.targetPartName}`, PAGE_MARGIN + 150, y + 17);
+    context.fillStyle = "#74786f";
+    setFont(context, 18, 600);
+    context.fillText(`目标 R${step.targetRound} · ${step.orientation} · ${step.method}`, PAGE_MARGIN + 22, y + 68);
+    context.fillStyle = "#d7654c";
+    setFont(context, 20, 700);
+    context.fillText("连接位置", PAGE_MARGIN + 22, y + 111);
+    context.fillStyle = "#42463f";
+    setFont(context, 21);
+    drawWrapped(context, step.position, PAGE_MARGIN + 150, y + 108, 930, 29, 2);
+    context.fillStyle = "#d7654c";
+    setFont(context, 20, 700);
+    context.fillText("操作说明", PAGE_MARGIN + 22, y + 172);
+    context.fillStyle = "#42463f";
+    setFont(context, 21);
+    drawWrapped(context, step.instructions, PAGE_MARGIN + 150, y + 169, 930, 29, 3);
+    y += 290;
+  }
+  if (page.last) {
+    y += 15;
+    context.fillStyle = "#252824";
+    setFont(context, 25, 700);
+    context.fillText("整体收尾说明", PAGE_MARGIN, y);
+    context.fillStyle = "#42463f";
+    setFont(context, 21);
+    drawWrapped(context, model.assembly.finishingNotes, PAGE_MARGIN, y + 43, PAGE_WIDTH - (PAGE_MARGIN * 2), 30, 6);
+  }
+  drawFooter(context, pageNumber, pageCount, model.metadata.projectId);
+  return canvas;
+}
+
 function canvasJpeg(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(async (blob) => {
@@ -413,6 +736,40 @@ export async function createPatternPdf(input) {
 
 export async function downloadPatternPdf(input) {
   const result = await createPatternPdf(input);
+  const url = URL.createObjectURL(result.blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = result.fileName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return result;
+}
+
+export async function createMultiPartProjectPdf(input) {
+  const model = buildMultiPartPdfDocumentModel(input);
+  const pagePlan = buildMultiPartPdfPagePlan(model);
+  const canvases = pagePlan.map((page, index) => {
+    const pageNumber = index + 1;
+    if (page.kind === "cover") return drawProjectCover(model, pageNumber, pagePlan.length);
+    if (page.kind === "parts-overview") {
+      return drawPartsOverviewPage(model, page.parts, pageNumber, pagePlan.length);
+    }
+    if (page.kind === "part-rounds") {
+      return drawProjectRoundsPage(model, page, pageNumber, pagePlan.length);
+    }
+    return drawAssemblyPage(model, page, pageNumber, pagePlan.length);
+  });
+  const imagePages = await Promise.all(canvases.map(canvasJpeg));
+  const bytes = buildImagePdf(imagePages);
+  return {
+    blob: new Blob([bytes], { type: "application/pdf" }),
+    pageCount: pagePlan.length,
+    fileName: model.fileName
+  };
+}
+
+export async function downloadMultiPartProjectPdf(input) {
+  const result = await createMultiPartProjectPdf(input);
   const url = URL.createObjectURL(result.blob);
   const anchor = document.createElement("a");
   anchor.href = url;

@@ -436,6 +436,12 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .assembly-save-action:disabled { opacity: 0.58; cursor: wait; }
 .assembly-save-status { min-height: 16px; margin: -4px 0 0; color: var(--moss); font-size: 10px; }
 .assembly-save-status.error { color: #8c2f25; }
+.project-pdf-bar { display: flex; align-items: center; gap: 12px; margin-top: 13px; padding-top: 13px; border-top: 1px solid var(--line); }
+.project-pdf-bar button { flex: 0 0 auto; padding: 9px 12px; border: 1px solid var(--moss); border-radius: 9px; color: var(--white); background: var(--moss); font-size: 11px; font-weight: 720; cursor: pointer; }
+.project-pdf-bar button:hover { background: #526149; }
+.project-pdf-bar button:disabled { opacity: 0.58; cursor: wait; }
+.project-pdf-bar span { color: var(--muted); font-size: 10px; line-height: 1.45; }
+.project-pdf-bar span.error { color: #8c2f25; }
 .research-warning { margin: 20px 4px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 
 @media (max-width: 900px) {
@@ -473,6 +479,7 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
   .project-part-fields { grid-template-columns: minmax(0, 1fr) 68px; }
   .project-part-row { align-items: flex-start; }
   .assembly-step-grid, .assembly-detail-grid { grid-template-columns: 1fr; }
+  .project-pdf-bar { align-items: flex-start; flex-direction: column; }
 }
 
 @media (prefers-reduced-motion: reduce) {

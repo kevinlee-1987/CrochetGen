@@ -1,5 +1,5 @@
 import { mountPreview } from "/preview.js";
-import { downloadPatternPdf } from "/pdf-export.js";
+import { downloadMultiPartProjectPdf, downloadPatternPdf } from "/pdf-export.js";
 import { estimateRegeneratedPattern, formatDirection } from "/parameters.js";
 
 const form = document.querySelector("#generation-form");
@@ -993,6 +993,40 @@ function buildAssemblyEditor(project) {
   return details;
 }
 
+function buildMultiPartPdfAction(project) {
+  const bar = document.createElement("div");
+  bar.className = "project-pdf-bar";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "导出整套 PDF ↓";
+  const status = document.createElement("span");
+  status.setAttribute("aria-live", "polite");
+  status.textContent = "汇总部件图纸、材料与装配步骤";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    status.classList.remove("error");
+    status.textContent = "正在读取全部部件并排版 A4 PDF…";
+    try {
+      const patternEntries = await Promise.all(project.parts.map(async (part) => [
+        part.id,
+        await responseJson(await fetch(part.artifacts.patternJson, { cache: "no-store" }))
+      ]));
+      const result = await downloadMultiPartProjectPdf({
+        project,
+        patterns: Object.fromEntries(patternEntries)
+      });
+      status.textContent = `整套 PDF 已生成 · ${result.pageCount} 页 · ${(result.blob.size / 1024 / 1024).toFixed(2)} MB`;
+    } catch (error) {
+      status.classList.add("error");
+      status.textContent = `整套 PDF 生成失败：${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  bar.append(button, status);
+  return bar;
+}
+
 function renderMultiPartProjects(projects) {
   if (projects.items.length === 0) {
     const empty = document.createElement("p");
@@ -1042,6 +1076,7 @@ function renderMultiPartProjects(projects) {
       partList.append(row);
     }
     card.append(heading, partList, buildAssemblyEditor(project));
+    if (project.assemblyStatus === "planned") card.append(buildMultiPartPdfAction(project));
     return card;
   }));
 }

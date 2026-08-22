@@ -169,6 +169,7 @@ Open `http://127.0.0.1:4173`. The page supports:
 - an interactive original/generated/overlay geometric preview with round guides and axial error warnings;
 - a two-dimensional MR/sc/inc/dec symbol chart synchronized with the text row and three-dimensional round guide;
 - a browser-local printable A4 PDF with metadata, warnings, glossary, rounds, symbols, and finishing instructions;
+- an assembly-gated whole-project A4 PDF combining the cover, part/material index, every part pattern, and ordered assembly instructions;
 - a deterministic project JSON export binding input hash, parameters, Pattern JSON, spatial round indices, validation, and geometry;
 - recovery of the last browser job after refresh or local server restart.
 
@@ -178,7 +179,7 @@ Physical feedback is optional and remains local. The latest record is stored as 
 
 `GET /api/jobs` returns the newest 50 local generation attempts. Every upload creates a new UUID result version rather than overwriting an earlier job. History items include the exact uploaded model SHA-256, generator version, Pattern Schema version, parameters, and generation/physical state. See [Local job history v1](docs/local-job-history-v1.md).
 
-Multi-part projects are stored under `.tmp/web-data/projects/<uuid>.json`. A project snapshots each selected result version, its material/gauge parameters, physical state, artifact links, part name, quantity, and pattern round count, so it can be restored after a server restart without rewriting its source jobs. A saved assembly plan connects every non-base part to another project part with an ordered, round-specific instruction. Automatic model splitting, geometry-derived attachment coordinates, and a combined project PDF remain later phases. See [Multi-part projects v1](docs/multi-part-projects-v1.md).
+Multi-part projects are stored under `.tmp/web-data/projects/<uuid>.json`. A project snapshots each selected result version, its material/gauge parameters, physical state, artifact links, part name, quantity, and pattern round count, so it can be restored after a server restart without rewriting its source jobs. A saved assembly plan connects every non-base part to another project part with an ordered, round-specific instruction. Once that plan is valid, the browser can export one combined project PDF. Automatic model splitting and geometry-derived attachment coordinates remain later phases. See [Multi-part projects v1](docs/multi-part-projects-v1.md).
 
 Run a real Remesher sphere upload through the HTTP boundary with:
 
@@ -196,7 +197,7 @@ The Web preview renders the uploaded STL—or the normalized triangle mesh produ
 
 The two-dimensional chart reads the validated Pattern JSON tokens directly and uses a visible US-terminology legend. Selecting a round synchronizes the symbol row, text row, axial position track, and highlighted WebGL guide. See [Two-dimensional symbol chart v1](docs/symbol-chart-v1.md).
 
-The A4 PDF is rendered locally in the browser and embeds each page as an image so Chinese text and crochet symbols need no external font service. Successful jobs also expose a deterministic `crochetgen-project.json`; failed jobs expose neither ready-to-trial export. See [PDF and project JSON export v1](docs/export-v1.md).
+Both single-part and whole-project A4 PDFs are rendered locally in the browser and embed each page as an image so Chinese text and crochet symbols need no external font service. Successful jobs also expose a deterministic `crochetgen-project.json`; failed jobs expose neither ready-to-trial export. See [PDF and project JSON export v1](docs/export-v1.md).
 
 Generation direction maps directly to CrochetPARADE's signed seed axis; preview round guides and axial error bins run from the chosen start end to the finish end. OBJ/STL units are recorded as provenance while target-size rescaling remains authoritative. See [Generation parameters v1](docs/generation-parameters-v1.md).
 

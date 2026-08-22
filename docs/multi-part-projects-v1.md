@@ -47,12 +47,13 @@ Files are stored under `.tmp/web-data/projects/<uuid>.json`. This is localhost, 
 
 `parts-ready` means every selected component already has an individually validated pattern. `assembly-ready` means a structurally valid human-authored assembly plan has also been saved. Neither state means the complete toy has been physically assembled or validated. `assemblyStatus` starts as `not-planned` and becomes `planned` after a valid save.
 
+Only an `assembly-ready` project shows **导出整套 PDF**. The browser reads every locked Pattern JSON and produces one A4 document containing a project cover, the part/material index, every distinct part's complete rounds, and the ordered assembly/finishing instructions. Repeated parts remain one pattern section with their quantity shown in the heading.
+
 This version does not yet:
 
 - split a complex mesh automatically;
 - model color regions or yarn changes;
 - infer attachment points or orientation automatically from mesh geometry;
-- generate a combined project PDF;
 - propagate later feedback changes into an existing project snapshot;
 - revise a project's part composition/name or delete a saved project.
 

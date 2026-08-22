@@ -133,6 +133,8 @@ test("local web app serves the upload workflow", async () => {
     assert.match(script, /refreshMultiPartProjects/);
     assert.match(script, /\/assembly/);
     assert.match(script, /saveAssemblyPlan/);
+    assert.match(script, /downloadMultiPartProjectPdf/);
+    assert.match(script, /整套 PDF/);
     assert.match(script, /mountPreview/);
     assert.match(script, /crochetgen\.activeJobId/);
     assert.match(await previewScriptResponse.text(), /WebGL/);
