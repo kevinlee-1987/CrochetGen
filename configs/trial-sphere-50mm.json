@@ -1,0 +1,34 @@
+{
+  "seed_axis": [0.0, 0.0, 1.0],
+  "seed_mode": "point",
+  "debug": false,
+  "verbosity_level": 0,
+  "coef_dec_default": 1.0,
+  "coef_sc_default": 1.0,
+  "coef_inc_default": 1.0,
+  "priority_forced_closure": ["chosen", [0, 1.0]],
+  "priority_normal": ["chosen", [1, 1.0], [2, 1.0], [0, 1.0]],
+  "priority_closing": [[0, 1.0], [1, 1.0], "chosen", [2, 1.0]],
+  "priority_rewrite": [[1, 1.0]],
+  "crochetgen": {
+    "physical": {
+      "target_longest_mm": 50,
+      "stitches_per_10cm": 20,
+      "rounds_per_10cm": 22
+    },
+    "candidate_profiles": [
+      {
+        "id": "reverse-direction",
+        "overrides": {
+          "dir": "cw"
+        }
+      },
+      {
+        "id": "opposite-pole",
+        "overrides": {
+          "seed_axis": [0.0, 0.0, -1.0]
+        }
+      }
+    ]
+  }
+}

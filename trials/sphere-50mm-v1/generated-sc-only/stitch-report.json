@@ -1,0 +1,258 @@
+{
+  "schemaVersion": "0.1.0",
+  "status": "pass",
+  "roundCount": 17,
+  "rounds": [
+    {
+      "round": 0,
+      "stitchCount": 1
+    },
+    {
+      "round": 1,
+      "stitchCount": 5
+    },
+    {
+      "round": 2,
+      "stitchCount": 11
+    },
+    {
+      "round": 3,
+      "stitchCount": 17
+    },
+    {
+      "round": 4,
+      "stitchCount": 21
+    },
+    {
+      "round": 5,
+      "stitchCount": 25
+    },
+    {
+      "round": 6,
+      "stitchCount": 28
+    },
+    {
+      "round": 7,
+      "stitchCount": 30
+    },
+    {
+      "round": 8,
+      "stitchCount": 31
+    },
+    {
+      "round": 9,
+      "stitchCount": 31
+    },
+    {
+      "round": 10,
+      "stitchCount": 30
+    },
+    {
+      "round": 11,
+      "stitchCount": 27
+    },
+    {
+      "round": 12,
+      "stitchCount": 24
+    },
+    {
+      "round": 13,
+      "stitchCount": 19
+    },
+    {
+      "round": 14,
+      "stitchCount": 14
+    },
+    {
+      "round": 15,
+      "stitchCount": 8
+    },
+    {
+      "round": 16,
+      "stitchCount": 2
+    }
+  ],
+  "transitions": [
+    {
+      "fromRound": 0,
+      "toRound": 1,
+      "previousStitches": 1,
+      "currentStitches": 5,
+      "attachmentCount": 5,
+      "previousCovered": 1,
+      "skippedPrevious": 0,
+      "currentCovered": 5,
+      "status": "pass"
+    },
+    {
+      "fromRound": 1,
+      "toRound": 2,
+      "previousStitches": 5,
+      "currentStitches": 11,
+      "attachmentCount": 12,
+      "previousCovered": 5,
+      "skippedPrevious": 0,
+      "currentCovered": 11,
+      "status": "pass"
+    },
+    {
+      "fromRound": 2,
+      "toRound": 3,
+      "previousStitches": 11,
+      "currentStitches": 17,
+      "attachmentCount": 18,
+      "previousCovered": 11,
+      "skippedPrevious": 0,
+      "currentCovered": 17,
+      "status": "pass"
+    },
+    {
+      "fromRound": 3,
+      "toRound": 4,
+      "previousStitches": 17,
+      "currentStitches": 21,
+      "attachmentCount": 22,
+      "previousCovered": 17,
+      "skippedPrevious": 0,
+      "currentCovered": 21,
+      "status": "pass"
+    },
+    {
+      "fromRound": 4,
+      "toRound": 5,
+      "previousStitches": 21,
+      "currentStitches": 25,
+      "attachmentCount": 26,
+      "previousCovered": 21,
+      "skippedPrevious": 0,
+      "currentCovered": 25,
+      "status": "pass"
+    },
+    {
+      "fromRound": 5,
+      "toRound": 6,
+      "previousStitches": 25,
+      "currentStitches": 28,
+      "attachmentCount": 29,
+      "previousCovered": 25,
+      "skippedPrevious": 0,
+      "currentCovered": 28,
+      "status": "pass"
+    },
+    {
+      "fromRound": 6,
+      "toRound": 7,
+      "previousStitches": 28,
+      "currentStitches": 30,
+      "attachmentCount": 31,
+      "previousCovered": 28,
+      "skippedPrevious": 0,
+      "currentCovered": 30,
+      "status": "pass"
+    },
+    {
+      "fromRound": 7,
+      "toRound": 8,
+      "previousStitches": 30,
+      "currentStitches": 31,
+      "attachmentCount": 32,
+      "previousCovered": 30,
+      "skippedPrevious": 0,
+      "currentCovered": 31,
+      "status": "pass"
+    },
+    {
+      "fromRound": 8,
+      "toRound": 9,
+      "previousStitches": 31,
+      "currentStitches": 31,
+      "attachmentCount": 32,
+      "previousCovered": 31,
+      "skippedPrevious": 0,
+      "currentCovered": 31,
+      "status": "pass"
+    },
+    {
+      "fromRound": 9,
+      "toRound": 10,
+      "previousStitches": 31,
+      "currentStitches": 30,
+      "attachmentCount": 32,
+      "previousCovered": 31,
+      "skippedPrevious": 0,
+      "currentCovered": 30,
+      "status": "pass"
+    },
+    {
+      "fromRound": 10,
+      "toRound": 11,
+      "previousStitches": 30,
+      "currentStitches": 27,
+      "attachmentCount": 31,
+      "previousCovered": 30,
+      "skippedPrevious": 0,
+      "currentCovered": 27,
+      "status": "pass"
+    },
+    {
+      "fromRound": 11,
+      "toRound": 12,
+      "previousStitches": 27,
+      "currentStitches": 24,
+      "attachmentCount": 28,
+      "previousCovered": 27,
+      "skippedPrevious": 0,
+      "currentCovered": 24,
+      "status": "pass"
+    },
+    {
+      "fromRound": 12,
+      "toRound": 13,
+      "previousStitches": 24,
+      "currentStitches": 19,
+      "attachmentCount": 24,
+      "previousCovered": 23,
+      "skippedPrevious": 1,
+      "currentCovered": 19,
+      "status": "pass"
+    },
+    {
+      "fromRound": 13,
+      "toRound": 14,
+      "previousStitches": 19,
+      "currentStitches": 14,
+      "attachmentCount": 20,
+      "previousCovered": 19,
+      "skippedPrevious": 0,
+      "currentCovered": 14,
+      "status": "pass"
+    },
+    {
+      "fromRound": 14,
+      "toRound": 15,
+      "previousStitches": 14,
+      "currentStitches": 8,
+      "attachmentCount": 15,
+      "previousCovered": 14,
+      "skippedPrevious": 0,
+      "currentCovered": 8,
+      "status": "pass"
+    },
+    {
+      "fromRound": 15,
+      "toRound": 16,
+      "previousStitches": 8,
+      "currentStitches": 2,
+      "attachmentCount": 9,
+      "previousCovered": 8,
+      "skippedPrevious": 0,
+      "currentCovered": 2,
+      "status": "pass"
+    }
+  ],
+  "checks": {
+    "consecutiveRounds": "pass",
+    "noSkippedRoundAttachments": "pass",
+    "completePreviousConsumptionAndChildCoverage": "pass"
+  }
+}

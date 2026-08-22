@@ -162,4 +162,5 @@ This currently covers fourteen deterministic cases and requires every case to ex
 - [Latest Phase 0 benchmark](benchmarks/results/latest.md)
 - [Latest 20-model default-strategy benchmark](benchmarks/results/supported-default-latest.md)
 - [Latest topology-rejection benchmark](benchmarks/results/topology-rejections-latest.md)
+- [50 mm sphere physical trial package](trials/sphere-50mm-v1/README.md)
 - [Pinned upstream](UPSTREAM.md)

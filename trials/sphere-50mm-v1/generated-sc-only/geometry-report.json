@@ -1,0 +1,211 @@
+{
+  "schemaVersion": "0.1.0",
+  "status": "pass",
+  "metric": "deterministic sampled symmetric point-to-triangle surface distance",
+  "normalization": {
+    "type": "inputBoundingBoxDiagonal",
+    "value": 2.000000002807219
+  },
+  "sampling": {
+    "maxSourceSamplesPerDirection": 1024,
+    "maxTargetTrianglesPerDirection": 8192,
+    "inputTriangleCount": 720,
+    "generatedTriangleCount": 644
+  },
+  "metrics": {
+    "inputToGenerated": {
+      "sampleCount": 1024,
+      "meanNormalized": 0.002051806404765906,
+      "rmsNormalized": 0.002493649768870268,
+      "p95Normalized": 0.004755161488782874,
+      "maxNormalized": 0.006912617858462713
+    },
+    "generatedToInput": {
+      "sampleCount": 968,
+      "meanNormalized": 0.00154289904019904,
+      "rmsNormalized": 0.002090888702622607,
+      "p95Normalized": 0.0039800588972223805,
+      "maxNormalized": 0.005364077295363872
+    },
+    "symmetric": {
+      "sampleCount": 1992,
+      "meanNormalized": 0.001804506038851884,
+      "rmsNormalized": 0.0023067307637663717,
+      "p95Normalized": 0.004429423864754683,
+      "maxNormalized": 0.006912617858462713
+    }
+  },
+  "axis": {
+    "vector": [
+      0,
+      0,
+      1
+    ],
+    "binCount": 20,
+    "researchWarningThresholdNormalized": 0.05,
+    "warningBins": [],
+    "bins": [
+      {
+        "index": 0,
+        "startNormalized": 0,
+        "endNormalized": 0.05,
+        "sampleCount": 114,
+        "p95Normalized": 0.004870379026311482,
+        "warning": false
+      },
+      {
+        "index": 1,
+        "startNormalized": 0.05,
+        "endNormalized": 0.1,
+        "sampleCount": 68,
+        "p95Normalized": 0.004323285105269967,
+        "warning": false
+      },
+      {
+        "index": 2,
+        "startNormalized": 0.1,
+        "endNormalized": 0.15,
+        "sampleCount": 68,
+        "p95Normalized": 0.004581759220475885,
+        "warning": false
+      },
+      {
+        "index": 3,
+        "startNormalized": 0.15,
+        "endNormalized": 0.2,
+        "sampleCount": 46,
+        "p95Normalized": 0.0025930642757372425,
+        "warning": false
+      },
+      {
+        "index": 4,
+        "startNormalized": 0.2,
+        "endNormalized": 0.25,
+        "sampleCount": 22,
+        "p95Normalized": 0.005814833104398221,
+        "warning": false
+      },
+      {
+        "index": 5,
+        "startNormalized": 0.25,
+        "endNormalized": 0.3,
+        "sampleCount": 45,
+        "p95Normalized": 0.002881960020039021,
+        "warning": false
+      },
+      {
+        "index": 6,
+        "startNormalized": 0.3,
+        "endNormalized": 0.35,
+        "sampleCount": 46,
+        "p95Normalized": 0.005203855727921921,
+        "warning": false
+      },
+      {
+        "index": 7,
+        "startNormalized": 0.35,
+        "endNormalized": 0.4,
+        "sampleCount": 23,
+        "p95Normalized": 0.0023005222345190562,
+        "warning": false
+      },
+      {
+        "index": 8,
+        "startNormalized": 0.4,
+        "endNormalized": 0.45,
+        "sampleCount": 45,
+        "p95Normalized": 0.0049899288332487185,
+        "warning": false
+      },
+      {
+        "index": 9,
+        "startNormalized": 0.45,
+        "endNormalized": 0.5,
+        "sampleCount": 23,
+        "p95Normalized": 0.002345385339023506,
+        "warning": false
+      },
+      {
+        "index": 10,
+        "startNormalized": 0.5,
+        "endNormalized": 0.55,
+        "sampleCount": 45,
+        "p95Normalized": 0.0058288892057046645,
+        "warning": false
+      },
+      {
+        "index": 11,
+        "startNormalized": 0.55,
+        "endNormalized": 0.6,
+        "sampleCount": 46,
+        "p95Normalized": 0.005882024867989573,
+        "warning": false
+      },
+      {
+        "index": 12,
+        "startNormalized": 0.6,
+        "endNormalized": 0.65,
+        "sampleCount": 22,
+        "p95Normalized": 0.0019661482887955444,
+        "warning": false
+      },
+      {
+        "index": 13,
+        "startNormalized": 0.65,
+        "endNormalized": 0.7,
+        "sampleCount": 46,
+        "p95Normalized": 0.005524486699381641,
+        "warning": false
+      },
+      {
+        "index": 14,
+        "startNormalized": 0.7,
+        "endNormalized": 0.75,
+        "sampleCount": 45,
+        "p95Normalized": 0.002409260009956698,
+        "warning": false
+      },
+      {
+        "index": 15,
+        "startNormalized": 0.75,
+        "endNormalized": 0.8,
+        "sampleCount": 23,
+        "p95Normalized": 0.004540440124056031,
+        "warning": false
+      },
+      {
+        "index": 16,
+        "startNormalized": 0.8,
+        "endNormalized": 0.85,
+        "sampleCount": 46,
+        "p95Normalized": 0.002716015120162224,
+        "warning": false
+      },
+      {
+        "index": 17,
+        "startNormalized": 0.85,
+        "endNormalized": 0.9,
+        "sampleCount": 67,
+        "p95Normalized": 0.003711956189831163,
+        "warning": false
+      },
+      {
+        "index": 18,
+        "startNormalized": 0.9,
+        "endNormalized": 0.95,
+        "sampleCount": 69,
+        "p95Normalized": 0.0031589979138609303,
+        "warning": false
+      },
+      {
+        "index": 19,
+        "startNormalized": 0.95,
+        "endNormalized": 1,
+        "sampleCount": 115,
+        "p95Normalized": 0.002897671699298809,
+        "warning": false
+      }
+    ]
+  },
+  "disclaimer": "Sampled geometric approximation only; this does not model yarn elasticity, stuffing, gauge variation, or hand tension."
+}

@@ -69,6 +69,6 @@
 
 ## Remaining Phase 0 work
 
-- Complete physical crochet trials for at least three distinct shapes; automated structural validation is not a substitute for this gate.
+- Complete physical crochet trials for at least three distinct shapes; the first 50 mm sphere package is prepared under `trials/sphere-50mm-v1`, but no physical result has been recorded yet.
 - Approve the release geometry metric/threshold and correlate the sampled patch error with physical crochet measurements.
 - Calibrate vertical gauge against physical results and decide whether the Remesher input needs anisotropic axial compensation.
