@@ -765,6 +765,234 @@ function setMultiPartProjectStatus(message, isError = false) {
   multiPartProjectStatus.classList.toggle("error", isError);
 }
 
+const assemblyOrientationLabels = new Map([
+  ["forward", "朝前"],
+  ["backward", "朝后"],
+  ["upward", "朝上"],
+  ["downward", "朝下"],
+  ["outward", "向外"],
+  ["custom", "自定义（见说明）"]
+]);
+const assemblyMethodLabels = new Map([
+  ["sew", "缝合"],
+  ["crochet-together", "边钩边连接"],
+  ["other", "其他（见说明）"]
+]);
+
+function assemblyLabel(text, control) {
+  const label = document.createElement("label");
+  const caption = document.createElement("span");
+  caption.textContent = text;
+  label.append(caption, control);
+  return label;
+}
+
+function assemblySelect(name, options, selectedValue) {
+  const select = document.createElement("select");
+  select.name = name;
+  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  select.value = selectedValue;
+  return select;
+}
+
+function assemblyBasePart(project) {
+  const attached = new Set((project.assemblyPlan?.steps ?? []).map((step) => step.partId));
+  return project.parts.find((part) => !attached.has(part.id)) ?? project.parts[0];
+}
+
+function renderAssemblyStepFields(form, project, basePartId) {
+  const container = form.querySelector("[data-assembly-steps]");
+  const savedBasePartId = assemblyBasePart(project).id;
+  const savedSteps = basePartId === savedBasePartId
+    ? new Map((project.assemblyPlan?.steps ?? []).map((step) => [step.partId, step]))
+    : new Map();
+  const parts = project.parts.filter((part) => part.id !== basePartId);
+  container.replaceChildren(...parts.map((part, index) => {
+    const saved = savedSteps.get(part.id);
+    const row = document.createElement("fieldset");
+    row.className = "assembly-step-editor";
+    row.dataset.assemblyPartId = part.id;
+    const legend = document.createElement("legend");
+    legend.textContent = `${part.name} ×${part.quantity}`;
+
+    const grid = document.createElement("div");
+    grid.className = "assembly-step-grid";
+    const order = document.createElement("input");
+    order.type = "number";
+    order.name = `assemblyOrder-${part.id}`;
+    order.min = "1";
+    order.max = String(parts.length);
+    order.step = "1";
+    order.required = true;
+    order.value = String(saved?.order ?? index + 1);
+
+    const targetOptions = project.parts
+      .filter((candidate) => candidate.id !== part.id)
+      .map((candidate) => [candidate.id, `${candidate.name} ×${candidate.quantity}`]);
+    const target = assemblySelect(
+      `assemblyTarget-${part.id}`,
+      targetOptions,
+      saved?.targetPartId ?? basePartId
+    );
+    target.dataset.assemblyTarget = "";
+
+    const targetRound = document.createElement("input");
+    targetRound.type = "number";
+    targetRound.name = `assemblyRound-${part.id}`;
+    targetRound.min = "1";
+    targetRound.step = "1";
+    targetRound.required = true;
+    targetRound.placeholder = "例如 8";
+    targetRound.value = saved?.targetRound ?? "";
+    targetRound.dataset.assemblyTargetRound = "";
+    const syncTargetRoundLimit = () => {
+      const targetPart = project.parts.find((candidate) => candidate.id === target.value);
+      targetRound.max = String(targetPart?.roundCount ?? 10000);
+      targetRound.placeholder = targetPart?.roundCount
+        ? `1–${targetPart.roundCount}`
+        : "例如 8";
+    };
+    target.addEventListener("change", syncTargetRoundLimit);
+    syncTargetRoundLimit();
+
+    const position = document.createElement("input");
+    position.type = "text";
+    position.name = `assemblyPosition-${part.id}`;
+    position.maxLength = 120;
+    position.required = true;
+    position.autocomplete = "off";
+    position.placeholder = "例如：左右两侧 3 点与 9 点钟方向";
+    position.value = saved?.position ?? "";
+    position.dataset.assemblyPosition = "";
+
+    grid.append(
+      assemblyLabel("顺序", order),
+      assemblyLabel("连接到", target),
+      assemblyLabel("目标圈数", targetRound),
+      assemblyLabel("连接位置", position)
+    );
+
+    const detailGrid = document.createElement("div");
+    detailGrid.className = "assembly-step-grid assembly-detail-grid";
+    const orientation = assemblySelect(
+      `assemblyOrientation-${part.id}`,
+      [...assemblyOrientationLabels],
+      saved?.orientation ?? "outward"
+    );
+    orientation.dataset.assemblyOrientation = "";
+    const method = assemblySelect(
+      `assemblyMethod-${part.id}`,
+      [...assemblyMethodLabels],
+      saved?.method ?? "sew"
+    );
+    method.dataset.assemblyMethod = "";
+    const instructions = document.createElement("textarea");
+    instructions.name = `assemblyInstructions-${part.id}`;
+    instructions.rows = 2;
+    instructions.maxLength = 500;
+    instructions.required = true;
+    instructions.placeholder = "例如：先用定位针固定两侧，再用同色线逐针缝合并均匀收紧。";
+    instructions.value = saved?.instructions ?? "";
+    instructions.dataset.assemblyInstructions = "";
+    detailGrid.append(
+      assemblyLabel("朝向", orientation),
+      assemblyLabel("连接方式", method),
+      assemblyLabel("装配说明", instructions)
+    );
+    row.append(legend, grid, detailGrid);
+    return row;
+  }));
+}
+
+async function saveAssemblyPlan(project, form, status, button) {
+  const rows = [...form.querySelectorAll("[data-assembly-part-id]")];
+  const ordered = rows.map((row) => ({
+    order: Number(row.querySelector('[name^="assemblyOrder-"]').value),
+    partId: row.dataset.assemblyPartId,
+    targetPartId: row.querySelector("[data-assembly-target]").value,
+    targetRound: Number(row.querySelector("[data-assembly-target-round]").value),
+    position: row.querySelector("[data-assembly-position]").value.trim(),
+    orientation: row.querySelector("[data-assembly-orientation]").value,
+    method: row.querySelector("[data-assembly-method]").value,
+    instructions: row.querySelector("[data-assembly-instructions]").value.trim()
+  })).sort((left, right) => left.order - right.order);
+  if (new Set(ordered.map(({ order }) => order)).size !== ordered.length) {
+    status.textContent = "每个装配步骤必须使用不同的顺序编号。";
+    status.classList.add("error");
+    return;
+  }
+  button.disabled = true;
+  status.classList.remove("error");
+  status.textContent = "正在校验连接关系并保存…";
+  try {
+    const updated = await responseJson(await fetch(`/api/projects/${project.id}/assembly`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        finishingNotes: form.elements.finishingNotes.value.trim(),
+        steps: ordered.map(({ order: _order, ...step }) => step)
+      })
+    }));
+    status.textContent = `装配方案 v${updated.assemblyPlan.revision} 已保存。`;
+    await refreshMultiPartProjects();
+  } catch (error) {
+    status.classList.add("error");
+    status.textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function buildAssemblyEditor(project) {
+  const details = document.createElement("details");
+  details.className = "assembly-editor";
+  const summary = document.createElement("summary");
+  summary.textContent = project.assemblyStatus === "planned"
+    ? `查看或修改装配方案 · v${project.assemblyPlan.revision}`
+    : "设置连接点与装配说明";
+  const form = document.createElement("form");
+  form.className = "assembly-form";
+  const intro = document.createElement("p");
+  intro.textContent = "选择一个主体作为装配根节点；其余每种部件各保存一条连接步骤，重复件的位置写在同一条说明中。";
+  const basePart = assemblyBasePart(project);
+  const baseSelect = assemblySelect(
+    `assemblyBase-${project.id}`,
+    project.parts.map((part) => [part.id, `${part.name} ×${part.quantity}`]),
+    basePart.id
+  );
+  baseSelect.dataset.assemblyBase = "";
+  const baseField = assemblyLabel("主体部件", baseSelect);
+  baseField.className = "assembly-base-field";
+  const steps = document.createElement("div");
+  steps.className = "assembly-steps";
+  steps.dataset.assemblySteps = "";
+
+  const finishingNotes = document.createElement("textarea");
+  finishingNotes.name = "finishingNotes";
+  finishingNotes.rows = 3;
+  finishingNotes.maxLength = 1000;
+  finishingNotes.placeholder = "例如：全部缝合后统一藏线，最后补充填充并调整左右对称。";
+  finishingNotes.value = project.assemblyPlan?.finishingNotes ?? "";
+  const notesField = assemblyLabel("整体收尾说明（可选）", finishingNotes);
+  notesField.className = "assembly-notes-field";
+  const save = document.createElement("button");
+  save.type = "submit";
+  save.className = "assembly-save-action";
+  save.textContent = project.assemblyStatus === "planned" ? "更新装配方案" : "保存装配方案";
+  const status = document.createElement("p");
+  status.className = "assembly-save-status";
+  status.setAttribute("aria-live", "polite");
+  form.append(intro, baseField, steps, notesField, save, status);
+  baseSelect.addEventListener("change", () => renderAssemblyStepFields(form, project, baseSelect.value));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void saveAssemblyPlan(project, form, status, save);
+  });
+  details.append(summary, form);
+  renderAssemblyStepFields(form, project, basePart.id);
+  return details;
+}
+
 function renderMultiPartProjects(projects) {
   if (projects.items.length === 0) {
     const empty = document.createElement("p");
@@ -792,7 +1020,7 @@ function renderMultiPartProjects(projects) {
     meta.textContent = `${project.parts.length} 种部件 · 共 ${project.totalPieces} 件 · ${dateFormatter.format(new Date(project.createdAt))}`;
     title.append(name, meta);
     const badge = document.createElement("span");
-    badge.textContent = "部件图纸已就绪";
+    badge.textContent = project.assemblyStatus === "planned" ? "装配方案已就绪" : "待规划装配";
     heading.append(title, badge);
 
     const partList = document.createElement("div");
@@ -813,7 +1041,7 @@ function renderMultiPartProjects(projects) {
       row.append(description, open);
       partList.append(row);
     }
-    card.append(heading, partList);
+    card.append(heading, partList, buildAssemblyEditor(project));
     return card;
   }));
 }

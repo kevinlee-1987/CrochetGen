@@ -27,6 +27,8 @@ const MAX_PROFILE_BYTES = 16 * 1024;
 const MAX_PROJECT_BYTES = 64 * 1024;
 const GENERATOR_VERSION = packageMetadata.version;
 const JOB_ID_PATTERN = /^[0-9a-f-]{36}$/;
+const ASSEMBLY_ORIENTATIONS = new Set(["forward", "backward", "upward", "downward", "outward", "custom"]);
+const ASSEMBLY_METHODS = new Set(["sew", "crochet-together", "other"]);
 const DOWNLOADS = new Map([
   ["crochetgen-pattern.json", "application/json"],
   ["manifest.json", "application/json"],
@@ -510,6 +512,10 @@ async function createMultiPartProject(dataDir, jobs, input) {
       error.statusCode = 409;
       throw error;
     }
+    const pattern = JSON.parse(await readFile(
+      path.join(job.resultPath, "crochetgen-pattern.json"),
+      "utf8"
+    ));
     return {
       id: randomUUID(),
       name: part.name,
@@ -517,6 +523,7 @@ async function createMultiPartProject(dataDir, jobs, input) {
       jobId: job.id,
       resultVersion: job.id,
       fileName: job.fileName,
+      roundCount: pattern.rounds.length,
       parameters: job.parameters,
       trialProfile: job.trialProfile ?? null,
       provenance: job.provenance ?? null,
@@ -577,6 +584,145 @@ async function listMultiPartProjects(dataDir) {
     .map((entry) => readFile(path.join(projectDir, entry.name), "utf8").then(JSON.parse)));
   items.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
   return { items, total: items.length };
+}
+
+function assemblyPlanFields(project, input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    const error = new Error("assembly plan must be a JSON object");
+    error.statusCode = 400;
+    throw error;
+  }
+  const expectedStepCount = project.parts.length - 1;
+  if (!Array.isArray(input.steps) || input.steps.length !== expectedStepCount) {
+    const error = new Error(`steps must contain exactly ${expectedStepCount} attachment instruction${expectedStepCount === 1 ? "" : "s"}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  const partIds = new Set(project.parts.map((part) => part.id));
+  const steps = input.steps.map((step, index) => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) {
+      const error = new Error(`steps[${index}] must be an object`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const partId = profileText(step, "partId", { required: true, maximumLength: 36 });
+    const targetPartId = profileText(step, "targetPartId", { required: true, maximumLength: 36 });
+    if (!partIds.has(partId) || !partIds.has(targetPartId)) {
+      const error = new Error(`steps[${index}] must reference parts in this project`);
+      error.statusCode = 400;
+      throw error;
+    }
+    if (partId === targetPartId) {
+      const error = new Error(`steps[${index}] cannot attach a part to itself`);
+      error.statusCode = 400;
+      throw error;
+    }
+    if (!Number.isInteger(step.targetRound) || step.targetRound < 1 || step.targetRound > 10000) {
+      const error = new Error(`steps[${index}].targetRound must be an integer from 1 to 10000`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const orientation = profileText(step, "orientation", { required: true, maximumLength: 20 });
+    if (!ASSEMBLY_ORIENTATIONS.has(orientation)) {
+      const error = new Error(`steps[${index}].orientation is not supported`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const method = profileText(step, "method", { required: true, maximumLength: 30 });
+    if (!ASSEMBLY_METHODS.has(method)) {
+      const error = new Error(`steps[${index}].method is not supported`);
+      error.statusCode = 400;
+      throw error;
+    }
+    return {
+      partId,
+      targetPartId,
+      targetRound: step.targetRound,
+      position: profileText(step, "position", { required: true, maximumLength: 120 }),
+      orientation,
+      method,
+      instructions: profileText(step, "instructions", { required: true, maximumLength: 500 })
+    };
+  });
+  const attachedPartIds = new Set(steps.map((step) => step.partId));
+  if (attachedPartIds.size !== steps.length) {
+    const error = new Error("each non-base part must have exactly one attachment instruction");
+    error.statusCode = 400;
+    throw error;
+  }
+  const baseParts = project.parts.filter((part) => !attachedPartIds.has(part.id));
+  if (baseParts.length !== 1) {
+    const error = new Error("assembly plan must leave exactly one base part");
+    error.statusCode = 400;
+    throw error;
+  }
+  const targetByPart = new Map(steps.map((step) => [step.partId, step.targetPartId]));
+  for (const part of project.parts) {
+    const visited = new Set();
+    let current = part.id;
+    while (targetByPart.has(current)) {
+      if (visited.has(current)) {
+        const error = new Error("assembly plan cannot contain an attachment cycle");
+        error.statusCode = 400;
+        throw error;
+      }
+      visited.add(current);
+      current = targetByPart.get(current);
+    }
+  }
+  return {
+    finishingNotes: profileText(input, "finishingNotes", { maximumLength: 1000 }),
+    steps
+  };
+}
+
+async function updateAssemblyPlan(dataDir, jobs, id, input) {
+  const project = await readMultiPartProject(dataDir, id);
+  if (!project) return null;
+  const fields = assemblyPlanFields(project, input);
+  const partsById = new Map(project.parts.map((part) => [part.id, part]));
+  await Promise.all(fields.steps.map(async (step, index) => {
+    const targetPart = partsById.get(step.targetPartId);
+    const targetJob = await resolveJob(jobs, dataDir, targetPart.jobId);
+    if (!targetJob || targetJob.status !== "succeeded") {
+      const error = new Error(`steps[${index}] target result is no longer available`);
+      error.statusCode = 409;
+      throw error;
+    }
+    const pattern = JSON.parse(await readFile(
+      path.join(targetJob.resultPath, "crochetgen-pattern.json"),
+      "utf8"
+    ));
+    if (step.targetRound > pattern.rounds.length) {
+      const error = new Error(`steps[${index}].targetRound exceeds ${targetPart.name}'s ${pattern.rounds.length} rounds`);
+      error.statusCode = 400;
+      throw error;
+    }
+  }));
+  const now = new Date().toISOString();
+  const updated = {
+    ...project,
+    revision: project.revision + 1,
+    status: "assembly-ready",
+    assemblyStatus: "planned",
+    assemblyPlan: {
+      revision: (project.assemblyPlan?.revision ?? 0) + 1,
+      finishingNotes: fields.finishingNotes,
+      steps: fields.steps.map((step, index) => ({
+        id: randomUUID(),
+        order: index + 1,
+        ...step
+      })),
+      updatedAt: now
+    },
+    updatedAt: now
+  };
+  await writeFile(
+    path.join(path.resolve(dataDir), "projects", `${id}.json`),
+    `${JSON.stringify(updated, null, 2)}\n`,
+    "utf8"
+  );
+  return updated;
 }
 
 function requireFeedbackMeasurement(value, name, required) {
@@ -1353,6 +1499,26 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
           return;
         }
         sendJson(response, 200, project);
+        return;
+      }
+      const assemblyPlanMatch = url.pathname.match(/^\/api\/projects\/([0-9a-f-]{36})\/assembly$/);
+      if (request.method === "PUT" && assemblyPlanMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "assembly plan",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          const project = await updateAssemblyPlan(dataDir, jobs, assemblyPlanMatch[1], input);
+          if (!project) {
+            sendJson(response, 404, { error: "multi-part project not found" });
+            return;
+          }
+          sendJson(response, 200, project);
+        } catch (error) {
+          sendJson(response, error.statusCode ?? 500, {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/jobs") {

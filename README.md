@@ -165,6 +165,7 @@ Open `http://127.0.0.1:4173`. The page supports:
 - persistent `awaiting-trial`, `physically-verified`, and `trial-failed` states;
 - a local generation history that reopens prior result versions and exposes input/generator/Schema provenance;
 - manual multi-part projects that group 2–24 successful result versions, with part names and repeat quantities;
+- validated assembly plans with one base part plus ordered target-part, target-round, position, orientation, joining-method, and finishing instructions;
 - an interactive original/generated/overlay geometric preview with round guides and axial error warnings;
 - a two-dimensional MR/sc/inc/dec symbol chart synchronized with the text row and three-dimensional round guide;
 - a browser-local printable A4 PDF with metadata, warnings, glossary, rounds, symbols, and finishing instructions;
@@ -177,7 +178,7 @@ Physical feedback is optional and remains local. The latest record is stored as 
 
 `GET /api/jobs` returns the newest 50 local generation attempts. Every upload creates a new UUID result version rather than overwriting an earlier job. History items include the exact uploaded model SHA-256, generator version, Pattern Schema version, parameters, and generation/physical state. See [Local job history v1](docs/local-job-history-v1.md).
 
-Multi-part projects are stored under `.tmp/web-data/projects/<uuid>.json`. A project snapshots each selected result version, its material/gauge parameters, physical state, artifact links, part name, and quantity, so it can be restored after a server restart without rewriting its source jobs. This first slice is manual grouping; automatic model splitting, attachment anchors, assembly order, and a combined project PDF remain later phases. See [Multi-part projects v1](docs/multi-part-projects-v1.md).
+Multi-part projects are stored under `.tmp/web-data/projects/<uuid>.json`. A project snapshots each selected result version, its material/gauge parameters, physical state, artifact links, part name, quantity, and pattern round count, so it can be restored after a server restart without rewriting its source jobs. A saved assembly plan connects every non-base part to another project part with an ordered, round-specific instruction. Automatic model splitting, geometry-derived attachment coordinates, and a combined project PDF remain later phases. See [Multi-part projects v1](docs/multi-part-projects-v1.md).
 
 Run a real Remesher sphere upload through the HTTP boundary with:
 

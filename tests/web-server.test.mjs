@@ -131,6 +131,8 @@ test("local web app serves the upload workflow", async () => {
     assert.match(script, /refreshHistory/);
     assert.match(script, /\/api\/projects/);
     assert.match(script, /refreshMultiPartProjects/);
+    assert.match(script, /\/assembly/);
+    assert.match(script, /saveAssemblyPlan/);
     assert.match(script, /mountPreview/);
     assert.match(script, /crochetgen\.activeJobId/);
     assert.match(await previewScriptResponse.text(), /WebGL/);
@@ -844,7 +846,7 @@ test("user groups successful result versions into a persistent multi-part projec
     });
     const createBody = await createResponse.text();
     assert.equal(createResponse.status, 201, createBody);
-    const project = JSON.parse(createBody);
+    let project = JSON.parse(createBody);
     assert.match(project.id, /^[0-9a-f-]{36}$/);
     assert.equal(project.schemaVersion, "1.0.0");
     assert.equal(project.revision, 1);
@@ -859,6 +861,7 @@ test("user groups successful result versions into a persistent multi-part projec
       resultVersion: part.resultVersion,
       fileName: part.fileName,
       targetLongestMm: part.parameters.targetLongestMm,
+      roundCount: part.roundCount,
       physicalStatus: part.physicalStatus
     })), [
       {
@@ -868,6 +871,7 @@ test("user groups successful result versions into a persistent multi-part projec
         resultVersion: body.id,
         fileName: "body.stl",
         targetLongestMm: 80,
+        roundCount: 1,
         physicalStatus: "awaiting-trial"
       },
       {
@@ -877,6 +881,7 @@ test("user groups successful result versions into a persistent multi-part projec
         resultVersion: arm.id,
         fileName: "arm.stl",
         targetLongestMm: 50,
+        roundCount: 1,
         physicalStatus: "awaiting-trial"
       }
     ]);
@@ -885,6 +890,52 @@ test("user groups successful result versions into a persistent multi-part projec
       projectJson: `/api/jobs/${body.id}/export/project.json`,
       preview: `/api/jobs/${body.id}/preview`
     });
+
+    const bodyPart = project.parts.find((part) => part.name === "身体");
+    const armPart = project.parts.find((part) => part.name === "手臂");
+    const assemblyResponse = await fetch(`${baseUrl}/api/projects/${project.id}/assembly`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        finishingNotes: "全部部件缝合后统一藏线，最后调整填充。",
+        steps: [{
+          partId: armPart.id,
+          targetPartId: bodyPart.id,
+          targetRound: 1,
+          position: "身体左右两侧，对称放置",
+          orientation: "outward",
+          method: "sew",
+          instructions: "用同色线逐针缝合，先定位两侧再均匀收紧。"
+        }]
+      })
+    });
+    const assemblyBody = await assemblyResponse.text();
+    assert.equal(assemblyResponse.status, 200, assemblyBody);
+    project = JSON.parse(assemblyBody);
+    assert.equal(project.revision, 2);
+    assert.equal(project.status, "assembly-ready");
+    assert.equal(project.assemblyStatus, "planned");
+    assert.equal(project.assemblyPlan.revision, 1);
+    assert.equal(project.assemblyPlan.finishingNotes, "全部部件缝合后统一藏线，最后调整填充。");
+    assert.deepEqual(project.assemblyPlan.steps.map((step) => ({
+      order: step.order,
+      partId: step.partId,
+      targetPartId: step.targetPartId,
+      targetRound: step.targetRound,
+      position: step.position,
+      orientation: step.orientation,
+      method: step.method,
+      instructions: step.instructions
+    })), [{
+      order: 1,
+      partId: armPart.id,
+      targetPartId: bodyPart.id,
+      targetRound: 1,
+      position: "身体左右两侧，对称放置",
+      orientation: "outward",
+      method: "sew",
+      instructions: "用同色线逐针缝合，先定位两侧再均匀收紧。"
+    }]);
 
     const list = await responseJson(`${baseUrl}/api/projects`);
     assert.equal(list.total, 1);

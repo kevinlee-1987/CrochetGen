@@ -415,6 +415,27 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .project-part-row span { overflow: hidden; color: var(--muted); font: 9px/1.35 ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .project-part-row button { flex: 0 0 auto; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: transparent; font-size: 10px; cursor: pointer; }
 .project-part-row button:hover { border-color: var(--coral); color: var(--coral-dark); }
+.assembly-editor { margin-top: 13px; border-top: 1px solid var(--line); }
+.assembly-editor > summary { padding: 13px 2px 0; color: var(--coral-dark); font-size: 12px; font-weight: 720; cursor: pointer; }
+.assembly-form { display: grid; gap: 12px; margin-top: 13px; padding: 14px; border-radius: 11px; background: rgba(233,224,208,0.38); }
+.assembly-form > p:first-child { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
+.assembly-base-field, .assembly-notes-field, .assembly-step-grid label { display: grid; gap: 5px; color: var(--muted); font-size: 10px; }
+.assembly-base-field { max-width: 360px; }
+.assembly-form input, .assembly-form select, .assembly-form textarea { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--white); outline: none; }
+.assembly-form input, .assembly-form select { height: 38px; padding: 0 9px; }
+.assembly-form textarea { min-height: 62px; padding: 9px; resize: vertical; line-height: 1.45; }
+.assembly-form input:focus, .assembly-form select:focus, .assembly-form textarea:focus { border-color: var(--coral); box-shadow: 0 0 0 3px rgba(215,101,76,0.12); }
+.assembly-steps { display: grid; gap: 10px; }
+.assembly-step-editor { margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,0.48); }
+.assembly-step-editor legend { padding: 0 5px; color: var(--ink); font-size: 12px; }
+.assembly-step-grid { display: grid; grid-template-columns: 70px minmax(130px, 1fr) 90px minmax(180px, 1.5fr); gap: 8px; }
+.assembly-detail-grid { grid-template-columns: 120px 150px minmax(220px, 1fr); margin-top: 9px; }
+.assembly-detail-grid label:last-child { grid-column: auto; }
+.assembly-save-action { min-height: 42px; border: 0; border-radius: 9px; color: var(--white); background: var(--coral); font-weight: 720; cursor: pointer; }
+.assembly-save-action:hover { background: var(--coral-dark); }
+.assembly-save-action:disabled { opacity: 0.58; cursor: wait; }
+.assembly-save-status { min-height: 16px; margin: -4px 0 0; color: var(--moss); font-size: 10px; }
+.assembly-save-status.error { color: #8c2f25; }
 .research-warning { margin: 20px 4px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 
 @media (max-width: 900px) {
@@ -451,6 +472,7 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
   .project-picker-heading, .project-card-heading { align-items: flex-start; flex-direction: column; }
   .project-part-fields { grid-template-columns: minmax(0, 1fr) 68px; }
   .project-part-row { align-items: flex-start; }
+  .assembly-step-grid, .assembly-detail-grid { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {
