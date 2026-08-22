@@ -12,6 +12,7 @@ import {
 } from "./stl-preflight.mjs";
 import { buildStitchReport } from "./stitch-report.mjs";
 import { buildGeometryReport } from "./geometry-report.mjs";
+import { buildHumanPattern, renderChinesePattern } from "./pattern-export.mjs";
 
 const FATAL_UPSTREAM_WARNINGS = [
   /traversal did not finish cleanly/i,
@@ -196,6 +197,14 @@ async function generationPlan(configPath, inputGeometry) {
       thinnestSlice?.circumferenceStitches ?? null;
   }
   const physicalOverrides = physicalPlan?.overrides ?? {};
+  let patternExportEnabled = false;
+  if (extension?.pattern_export !== undefined) {
+    if (!isPlainObject(extension.pattern_export)
+      || typeof extension.pattern_export.enabled !== "boolean") {
+      throw new Error("crochetgen.pattern_export must be an object with a boolean enabled field");
+    }
+    patternExportEnabled = extension.pattern_export.enabled;
+  }
   const alternatives = extension?.candidate_profiles ?? [];
   if (!Array.isArray(alternatives)) {
     throw new Error("crochetgen.candidate_profiles must be an array");
@@ -223,7 +232,11 @@ async function generationPlan(configPath, inputGeometry) {
       config: { ...baseConfig, ...profile.overrides, ...physicalOverrides }
     });
   }
-  return { profiles, dimensionsReport: physicalPlan?.report ?? null };
+  return {
+    profiles,
+    dimensionsReport: physicalPlan?.report ?? null,
+    patternExportEnabled
+  };
 }
 
 function rejected(id, reason, metrics = {}) {
@@ -236,6 +249,7 @@ async function runAttempt(
   inputPath,
   inputGeometry,
   dimensionsReport,
+  patternExportEnabled,
   remesher,
   validator
 ) {
@@ -361,6 +375,39 @@ async function runAttempt(
     `${JSON.stringify(geometryReport, null, 2)}\n`,
     "utf8"
   );
+  if (patternExportEnabled) {
+    let humanPattern;
+    try {
+      humanPattern = buildHumanPattern({
+        stitchReport,
+        sourcePattern: pattern.crochetparade,
+        dimensionsReport
+      });
+    } catch (error) {
+      return rejected(
+        id,
+        `human pattern export failed: ${error instanceof Error ? error.message : String(error)}`,
+        metrics
+      );
+    }
+    await Promise.all([
+      writeFile(
+        path.join(attemptPath, "crochetgen-pattern.json"),
+        `${JSON.stringify(humanPattern.pattern, null, 2)}\n`,
+        "utf8"
+      ),
+      writeFile(
+        path.join(attemptPath, "pattern-validation.json"),
+        `${JSON.stringify(humanPattern.validation, null, 2)}\n`,
+        "utf8"
+      ),
+      writeFile(
+        path.join(attemptPath, "pattern-zh.md"),
+        renderChinesePattern(humanPattern.pattern),
+        "utf8"
+      )
+    ]);
+  }
   return {
     ok: true,
     summary: {
@@ -369,7 +416,8 @@ async function runAttempt(
       ...metrics,
       geometryStatus: geometryReport.status,
       geometryP95Normalized: geometryReport.metrics.symmetric.p95Normalized,
-      geometryWarningThresholdNormalized: geometryReport.axis.researchWarningThresholdNormalized
+      geometryWarningThresholdNormalized: geometryReport.axis.researchWarningThresholdNormalized,
+      humanPatternStatus: patternExportEnabled ? "pass" : "not_requested"
     },
     attemptPath
   };
@@ -395,7 +443,10 @@ async function generate(args) {
   const workPath = await mkdtemp(path.join(outputParent, ".crochetgen-staging-"));
 
   try {
-    const { profiles, dimensionsReport } = await generationPlan(configPath, inputGeometry);
+    const { profiles, dimensionsReport, patternExportEnabled } = await generationPlan(
+      configPath,
+      inputGeometry
+    );
     const remesher = remesherCommand();
     const validator = validatorCommand(remesher);
     const attempts = [];
@@ -407,6 +458,7 @@ async function generate(args) {
         inputPath,
         inputGeometry,
         dimensionsReport,
+        patternExportEnabled,
         remesher,
         validator
       );
@@ -439,7 +491,8 @@ async function generate(args) {
             validator: "pass",
             stitchConservation: "pass",
             geometryMeasurement: "pass",
-            physicalScale: dimensionsReport ? "pass" : "not_requested"
+            physicalScale: dimensionsReport ? "pass" : "not_requested",
+            humanPattern: attempt.summary.humanPatternStatus
           }
         }, null, 2)}\n`,
         "utf8"

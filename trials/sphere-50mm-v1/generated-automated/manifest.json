@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "0.1.0",
+  "status": "candidate",
+  "selectedProfile": "baseline",
+  "attempts": [
+    {
+      "id": "baseline",
+      "status": "selected",
+      "yarnCount": 1,
+      "seamCount": 0,
+      "loopCount": 1,
+      "openLoopCount": 0,
+      "geometryStatus": "pass",
+      "geometryP95Normalized": 0.004429423864754683,
+      "geometryWarningThresholdNormalized": 0.05,
+      "humanPatternStatus": "pass"
+    }
+  ],
+  "warnings": [],
+  "checks": {
+    "upstreamCompletion": "pass",
+    "singleYarn": "pass",
+    "noSewingSeams": "pass",
+    "closedLoops": "pass",
+    "validator": "pass",
+    "stitchConservation": "pass",
+    "geometryMeasurement": "pass",
+    "physicalScale": "pass",
+    "humanPattern": "pass"
+  }
+}

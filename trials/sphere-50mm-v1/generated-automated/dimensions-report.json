@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "0.1.0",
+  "target": {
+    "longestMm": 50,
+    "boundingBoxMm": [
+      50,
+      50,
+      50
+    ],
+    "axisLengthMm": 50
+  },
+  "gauge": {
+    "stitchesPer10cm": 20,
+    "roundsPer10cm": 22,
+    "stitchWidthMm": 5,
+    "roundHeightMm": 4.545454545454546
+  },
+  "model": {
+    "boundingBoxModelUnits": [
+      1.15470054,
+      1.15470054,
+      1.15470054
+    ],
+    "mmPerModelUnit": 43.30127012844386
+  },
+  "remesher": {
+    "autoL": false,
+    "lModelUnits": 0.11547005400000002
+  },
+  "estimates": {
+    "roundsAlongAxis": 11,
+    "minimumEffectiveCircumferenceStitches": 20.059325025877477
+  }
+}

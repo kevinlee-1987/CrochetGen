@@ -15,6 +15,11 @@ const fakeMultiYarnRemesherPath = path.join(here, "helpers", "fake-remesher-mult
 const fakeSeamRemesherPath = path.join(here, "helpers", "fake-remesher-seam.mjs");
 const fakeOpenLoopRemesherPath = path.join(here, "helpers", "fake-remesher-open-loop.mjs");
 const fakeValidatorPath = path.join(here, "helpers", "fake-validator-pass.mjs");
+const fakeImpossibleHumanPatternValidatorPath = path.join(
+  here,
+  "helpers",
+  "fake-validator-impossible-human-pattern.mjs"
+);
 const fakeFailingValidatorPath = path.join(here, "helpers", "fake-validator-fail.mjs");
 const fakeProfileFallbackRemesherPath = path.join(here, "helpers", "fake-remesher-profile-fallback.mjs");
 const fakeMissingYarnRemesherPath = path.join(here, "helpers", "fake-remesher-missing-yarn.mjs");
@@ -223,6 +228,80 @@ test("generate publishes a validated candidate atomically", async () => {
   assert.equal(geometryReport.status, "pass");
   assert.equal(geometryReport.metrics.symmetric.p95Normalized, 0);
   assert.equal(geometryReport.metrics.symmetric.maxNormalized, 0);
+});
+
+test("generate exports a validated human pattern when explicitly enabled", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-human-pattern-"));
+  const inputPath = path.join(workDir, "model.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+
+  await writeFile(inputPath, VALID_TETRAHEDRON_STL, "utf8");
+  await writeFile(
+    configPath,
+    `${JSON.stringify({ crochetgen: { pattern_export: { enabled: true } } })}\n`,
+    "utf8"
+  );
+
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+      }
+    }
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  const pattern = JSON.parse(await readFile(path.join(outputPath, "crochetgen-pattern.json"), "utf8"));
+  const validation = JSON.parse(await readFile(path.join(outputPath, "pattern-validation.json"), "utf8"));
+  assert.equal(pattern.status, "ready-for-physical-trial");
+  assert.equal(validation.status, "pass");
+  assert.match(await readFile(path.join(outputPath, "pattern-zh.md"), "utf8"), /MR/);
+  const manifest = JSON.parse(await readFile(path.join(outputPath, "manifest.json"), "utf8"));
+  assert.equal(manifest.checks.humanPattern, "pass");
+});
+
+test("generate publishes nothing when human-pattern normalization fails", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-human-pattern-fail-"));
+  const inputPath = path.join(workDir, "model.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+
+  await writeFile(inputPath, VALID_TETRAHEDRON_STL, "utf8");
+  await writeFile(
+    configPath,
+    `${JSON.stringify({ crochetgen: { pattern_export: { enabled: true } } })}\n`,
+    "utf8"
+  );
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeImpossibleHumanPatternValidatorPath])
+      }
+    }
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /human pattern export failed: cannot normalize round 2/i);
+  await assert.rejects(readFile(path.join(outputPath, "manifest.json"), "utf8"), {
+    code: "ENOENT"
+  });
 });
 
 test("generate derives Remesher L from target size and measured gauge", async () => {

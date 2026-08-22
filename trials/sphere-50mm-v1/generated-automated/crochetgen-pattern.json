@@ -1,0 +1,784 @@
+{
+  "schemaVersion": "1.0.0",
+  "status": "ready-for-physical-trial",
+  "terminology": "US",
+  "technique": "continuous-spiral",
+  "source": {
+    "format": "CrochetPARADE",
+    "patternSha256": "49db94fdbf5d5c77e4b5d19fcdc17b7f5ace500877cec90654a83ace8325ac81",
+    "countProfile": [
+      1,
+      5,
+      11,
+      17,
+      21,
+      25,
+      28,
+      30,
+      31,
+      31,
+      30,
+      27,
+      24,
+      19,
+      14,
+      8,
+      2
+    ]
+  },
+  "normalized": {
+    "countProfile": [
+      6,
+      11,
+      17,
+      21,
+      25,
+      28,
+      30,
+      31,
+      31,
+      30,
+      27,
+      24,
+      19,
+      14,
+      8
+    ]
+  },
+  "dimensions": {
+    "targetLongestMm": 50,
+    "stitchesPer10cm": 20,
+    "roundsPer10cm": 22
+  },
+  "glossary": {
+    "MR": "magic ring / 魔术环",
+    "sc": "single crochet / 短针",
+    "inc": "2 single crochet in one stitch / 加针",
+    "dec": "invisible decrease over 2 stitches / 隐形减针",
+    "FO": "fasten off / 断线收尾"
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "sourceRound": 1,
+      "startCount": 0,
+      "endCount": 6,
+      "tokens": [
+        {
+          "type": "mr",
+          "stitch": "sc",
+          "count": 6,
+          "consumes": 0,
+          "produces": 6
+        }
+      ],
+      "instructionZh": "MR，6 sc"
+    },
+    {
+      "round": 2,
+      "sourceRound": 2,
+      "startCount": 6,
+      "endCount": 11,
+      "tokens": [
+        {
+          "type": "inc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 4
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "inc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 6
+        }
+      ],
+      "instructionZh": "inc × 2，1 sc，inc × 3"
+    },
+    {
+      "round": 3,
+      "sourceRound": 3,
+      "startCount": 11,
+      "endCount": 17,
+      "tokens": [
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        }
+      ],
+      "instructionZh": "inc，1 sc，inc，1 sc，inc，1 sc，inc，1 sc，inc，1 sc，inc"
+    },
+    {
+      "round": 4,
+      "sourceRound": 4,
+      "startCount": 17,
+      "endCount": 21,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 2
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 2
+        }
+      ],
+      "instructionZh": "2 sc，inc，3 sc，inc，3 sc，inc，3 sc，inc，2 sc"
+    },
+    {
+      "round": 5,
+      "sourceRound": 5,
+      "startCount": 21,
+      "endCount": 25,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 2
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 4,
+          "consumes": 4,
+          "produces": 4
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 5,
+          "consumes": 5,
+          "produces": 5
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 4,
+          "consumes": 4,
+          "produces": 4
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 2
+        }
+      ],
+      "instructionZh": "2 sc，inc，4 sc，inc，5 sc，inc，4 sc，inc，2 sc"
+    },
+    {
+      "round": 6,
+      "sourceRound": 6,
+      "startCount": 25,
+      "endCount": 28,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 4,
+          "consumes": 4,
+          "produces": 4
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 7,
+          "consumes": 7,
+          "produces": 7
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 7,
+          "consumes": 7,
+          "produces": 7
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 4,
+          "consumes": 4,
+          "produces": 4
+        }
+      ],
+      "instructionZh": "4 sc，inc，7 sc，inc，7 sc，inc，4 sc"
+    },
+    {
+      "round": 7,
+      "sourceRound": 7,
+      "startCount": 28,
+      "endCount": 30,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 7,
+          "consumes": 7,
+          "produces": 7
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 13,
+          "consumes": 13,
+          "produces": 13
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 6,
+          "consumes": 6,
+          "produces": 6
+        }
+      ],
+      "instructionZh": "7 sc，inc，13 sc，inc，6 sc"
+    },
+    {
+      "round": 8,
+      "sourceRound": 8,
+      "startCount": 30,
+      "endCount": 31,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 15,
+          "consumes": 15,
+          "produces": 15
+        },
+        {
+          "type": "inc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 2
+        },
+        {
+          "type": "sc",
+          "count": 14,
+          "consumes": 14,
+          "produces": 14
+        }
+      ],
+      "instructionZh": "15 sc，inc，14 sc"
+    },
+    {
+      "round": 9,
+      "sourceRound": 9,
+      "startCount": 31,
+      "endCount": 31,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 31,
+          "consumes": 31,
+          "produces": 31
+        }
+      ],
+      "instructionZh": "31 sc"
+    },
+    {
+      "round": 10,
+      "sourceRound": 10,
+      "startCount": 31,
+      "endCount": 30,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 15,
+          "consumes": 15,
+          "produces": 15
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 14,
+          "consumes": 14,
+          "produces": 14
+        }
+      ],
+      "instructionZh": "15 sc，dec，14 sc"
+    },
+    {
+      "round": 11,
+      "sourceRound": 11,
+      "startCount": 30,
+      "endCount": 27,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 4,
+          "consumes": 4,
+          "produces": 4
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 8,
+          "consumes": 8,
+          "produces": 8
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 8,
+          "consumes": 8,
+          "produces": 8
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 4,
+          "consumes": 4,
+          "produces": 4
+        }
+      ],
+      "instructionZh": "4 sc，dec，8 sc，dec，8 sc，dec，4 sc"
+    },
+    {
+      "round": 12,
+      "sourceRound": 12,
+      "startCount": 27,
+      "endCount": 24,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 4,
+          "consumes": 4,
+          "produces": 4
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 7,
+          "consumes": 7,
+          "produces": 7
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 7,
+          "consumes": 7,
+          "produces": 7
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        }
+      ],
+      "instructionZh": "4 sc，dec，7 sc，dec，7 sc，dec，3 sc"
+    },
+    {
+      "round": 13,
+      "sourceRound": 13,
+      "startCount": 24,
+      "endCount": 19,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 3,
+          "consumes": 3,
+          "produces": 3
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        }
+      ],
+      "instructionZh": "1 sc，dec，3 sc，dec，3 sc，dec，3 sc，dec，3 sc，dec，1 sc"
+    },
+    {
+      "round": 14,
+      "sourceRound": 14,
+      "startCount": 19,
+      "endCount": 14,
+      "tokens": [
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 2
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 2
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 2,
+          "consumes": 2,
+          "produces": 2
+        },
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        }
+      ],
+      "instructionZh": "1 sc，dec，2 sc，dec，2 sc，dec，1 sc，dec，2 sc，dec，1 sc"
+    },
+    {
+      "round": 15,
+      "sourceRound": 15,
+      "startCount": 14,
+      "endCount": 8,
+      "tokens": [
+        {
+          "type": "dec",
+          "count": 1,
+          "consumes": 2,
+          "produces": 1
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "dec",
+          "count": 3,
+          "consumes": 6,
+          "produces": 3
+        },
+        {
+          "type": "sc",
+          "count": 1,
+          "consumes": 1,
+          "produces": 1
+        },
+        {
+          "type": "dec",
+          "count": 2,
+          "consumes": 4,
+          "produces": 2
+        }
+      ],
+      "instructionZh": "dec，1 sc，dec × 3，1 sc，dec × 2"
+    }
+  ],
+  "finish": {
+    "method": "fasten-off-and-sew-front-loops",
+    "remainingStitches": 8,
+    "tailLengthCm": 15,
+    "instructionZh": "剪线并保留约 15 cm 线尾，依次穿过剩余 8 针的前半针，拉紧闭合并藏线。"
+  },
+  "warnings": [
+    {
+      "code": "SOURCE_FOUNDATION_REMOVED",
+      "message": "The CrochetPARADE chain foundation was replaced with a standard magic ring."
+    },
+    {
+      "code": "INITIAL_ROUND_ADJUSTED",
+      "message": "The first round count was raised to avoid a non-standard multi-increase.",
+      "sourceCount": 5,
+      "normalizedCount": 6
+    },
+    {
+      "code": "FINAL_EXTREME_DECREASE_REPLACED",
+      "message": "The final extreme decrease was replaced with a sewn front-loop closure.",
+      "remainingStitches": 8,
+      "omittedSourceCount": 2
+    },
+    {
+      "code": "SPATIAL_DISTRIBUTION_NORMALIZED",
+      "message": "Increase and decrease positions were redistributed evenly from the validated count profile."
+    }
+  ]
+}

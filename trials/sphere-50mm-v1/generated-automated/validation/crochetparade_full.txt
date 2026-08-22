@@ -1,0 +1,31 @@
+COLOR: rgb(255,88,153)
+DEF:scdec=&scdec^:B~::B-1-!
+DEF:hdcdec=&hdcdec^:B~::B-1.5-!
+DEF:ssdec=&ssdec^:B~::B-0.5-!
+DEF:dcdec=&dcdec^:B~::B-2-!
+DEF:trdec=&trdec^:B~::B-2.5-!
+DEF:dtrdec=&dtrdec^:B~::B-3-!
+DEF: scinc=sc@[@]
+DEF: ssinc=ss@[@]
+DEF: hdcinc=hdc@[@]
+DEF: dcinc=dc@[@]
+DEF: trinc=tr@[@]
+DEF: dtrinc=dtr@[@]
+DEF: start_at=&start_at^A(start):B~A-B::!-skip-A;B-0.0001-A
+ch
+ch,sc4inc
+sc3inc,sc2inc,sc2inc,sc2inc,sc2inc
+sc,sc2inc,sc2inc,sc,sc2inc,sc,sc2inc,sc,sc2inc,sc,sc2inc
+3sc,sc2inc,2sc,sc2inc,3sc,sc2inc,2sc,sc2inc,3sc
+2sc,sc2inc,2sc,sc2inc,5sc,sc2inc,4sc,sc2inc,4sc
+3sc,sc2inc,5sc,sc2inc,8sc,sc2inc,6sc
+4sc,sc2inc,11sc,sc2inc,11sc
+5sc,sc2inc,24sc
+31sc
+11sc,sc2tog,18sc
+sc2tog,10sc,sc2tog,10sc,sc2tog,4sc
+2sc,sc2tog,8sc,sc2tog,5sc,sc2tog,5sc,sc2tog
+sk,3sc,sc2tog,4sc,sc2tog,3sc,sc2tog,3sc,sc2tog,2sc
+sc2tog,3sc,sc2tog,sc,sc2tog,4sc,sc2tog,sc,sc2tog
+sc2tog,2sc,sc2tog,sc2tog,sc2tog,sc2tog,sc2tog
+sc2tog,sc6tog

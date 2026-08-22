@@ -16,7 +16,7 @@
 |---|---|
 | Remesher locked dependency build | Pass |
 | Remesher upstream unit tests | Pass: 4/4 |
-| CrochetGen CLI behavior tests | Pass: 23/23 |
+| CrochetGen automated tests | Pass: 27/27 |
 | Remesher release build | Pass |
 | Official `ellipse.stl` generation | Upstream exits successfully |
 | CrochetPARADE base validation | Pass |
@@ -36,6 +36,8 @@
 | Sampled geometric reconstruction report | Pass: 20/20 models, two runs each |
 | Geometry p95 range | 0.134%–0.222% of input bounding-box diagonal |
 | Maximum sampled geometry error | 0.838%; 0/20 models cross the 5% research line |
+| Human-readable pattern normalization | Pass: 50 mm sphere, 15 rounds, MR/sc/inc/dec/FO only |
+| Human-pattern arithmetic validation | Pass: every round consumes and produces the declared stitch counts |
 
 ## Findings
 
@@ -56,6 +58,8 @@
 15. The geometry metric measures how closely the Remesher patch follows the source STL. It does not model yarn elasticity, stuffing, gauge variation, or hand tension. The 5% line is deliberately non-blocking and provisional because PRD section 17.2 still leaves the release metric and threshold open.
 16. Geometry warnings are surfaced in both `geometry-report.json` and the candidate manifest as `GEOMETRY_P95_ABOVE_RESEARCH_THRESHOLD`; a warning does not bypass or weaken structural gates.
 17. Horizontal and vertical gauge are stored separately. Horizontal gauge determines the nominal Remesher `L`; vertical gauge determines round height and the estimated axial round count. CrochetPARADE still uses one isotropic `L`, so physical trials must validate whether vertical compensation is needed.
+18. A raw CrochetPARADE graph can pass structural validation while still containing non-MVP instructions or an instruction row whose textual consumption crosses a round boundary. Optional human-pattern export now rebuilds a deterministic executable sequence from the validated count profile, restricts output to MR/sc/inc/dec/FO, and validates consumption/production again before publication.
+19. The 50 mm sphere automatically normalizes the source profile `1, 5, 11, ..., 8, 2` to `6, 11, ..., 8`: it removes the chain foundation, raises the first round to avoid a triple increase, and replaces the final 8-to-2 extreme decrease with a sewn closure. These transformations are visible warnings, and the result remains `ready-for-physical-trial` until measured by hand.
 
 ## Benchmark artifacts
 

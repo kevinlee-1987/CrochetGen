@@ -1,0 +1,8 @@
+Input triangles: 720
+bbox diag: 2.000000
+Using L: 0.115470 (auto_l: false)
+Dir: CCW
+[yarn_end] reason=component_closed yarn=0 comp=0 A=321 global=0 floor=0 effective=0 hits=3/3000 note=component_closed
+Final L: 0.115470
+Wrote pattern: E:\agent\filoure-AI\trials\sphere-50mm-v1\.crochetgen-staging-TkwbDX\attempt-00-baseline\pattern.json
+Wrote patch glTF: E:\agent\filoure-AI\trials\sphere-50mm-v1\.crochetgen-staging-TkwbDX\attempt-00-baseline\patch.gltf

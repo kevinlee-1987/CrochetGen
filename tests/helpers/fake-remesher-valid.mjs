@@ -24,7 +24,7 @@ await writeFile(
     loops: [{ loop_id: 0, status: "closed" }],
     patch_vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
     patch_faces: [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
-    crochetparade: "MR, 6sc"
+    crochetparade: "ch\nsc2inc\n"
   }, null, 2)}\n`,
   "utf8"
 );

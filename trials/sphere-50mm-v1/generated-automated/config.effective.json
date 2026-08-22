@@ -1,0 +1,58 @@
+{
+  "seed_axis": [
+    0,
+    0,
+    1
+  ],
+  "seed_mode": "point",
+  "debug": false,
+  "verbosity_level": 0,
+  "coef_dec_default": 1,
+  "coef_sc_default": 1,
+  "coef_inc_default": 1,
+  "priority_forced_closure": [
+    "chosen",
+    [
+      0,
+      1
+    ]
+  ],
+  "priority_normal": [
+    "chosen",
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      1
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "priority_closing": [
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    "chosen",
+    [
+      2,
+      1
+    ]
+  ],
+  "priority_rewrite": [
+    [
+      1,
+      1
+    ]
+  ],
+  "auto_l": false,
+  "l": 0.11547005400000002
+}

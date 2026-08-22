@@ -1,10 +1,12 @@
 {
   "schemaVersion": "0.1.0",
-  "status": "provisional-human-normalization",
+  "status": "historical-superseded-by-automated-export",
   "sourcePattern": "generated-sc-only/pattern.json",
   "sourcePatternSha256": "51b0b8433f92a3c9b36b7cc18eedcb80b9b44db5ce5f8cb8ceb807e35c312d22",
-  "outputPattern": "pattern-zh.md",
-  "roundCounts": [5, 11, 17, 21, 25, 28, 30, 31, 31, 30, 27, 24, 19, 14, 8],
+  "currentOutputPattern": "generated-automated/crochetgen-pattern.json",
+  "historicalOutputPattern": "manual pattern replaced on 2026-08-22",
+  "historicalRoundCounts": [5, 11, 17, 21, 25, 28, 30, 31, 31, 30, 27, 24, 19, 14, 8],
+  "currentRoundCounts": [6, 11, 17, 21, 25, 28, 30, 31, 31, 30, 27, 24, 19, 14, 8],
   "arithmeticValidation": {
     "status": "pass",
     "rule": "each round consumes exactly the prior round count; sc emits 1, inc emits 2, triple inc emits 3, dec emits 1"

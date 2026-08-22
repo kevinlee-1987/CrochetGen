@@ -41,6 +41,13 @@ Round-by-round stitch conservation report
   - previous parents + explicit skips = prior count
         |
         v
+Optional human-pattern export
+  - standard MR/sc/inc/dec/FO vocabulary
+  - exact per-round consumption and production
+  - deterministic even redistribution with visible warnings
+  - machine JSON, Chinese pattern, validation report
+        |
+        v
 Sampled geometric reconstruction report
   - input surface -> generated patch
   - generated patch -> input surface
@@ -84,6 +91,7 @@ Success produces:
 - `stitch-report.json`
 - `geometry-report.json`
 - `dimensions-report.json` when physical parameters are provided
+- `crochetgen-pattern.json`, `pattern-zh.md`, and `pattern-validation.json` when human-pattern export is enabled
 - `patch.gltf` and its associated binary when emitted upstream
 - `remesher.log`
 - `validator.log`
@@ -115,13 +123,27 @@ For a scale-aware research run, start from `configs/physical-example.json` and p
 
 The upstream Remesher has one isotropic nominal stitch length. The horizontal gauge currently controls `L`; the vertical gauge is preserved separately and used to estimate axial round count. Physical trials are still required to determine whether anisotropic geometry compensation is needed.
 
+To produce an executable physical-trial pattern, enable the fail-closed human-pattern export:
+
+```json
+{
+  "crochetgen": {
+    "pattern_export": {
+      "enabled": true
+    }
+  }
+}
+```
+
+The exporter uses the validator-approved round-count profile, replaces the CrochetPARADE chain foundation with a magic ring, and emits only `MR`, `sc`, `inc`, `dec`, and `FO` semantics. It evenly redistributes increases/decreases and records every normalization warning in `crochetgen-pattern.json`. It rejects non-final transitions that cannot conserve stitches using standard increases/decreases, and only replaces an extreme final decrease with a sewn closure when at most eight stitches remain. This status means “ready for physical trial,” not “physically verified.” See [Pattern JSON v1](docs/pattern-json-v1.md).
+
 ## Tests
 
 ```powershell
 npm.cmd test
 ```
 
-The tests exercise the public `generate` command. They cover incomplete upstream traversal, multi-yarn results, sewing seams, open loops, validator failure, bounded profile fallback, physical scale derivation, thin-target rejection, main-axis multi-contour rejection, self-intersection, near-degenerate faces, STL topology rejection, and successful atomic publication.
+The tests exercise the public `generate` command. They cover incomplete upstream traversal, multi-yarn results, sewing seams, open loops, validator failure, bounded profile fallback, physical scale derivation, human-pattern export and arithmetic, thin-target rejection, main-axis multi-contour rejection, self-intersection, near-degenerate faces, STL topology rejection, and successful atomic publication.
 
 ## Phase 0 benchmark
 
