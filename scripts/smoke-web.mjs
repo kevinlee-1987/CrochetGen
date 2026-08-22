@@ -50,10 +50,31 @@ try {
   const pattern = await patternResponse.json();
   assert.equal(pattern.status, "ready-for-physical-trial");
   assert.equal(pattern.rounds.length, 15);
+  const feedbackResponse = await fetch(`${baseUrl}/api/jobs/${job.id}/feedback`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      outcome: "completed",
+      actualWidthMm: 50,
+      actualHeightMm: 50,
+      problematicRounds: [],
+      notes: "Synthetic measurements for the automated HTTP smoke test; not a physical trial."
+    })
+  });
+  const feedbackBody = await feedbackResponse.text();
+  assert.equal(feedbackResponse.status, 201, feedbackBody);
+  const feedback = JSON.parse(feedbackBody);
+  assert.equal(feedback.physicalStatus, "physically-verified");
+  assert.equal(feedback.errorPercent.meanAbsolute, 0);
+  const updatedJobResponse = await fetch(`${baseUrl}/api/jobs/${job.id}`);
+  assert.equal(updatedJobResponse.status, 200);
+  assert.equal((await updatedJobResponse.json()).physicalStatus, "physically-verified");
   process.stdout.write(`${JSON.stringify({
     status: "pass",
     jobId: job.id,
     patternStatus: pattern.status,
+    feedbackRevision: feedback.revision,
+    syntheticMeanAbsoluteErrorPercent: feedback.errorPercent.meanAbsolute,
     rounds: pattern.rounds.length,
     maximumStitches: Math.max(...pattern.rounds.map(({ endCount }) => endCount))
   })}\n`);

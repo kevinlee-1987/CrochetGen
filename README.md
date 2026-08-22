@@ -57,6 +57,13 @@ Sampled geometric reconstruction report
         |
         v
 Atomic candidate publication
+        |
+        v
+Optional physical-trial feedback
+  - bound to the immutable job result fingerprint
+  - actual width/height and problematic rounds
+  - calculated signed and mean absolute size errors
+  - revision history and explicit physical status
 ```
 
 Generated files are written to a staging directory. The output directory is published only after every gate passes.
@@ -117,15 +124,21 @@ Open `http://127.0.0.1:4173`. The page supports:
 - asynchronous generation status and actionable failure messages;
 - validated round-by-round pattern display;
 - downloads for Chinese Markdown, Pattern JSON, validation report, and manifest;
+- optional physical-trial feedback with actual dimensions, problematic rounds, notes, and calculated error;
+- persistent `awaiting-trial`, `physically-verified`, and `trial-failed` states;
 - recovery of the last browser job after refresh or local server restart.
 
 Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed result files are downloadable; uploaded models, generated configs, logs, and arbitrary paths are not exposed through the HTTP API. The server binds to `127.0.0.1` by default. Do not set `CROCHETGEN_HOST` to a public interface without adding authentication, authorization, retention controls, and production-grade process isolation.
+
+Physical feedback is optional and remains local. The latest record is stored as `feedback.json`; immutable revisions are retained under `feedback-revisions/` and bound to the generated Pattern JSON SHA-256 fingerprint. A successful automated generation remains `awaiting-trial` until the user explicitly submits a trial outcome. See [Physical-trial feedback v1](docs/physical-trial-feedback-v1.md).
 
 Run a real Remesher sphere upload through the HTTP boundary with:
 
 ```powershell
 npm.cmd run smoke:web
 ```
+
+The smoke command uses synthetic 50 mm measurements in a temporary job to verify the HTTP feedback boundary; it does not count as a real physical validation record.
 
 `stitch-report.json` derives round counts and parent/child coverage from the CrochetPARADE validator's base graph. Explicit `sk` instructions count as consumed previous-round stitches; they do not excuse a current-round stitch without a parent connection.
 
@@ -213,4 +226,5 @@ This currently covers fourteen deterministic cases and requires every case to ex
 - [Latest 20-model default-strategy benchmark](benchmarks/results/supported-default-latest.md)
 - [Latest topology-rejection benchmark](benchmarks/results/topology-rejections-latest.md)
 - [50 mm sphere physical trial package](trials/sphere-50mm-v1/README.md)
+- [Physical-trial feedback v1](docs/physical-trial-feedback-v1.md)
 - [Pinned upstream](UPSTREAM.md)

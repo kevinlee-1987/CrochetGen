@@ -10,7 +10,13 @@ const summary = document.querySelector("#pattern-summary");
 const normalizationNote = document.querySelector("#normalization-note");
 const roundList = document.querySelector("#round-list");
 const downloads = document.querySelector("#downloads");
+const feedbackForm = document.querySelector("#physical-feedback-form");
+const feedbackSubmit = document.querySelector("#feedback-submit");
+const feedbackSummary = document.querySelector("#feedback-summary");
+const feedbackMessage = document.querySelector("#feedback-message");
 const ACTIVE_JOB_KEY = "crochetgen.activeJobId";
+let renderedJob = null;
+let renderedRoundCount = 0;
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -54,7 +60,66 @@ function summaryItem(label, value) {
   return item;
 }
 
+function setFeedbackMessage(message, isError = false) {
+  feedbackMessage.textContent = message;
+  feedbackMessage.classList.toggle("error", isError);
+}
+
+function syncMeasurementRequirements() {
+  const completed = feedbackForm.elements.outcome.value === "completed";
+  feedbackForm.elements.actualWidthMm.required = completed;
+  feedbackForm.elements.actualHeightMm.required = completed;
+}
+
+function parseProblematicRounds(value) {
+  const normalized = value.trim();
+  if (!normalized) return [];
+  const rounds = normalized.split(/[,，\s]+/).filter(Boolean).map(Number);
+  if (
+    rounds.some((round) => !Number.isInteger(round) || round < 1 || round > renderedRoundCount)
+    || new Set(rounds).size !== rounds.length
+  ) {
+    throw new Error(`问题圈数必须是不重复的 1–${renderedRoundCount} 圈整数。`);
+  }
+  return rounds;
+}
+
+function formatError(value, signed = true) {
+  if (value === null) return "未测量";
+  return `${signed && value > 0 ? "+" : ""}${value}%`;
+}
+
+function renderFeedback(feedback) {
+  feedbackForm.elements.outcome.value = feedback.outcome;
+  feedbackForm.elements.actualWidthMm.value = feedback.actual.widthMm ?? "";
+  feedbackForm.elements.actualHeightMm.value = feedback.actual.heightMm ?? "";
+  feedbackForm.elements.problematicRounds.value = feedback.problematicRounds.join(", ");
+  feedbackForm.elements.notes.value = feedback.notes;
+  syncMeasurementRequirements();
+  const outcomeText = feedback.outcome === "completed" ? "实物已验证" : "试钩失败";
+  resultBadge.textContent = outcomeText;
+  feedbackSummary.hidden = false;
+  feedbackSummary.textContent = feedback.outcome === "completed"
+    ? `第 ${feedback.revision} 版反馈 · 宽度误差 ${formatError(feedback.errorPercent.width)} · 高度误差 ${formatError(feedback.errorPercent.height)} · 平均绝对误差 ${formatError(feedback.errorPercent.meanAbsolute, false)}`
+    : `第 ${feedback.revision} 版反馈 · 已记录无法完成${feedback.problematicRounds.length > 0 ? `，问题圈：R${feedback.problematicRounds.join("、R")}` : ""}`;
+}
+
+async function restoreFeedback(job) {
+  const response = await fetch(`/api/jobs/${job.id}/feedback`, { cache: "no-store" });
+  if (response.status === 404) {
+    feedbackForm.reset();
+    syncMeasurementRequirements();
+    feedbackSummary.hidden = true;
+    setFeedbackMessage("完成实物后再填写；暂不填写不会影响图纸下载。");
+    return;
+  }
+  renderFeedback(await responseJson(response));
+  setFeedbackMessage("已恢复这份图纸最近一次保存的试钩记录。");
+}
+
 function renderPattern(job, pattern) {
+  renderedJob = job;
+  renderedRoundCount = pattern.rounds.length;
   emptyResult.hidden = true;
   patternResult.hidden = false;
   resultBadge.textContent = "可开始试钩";
@@ -97,8 +162,43 @@ async function renderCompletedJob(job) {
   if (!patternFile) throw new Error("任务缺少 Pattern JSON，请重新生成。");
   const pattern = await responseJson(await fetch(patternFile.url, { cache: "no-store" }));
   renderPattern(job, pattern);
+  await restoreFeedback(job);
   showStatus("图纸已通过结构与针数校验，可以开始实物试钩。");
 }
+
+feedbackForm.addEventListener("change", (event) => {
+  if (event.target.name === "outcome") syncMeasurementRequirements();
+});
+
+feedbackForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!renderedJob) return;
+  feedbackSubmit.disabled = true;
+  setFeedbackMessage("正在保存试钩记录…");
+  try {
+    const data = new FormData(feedbackForm);
+    const width = data.get("actualWidthMm");
+    const height = data.get("actualHeightMm");
+    const payload = {
+      outcome: data.get("outcome"),
+      actualWidthMm: width === "" ? undefined : Number(width),
+      actualHeightMm: height === "" ? undefined : Number(height),
+      problematicRounds: parseProblematicRounds(String(data.get("problematicRounds") ?? "")),
+      notes: String(data.get("notes") ?? "")
+    };
+    const feedback = await responseJson(await fetch(`/api/jobs/${renderedJob.id}/feedback`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload)
+    }));
+    renderFeedback(feedback);
+    setFeedbackMessage("试钩记录已保存在本机，并绑定到当前图纸版本。");
+  } catch (error) {
+    setFeedbackMessage(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    feedbackSubmit.disabled = false;
+  }
+});
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();

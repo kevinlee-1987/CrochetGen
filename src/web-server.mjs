@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,6 +16,7 @@ const cliPath = path.join(projectRoot, "src", "cli.mjs");
 const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
 const MAX_MODEL_BYTES = 25 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = MAX_MODEL_BYTES + (64 * 1024);
+const MAX_FEEDBACK_BYTES = 16 * 1024;
 const DOWNLOADS = new Map([
   ["crochetgen-pattern.json", "application/json"],
   ["manifest.json", "application/json"],
@@ -48,6 +49,9 @@ function publicJob(job) {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     error: job.error,
+    physicalStatus: job.status === "succeeded"
+      ? (job.physicalStatus ?? "awaiting-trial")
+      : "not-ready",
     files: job.status === "succeeded"
       ? [...DOWNLOADS.keys()].map((name) => ({
         name,
@@ -55,6 +59,140 @@ function publicJob(job) {
       }))
       : []
   };
+}
+
+async function parseJsonBody(request) {
+  const contentLength = Number(request.headers["content-length"] ?? 0);
+  if (contentLength > MAX_FEEDBACK_BYTES) {
+    const error = new Error("feedback must not exceed 16 KB");
+    error.statusCode = 413;
+    throw error;
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of request) {
+    total += chunk.length;
+    if (total > MAX_FEEDBACK_BYTES) {
+      const error = new Error("feedback must not exceed 16 KB");
+      error.statusCode = 413;
+      throw error;
+    }
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    const error = new Error("feedback must be valid JSON");
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+function requireFeedbackMeasurement(value, name, required) {
+  if ((value === null || value === undefined || value === "") && !required) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 2000) {
+    const error = new Error(`${name} must be a number between 0 and 2000 mm`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return value;
+}
+
+function percentError(actual, target) {
+  if (actual === null) return null;
+  return Math.round((((actual - target) / target) * 100) * 100) / 100;
+}
+
+async function readFeedback(job) {
+  try {
+    return JSON.parse(await readFile(path.join(job.jobDir, "feedback.json"), "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function saveFeedback(job, input) {
+  if (job.status !== "succeeded") {
+    const error = new Error("feedback is only accepted for a completed pattern job");
+    error.statusCode = 409;
+    throw error;
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    const error = new Error("feedback must be a JSON object");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!["completed", "blocked"].includes(input.outcome)) {
+    const error = new Error("outcome must be completed or blocked");
+    error.statusCode = 400;
+    throw error;
+  }
+  const completed = input.outcome === "completed";
+  const actualWidthMm = requireFeedbackMeasurement(input.actualWidthMm, "actualWidthMm", completed);
+  const actualHeightMm = requireFeedbackMeasurement(input.actualHeightMm, "actualHeightMm", completed);
+  const notes = input.notes === undefined ? "" : input.notes;
+  if (typeof notes !== "string" || notes.length > 2000) {
+    const error = new Error("notes must be a string of at most 2000 characters");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const [patternBytes, dimensionsReport] = await Promise.all([
+    readFile(path.join(job.resultPath, "crochetgen-pattern.json")),
+    readFile(path.join(job.resultPath, "dimensions-report.json"), "utf8").then(JSON.parse)
+  ]);
+  const pattern = JSON.parse(patternBytes.toString("utf8"));
+  const problematicRounds = input.problematicRounds ?? [];
+  const lastRound = pattern.rounds.length;
+  if (
+    !Array.isArray(problematicRounds)
+    || problematicRounds.length > lastRound
+    || problematicRounds.some((round) => !Number.isInteger(round) || round < 1 || round > lastRound)
+    || new Set(problematicRounds).size !== problematicRounds.length
+  ) {
+    const error = new Error(`problematicRounds must contain unique round numbers from 1 to ${lastRound}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const boundingBox = dimensionsReport.target?.boundingBoxMm;
+  const targetWidthMm = Math.max(boundingBox?.[0] ?? 0, boundingBox?.[1] ?? 0);
+  const targetHeightMm = dimensionsReport.target?.axisLengthMm;
+  if (!(targetWidthMm > 0) || !(targetHeightMm > 0)) {
+    throw new Error("generation result is missing target dimensions");
+  }
+  const widthError = percentError(actualWidthMm, targetWidthMm);
+  const heightError = percentError(actualHeightMm, targetHeightMm);
+  const availableErrors = [widthError, heightError].filter((value) => value !== null);
+  const meanAbsolute = availableErrors.length === 0
+    ? null
+    : Math.round((availableErrors.reduce((total, value) => total + Math.abs(value), 0) / availableErrors.length) * 100) / 100;
+  const previous = await readFeedback(job);
+  const revision = (previous?.revision ?? 0) + 1;
+  const feedback = {
+    schemaVersion: "0.1.0",
+    jobId: job.id,
+    resultFingerprint: createHash("sha256").update(patternBytes).digest("hex"),
+    revision,
+    submittedAt: new Date().toISOString(),
+    physicalStatus: completed ? "physically-verified" : "trial-failed",
+    outcome: input.outcome,
+    target: { widthMm: targetWidthMm, heightMm: targetHeightMm },
+    actual: { widthMm: actualWidthMm, heightMm: actualHeightMm },
+    errorPercent: { width: widthError, height: heightError, meanAbsolute },
+    problematicRounds: [...problematicRounds].sort((left, right) => left - right),
+    notes: notes.trim()
+  };
+  const revisionDir = path.join(job.jobDir, "feedback-revisions");
+  await mkdir(revisionDir, { recursive: true });
+  const serialized = `${JSON.stringify(feedback, null, 2)}\n`;
+  await writeFile(path.join(revisionDir, `${String(revision).padStart(4, "0")}.json`), serialized, "utf8");
+  await writeFile(path.join(job.jobDir, "feedback.json"), serialized, "utf8");
+  job.physicalStatus = feedback.physicalStatus;
+  job.updatedAt = feedback.submittedAt;
+  await persistJob(job);
+  return feedback;
 }
 
 function requireNumber(form, name, { minimum, maximum }) {
@@ -197,6 +335,7 @@ function runGeneration(job, generationEnv) {
     const completed = {
       ...job,
       status: code === 0 ? "succeeded" : "failed",
+      physicalStatus: code === 0 ? "awaiting-trial" : "not-ready",
       error: code === 0
         ? null
         : humanizeGenerationError(rawError || `生成器退出码 ${code}`),
@@ -233,6 +372,7 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
     createdAt: now,
     updatedAt: now,
     error: null,
+    physicalStatus: "not-ready",
     jobDir,
     inputPath,
     configPath,
@@ -255,7 +395,7 @@ async function resolveJob(jobs, dataDir, id) {
     if (error?.code === "ENOENT" || error instanceof SyntaxError) return null;
     throw error;
   }
-  const job = {
+    const job = {
     ...stored,
     jobDir,
     inputPath: path.join(jobDir, "input.stl"),
@@ -304,6 +444,32 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
         }
         const job = await createJob({ dataDir, jobs, generationEnv, upload });
         sendJson(response, 202, publicJob(job));
+        return;
+      }
+      const feedbackMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/feedback$/);
+      if ((request.method === "GET" || request.method === "PUT") && feedbackMatch) {
+        const job = await resolveJob(jobs, dataDir, feedbackMatch[1]);
+        if (!job) {
+          sendJson(response, 404, { error: "generation job not found" });
+          return;
+        }
+        if (request.method === "GET") {
+          const feedback = await readFeedback(job);
+          if (!feedback) {
+            sendJson(response, 404, { error: "physical trial feedback not found" });
+            return;
+          }
+          sendJson(response, 200, feedback);
+          return;
+        }
+        try {
+          const feedback = await saveFeedback(job, await parseJsonBody(request));
+          sendJson(response, feedback.revision === 1 ? 201 : 200, feedback);
+        } catch (error) {
+          sendJson(response, error.statusCode ?? 500, {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
         return;
       }
       const jobMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);

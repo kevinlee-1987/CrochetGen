@@ -38,6 +38,8 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /目标尺寸/);
     assert.match(html, /开始生成/);
     assert.match(html, /id="generation-form"/);
+    assert.match(html, /id="physical-feedback-form"/);
+    assert.match(html, /id="feedback-summary"/);
     assert.match(html, /aria-live="polite"/);
 
     const [styleResponse, scriptResponse] = await Promise.all([
@@ -50,6 +52,7 @@ test("local web app serves the upload workflow", async () => {
     assert.match(scriptResponse.headers.get("content-type"), /^text\/javascript/);
     const script = await scriptResponse.text();
     assert.match(script, /\/api\/jobs/);
+    assert.match(script, /\/feedback/);
     assert.match(script, /crochetgen\.activeJobId/);
   } finally {
     await close(server);
@@ -94,6 +97,7 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(job.status, "succeeded", job.error);
+    assert.equal(job.physicalStatus, "awaiting-trial");
     assert.deepEqual(job.files.map(({ name }) => name).sort(), [
       "crochetgen-pattern.json",
       "manifest.json",
@@ -111,12 +115,85 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       404
     );
 
+    const emptyFeedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`);
+    assert.equal(emptyFeedbackResponse.status, 404);
+    const invalidFeedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        outcome: "completed",
+        actualWidthMm: 50,
+        actualHeightMm: 50,
+        problematicRounds: [2]
+      })
+    });
+    assert.equal(invalidFeedbackResponse.status, 400);
+    assert.match((await invalidFeedbackResponse.json()).error, /1 to 1/);
+
+    const feedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        outcome: "completed",
+        actualWidthMm: 46,
+        actualHeightMm: 54,
+        problematicRounds: [1],
+        notes: "The widest section is slightly flatter than the preview."
+      })
+    });
+    const feedbackBody = await feedbackResponse.text();
+    assert.equal(feedbackResponse.status, 201, feedbackBody);
+    const feedback = JSON.parse(feedbackBody);
+    assert.equal(feedback.jobId, created.id);
+    assert.equal(feedback.revision, 1);
+    assert.equal(feedback.physicalStatus, "physically-verified");
+    assert.deepEqual(feedback.target, { widthMm: 50, heightMm: 50 });
+    assert.deepEqual(feedback.actual, { widthMm: 46, heightMm: 54 });
+    assert.deepEqual(feedback.errorPercent, {
+      width: -8,
+      height: 8,
+      meanAbsolute: 8
+    });
+    assert.deepEqual(feedback.problematicRounds, [1]);
+
+    const savedFeedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`);
+    assert.equal(savedFeedbackResponse.status, 200);
+    assert.deepEqual(await savedFeedbackResponse.json(), feedback);
+    const verifiedJob = await responseJson(`${baseUrl}/api/jobs/${created.id}`);
+    assert.equal(verifiedJob.physicalStatus, "physically-verified");
+
+    const revisedFeedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        outcome: "blocked",
+        problematicRounds: [1],
+        notes: "Revised after finding a blocking issue during finishing."
+      })
+    });
+    const revisedFeedbackBody = await revisedFeedbackResponse.text();
+    assert.equal(revisedFeedbackResponse.status, 200, revisedFeedbackBody);
+    const revisedFeedback = JSON.parse(revisedFeedbackBody);
+    assert.equal(revisedFeedback.revision, 2);
+    assert.equal(revisedFeedback.physicalStatus, "trial-failed");
+    assert.deepEqual(revisedFeedback.actual, { widthMm: null, heightMm: null });
+    assert.deepEqual(revisedFeedback.errorPercent, {
+      width: null,
+      height: null,
+      meanAbsolute: null
+    });
+
     await close(server);
     server = createCrochetGenServer({ dataDir, generationEnv });
     baseUrl = await listen(server);
     const recoveredResponse = await fetch(`${baseUrl}/api/jobs/${created.id}`);
     assert.equal(recoveredResponse.status, 200);
-    assert.equal((await recoveredResponse.json()).status, "succeeded");
+    const recoveredJob = await recoveredResponse.json();
+    assert.equal(recoveredJob.status, "succeeded");
+    assert.equal(recoveredJob.physicalStatus, "trial-failed");
+    const recoveredFeedback = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`);
+    assert.equal(recoveredFeedback.status, 200);
+    assert.equal((await recoveredFeedback.json()).revision, 2);
   } finally {
     await close(server);
   }
