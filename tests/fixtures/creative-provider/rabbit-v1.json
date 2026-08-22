@@ -1,0 +1,12 @@
+{
+  "prompt": "设计一只长耳朵的白兔",
+  "expected": {
+    "provider": "fake",
+    "model": "fixture-v1",
+    "promptVersion": "creative-v1",
+    "name": "长耳朵白兔",
+    "heightMm": 240,
+    "partTypes": 3,
+    "missingInformation": []
+  }
+}

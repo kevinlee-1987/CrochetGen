@@ -1,0 +1,12 @@
+{
+  "prompt": "做一只 22cm 高、大头短肢的坐姿小狐狸",
+  "expected": {
+    "provider": "fake",
+    "model": "fixture-v1",
+    "promptVersion": "creative-v1",
+    "name": "坐姿小狐狸",
+    "heightMm": 220,
+    "partTypes": 4,
+    "missingInformation": []
+  }
+}

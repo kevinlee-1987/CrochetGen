@@ -1,0 +1,12 @@
+{
+  "prompt": "我想做一个原创的小玩偶",
+  "expected": {
+    "provider": "fake",
+    "model": "fixture-v1",
+    "promptVersion": "creative-v1",
+    "name": "原创小玩偶",
+    "heightMm": null,
+    "partTypes": 0,
+    "missingInformation": ["目标尺寸", "造型主题", "主要颜色", "部件结构"]
+  }
+}
