@@ -1,5 +1,6 @@
 import { mountPreview } from "/preview.js";
 import { downloadPatternPdf } from "/pdf-export.js";
+import { estimateRegeneratedPattern, formatDirection } from "/parameters.js";
 
 const form = document.querySelector("#generation-form");
 const modelInput = document.querySelector("#model-input");
@@ -29,6 +30,8 @@ const axisErrorChart = document.querySelector("#axis-error-chart");
 const roundMarkerTrack = document.querySelector("#round-marker-track");
 const symbolChart = document.querySelector("#symbol-chart");
 const selectedRoundStatus = document.querySelector("#selected-round-status");
+const parameterChangeStatus = document.querySelector("#parameter-change-status");
+const axisDirection = document.querySelector("#axis-direction");
 const previewModeButtons = [...document.querySelectorAll("[data-preview-mode]")];
 const ACTIVE_JOB_KEY = "crochetgen.activeJobId";
 let renderedJob = null;
@@ -42,6 +45,61 @@ let renderedPreviewDescriptor = null;
 let selectedRoundIndex = 0;
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function currentFormParameters() {
+  const data = new FormData(form);
+  return {
+    targetLongestMm: Number(data.get("targetLongestMm")),
+    stitchesPer10cm: Number(data.get("stitchesPer10cm")),
+    roundsPer10cm: Number(data.get("roundsPer10cm")),
+    mainAxis: String(data.get("mainAxis")),
+    startSide: String(data.get("startSide")),
+    sourceUnit: String(data.get("sourceUnit")),
+    yarnName: String(data.get("yarnName") ?? ""),
+    yarnWeight: String(data.get("yarnWeight") ?? ""),
+    fiber: String(data.get("fiber") ?? ""),
+    hookSizeMm: data.get("hookSizeMm") === "" ? null : Number(data.get("hookSizeMm"))
+  };
+}
+
+function syncFormParameters(parameters) {
+  for (const name of [
+    "targetLongestMm",
+    "stitchesPer10cm",
+    "roundsPer10cm",
+    "mainAxis",
+    "startSide",
+    "sourceUnit",
+    "yarnName",
+    "yarnWeight",
+    "fiber",
+    "hookSizeMm"
+  ]) {
+    if (form.elements[name] && parameters[name] !== undefined) {
+      form.elements[name].value = parameters[name] ?? "";
+    }
+  }
+}
+
+function markParametersDirty() {
+  if (!renderedJob || !renderedPattern) return;
+  const next = currentFormParameters();
+  const numericValues = [next.targetLongestMm, next.stitchesPer10cm, next.roundsPer10cm];
+  parameterChangeStatus.classList.add("dirty");
+  resultBadge.textContent = "需要重新生成";
+  showStatus("参数已修改；当前页面和下载仍对应旧结果。点击“开始生成”创建新版本。");
+  if (numericValues.every((value) => Number.isFinite(value) && value > 0)) {
+    const estimate = estimateRegeneratedPattern({
+      baselineParameters: renderedJob.parameters,
+      baselineRoundCount: renderedPattern.rounds.length,
+      baselineMaximumStitches: Math.max(...renderedPattern.rounds.map((round) => round.endCount)),
+      nextParameters: next
+    });
+    parameterChangeStatus.textContent = `参数已修改，需要重新生成 · 预计约 ${estimate.roundCount} 圈 / 最大 ${estimate.maximumStitches} 针 · ${formatDirection(next.mainAxis, next.startSide)}`;
+  } else {
+    parameterChangeStatus.textContent = "参数已修改，需要重新生成；请先修正无效的尺寸或 gauge。";
+  }
+}
 
 modelInput.addEventListener("change", () => {
   const file = modelInput.files[0];
@@ -330,7 +388,7 @@ function renderFeedback(feedback) {
 
 async function restoreFeedback(job) {
   const response = await fetch(`/api/jobs/${job.id}/feedback`, { cache: "no-store" });
-  if (response.status === 404) {
+  if (response.status === 204) {
     feedbackForm.reset();
     syncMeasurementRequirements();
     feedbackSummary.hidden = true;
@@ -447,14 +505,24 @@ function renderPattern(job, pattern) {
   selectedRoundIndex = 0;
   selectedJobId = job.id;
   renderedRoundCount = pattern.rounds.length;
+  syncFormParameters(job.parameters);
+  parameterChangeStatus.classList.remove("dirty");
+  parameterChangeStatus.textContent = `当前图纸参数已同步 · ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · STL 原始单位 ${job.parameters.sourceUnit ?? "未记录"}`;
+  axisDirection.lastChild.textContent = ` ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)}`;
   emptyResult.hidden = true;
   patternResult.hidden = false;
   resultBadge.textContent = "可开始试钩";
   const maximum = Math.max(...pattern.rounds.map((round) => round.endCount));
+  const material = [job.parameters.yarnName, job.parameters.yarnWeight, job.parameters.fiber]
+    .filter(Boolean)
+    .join(" · ") || "未填写";
   summary.replaceChildren(
     summaryItem("总圈数", `${pattern.rounds.length} 圈`),
     summaryItem("最大针数", `${maximum} 针`),
-    summaryItem("收口针数", `${pattern.finish.remainingStitches} 针`)
+    summaryItem("收口针数", `${pattern.finish.remainingStitches} 针`),
+    summaryItem("生成方向", `${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · STL ${job.parameters.sourceUnit ?? "未记录"}`),
+    summaryItem("材料", material),
+    summaryItem("钩针", job.parameters.hookSizeMm ? `${job.parameters.hookSizeMm} mm` : "未填写")
   );
   normalizationNote.textContent = pattern.warnings.length > 0
     ? `系统执行了 ${pattern.warnings.length} 项有记录的规范化处理。请先完成单件试钩，再确认尺寸与形状。`
@@ -513,6 +581,8 @@ async function renderCompletedJob(job) {
 feedbackForm.addEventListener("change", (event) => {
   if (event.target.name === "outcome") syncMeasurementRequirements();
 });
+
+form.addEventListener("input", markParametersDirty);
 
 pdfExportButton.addEventListener("click", async () => {
   if (!renderedJob || !renderedPattern) return;

@@ -14,6 +14,7 @@ const stylePath = path.join(projectRoot, "web", "app.css");
 const scriptPath = path.join(projectRoot, "web", "app.js");
 const previewScriptPath = path.join(projectRoot, "web", "preview.js");
 const pdfExportScriptPath = path.join(projectRoot, "web", "pdf-export.js");
+const parametersScriptPath = path.join(projectRoot, "web", "parameters.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
 const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
 const packageMetadata = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
@@ -94,6 +95,7 @@ async function previewDescriptor(job) {
   ));
   const baseUrl = `/api/jobs/${job.id}/preview`;
   const symmetric = report.metrics.symmetric;
+  const orderedAxisBins = [...report.axis.bins].reverse();
   return {
     kind: "approximate-geometric-preview",
     disclaimer: report.disclaimer,
@@ -113,13 +115,17 @@ async function previewDescriptor(job) {
       },
       axis: {
         vector: report.axis.vector,
+        order: "start-to-finish",
         binCount: report.axis.binCount,
         warningThresholdPercent: normalizedPercent(report.axis.researchWarningThresholdNormalized),
-        warningBins: report.axis.warningBins,
-        bins: report.axis.bins.map((bin) => ({
-          index: bin.index,
-          startPercent: normalizedPercent(bin.startNormalized),
-          endPercent: normalizedPercent(bin.endNormalized),
+        warningBins: orderedAxisBins
+          .map((bin, index) => ({ bin, index }))
+          .filter(({ bin }) => bin.warning)
+          .map(({ index }) => index),
+        bins: orderedAxisBins.map((bin, index) => ({
+          index,
+          startPercent: normalizedPercent(index / report.axis.binCount),
+          endPercent: normalizedPercent((index + 1) / report.axis.binCount),
           p95Percent: normalizedPercent(bin.p95Normalized),
           warning: bin.warning
         }))
@@ -147,9 +153,7 @@ async function projectExport(job) {
     },
     parameters: {
       ...job.parameters,
-      mainAxis: preview.geometry.axis.vector,
-      material: null,
-      hook: null
+      mainAxisVector: preview.geometry.axis.vector
     },
     pattern,
     rounds: pattern.rounds.map((round, index) => ({
@@ -307,6 +311,41 @@ function requireNumber(form, name, { minimum, maximum }) {
   return value;
 }
 
+function requireChoice(form, name, choices) {
+  const value = String(form.get(name) ?? "");
+  if (!choices.includes(value)) {
+    throw new Error(`${name} must be one of: ${choices.join(", ")}`);
+  }
+  return value;
+}
+
+function optionalText(form, name, maximumLength = 120) {
+  const value = String(form.get(name) ?? "").trim();
+  if (value.length > maximumLength) {
+    throw new Error(`${name} must not exceed ${maximumLength} characters`);
+  }
+  return value || null;
+}
+
+function optionalNumber(form, name, { minimum, maximum }) {
+  const raw = String(form.get(name) ?? "").trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < minimum || value > maximum) {
+    throw new Error(`${name} must be between ${minimum} and ${maximum}`);
+  }
+  return value;
+}
+
+function selectedAxis(parameters) {
+  const axis = {
+    x: [1, 0, 0],
+    y: [0, 1, 0],
+    z: [0, 0, 1]
+  }[parameters.mainAxis];
+  return parameters.startSide === "negative" ? axis.map((value) => -value) : axis;
+}
+
 async function parseUpload(request) {
   const contentLength = Number(request.headers["content-length"] ?? 0);
   if (contentLength > MAX_MULTIPART_BYTES) {
@@ -338,7 +377,14 @@ async function parseUpload(request) {
     parameters: {
       targetLongestMm: requireNumber(form, "targetLongestMm", { minimum: 50, maximum: 500 }),
       stitchesPer10cm: requireNumber(form, "stitchesPer10cm", { minimum: 1, maximum: 1000 }),
-      roundsPer10cm: requireNumber(form, "roundsPer10cm", { minimum: 1, maximum: 1000 })
+      roundsPer10cm: requireNumber(form, "roundsPer10cm", { minimum: 1, maximum: 1000 }),
+      mainAxis: requireChoice(form, "mainAxis", ["x", "y", "z"]),
+      startSide: requireChoice(form, "startSide", ["positive", "negative"]),
+      sourceUnit: requireChoice(form, "sourceUnit", ["mm", "cm", "m", "in"]),
+      yarnName: optionalText(form, "yarnName"),
+      yarnWeight: optionalText(form, "yarnWeight", 40),
+      fiber: optionalText(form, "fiber"),
+      hookSizeMm: optionalNumber(form, "hookSizeMm", { minimum: 0.1, maximum: 30 })
     }
   };
 }
@@ -500,6 +546,10 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
   const resultPath = path.join(jobDir, "result");
   await mkdir(jobDir, { recursive: true });
   const config = JSON.parse(await readFile(configTemplatePath, "utf8"));
+  const seedAxis = selectedAxis(upload.parameters);
+  config.seed_axis = seedAxis;
+  const oppositePole = config.crochetgen.candidate_profiles?.find(({ id }) => id === "opposite-pole");
+  if (oppositePole) oppositePole.overrides.seed_axis = seedAxis.map((value) => -value);
   config.crochetgen.physical = {
     target_longest_mm: upload.parameters.targetLongestMm,
     stitches_per_10cm: upload.parameters.stitchesPer10cm,
@@ -620,6 +670,10 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
         send(response, 200, await readFile(pdfExportScriptPath, "utf8"), "text/javascript");
         return;
       }
+      if (request.method === "GET" && url.pathname === "/parameters.js") {
+        send(response, 200, await readFile(parametersScriptPath, "utf8"), "text/javascript");
+        return;
+      }
       if (request.method === "GET" && url.pathname === "/api/jobs") {
         sendJson(response, 200, await listJobs(jobs, dataDir));
         return;
@@ -658,7 +712,7 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
         if (request.method === "GET") {
           const feedback = await readFeedback(job);
           if (!feedback) {
-            sendJson(response, 404, { error: "physical trial feedback not found" });
+            send(response, 204, "", "application/json");
             return;
           }
           sendJson(response, 200, feedback);

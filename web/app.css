@@ -148,7 +148,8 @@ legend { margin-bottom: 12px; font-size: 13px; font-weight: 720; }
 .parameter-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .parameter-grid label { display: grid; gap: 7px; color: var(--muted); font-size: 12px; }
 
-.parameter-grid input {
+.parameter-grid input,
+.parameter-grid select {
   width: 100%;
   height: 46px;
   padding: 0 12px;
@@ -159,7 +160,13 @@ legend { margin-bottom: 12px; font-size: 13px; font-weight: 720; }
   outline: none;
 }
 
-.parameter-grid input:focus { border-color: var(--coral); box-shadow: 0 0 0 3px rgba(215, 101, 76, 0.12); }
+.parameter-grid input:focus,
+.parameter-grid select:focus { border-color: var(--coral); box-shadow: 0 0 0 3px rgba(215, 101, 76, 0.12); }
+.parameter-grid select { padding: 0 9px; }
+.material-grid { grid-template-columns: repeat(2, 1fr); }
+.field-help { margin: 9px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.parameter-change-status { margin: 14px 0 0; padding: 9px 12px; border-radius: 9px; color: var(--muted); background: rgba(32, 35, 31, 0.055); font-size: 11px; line-height: 1.45; }
+.parameter-change-status.dirty { color: #974532; background: rgba(215, 101, 76, 0.1); }
 .input-unit { position: relative; }
 .input-unit input { padding-right: 44px; }
 .input-unit b { position: absolute; right: 11px; top: 14px; color: var(--muted); font: 600 11px/1 ui-monospace, monospace; }

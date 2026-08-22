@@ -22,6 +22,8 @@ Topology and crochetability preflight
 Physical scale derivation
   - horizontal gauge -> nominal Remesher L
   - vertical gauge -> round-height estimate
+  - signed X/Y/Z seed axis and explicit start end
+  - declared STL source unit plus optional yarn/fiber/hook provenance
         |
         v
 CrochetPARADE Remesher (pinned Rust CLI)
@@ -140,6 +142,9 @@ Open `http://127.0.0.1:4173`. The page supports:
 - STL upload up to 25 MB;
 - target longest dimension from 50–500 mm;
 - separate horizontal and vertical gauge values;
+- explicit X/Y/Z main axis, positive/negative start end, and STL source-unit declaration;
+- optional yarn name, weight category, fiber, and hook size carried into saved results and exports;
+- a visible “needs regeneration” state with proportional round/stitch estimates after parameter edits;
 - asynchronous generation status and actionable failure messages;
 - validated round-by-round pattern display;
 - downloads for Chinese Markdown, Pattern JSON, validation report, and manifest;
@@ -175,6 +180,8 @@ The Web preview renders the uploaded STL and generated patch locally without a t
 The two-dimensional chart reads the validated Pattern JSON tokens directly and uses a visible US-terminology legend. Selecting a round synchronizes the symbol row, text row, axial position track, and highlighted WebGL guide. See [Two-dimensional symbol chart v1](docs/symbol-chart-v1.md).
 
 The A4 PDF is rendered locally in the browser and embeds each page as an image so Chinese text and crochet symbols need no external font service. Successful jobs also expose a deterministic `crochetgen-project.json`; failed jobs expose neither ready-to-trial export. See [PDF and project JSON export v1](docs/export-v1.md).
+
+Generation direction maps directly to CrochetPARADE's signed seed axis; preview round guides and axial error bins run from the chosen start end to the finish end. STL units are recorded as provenance while target-size rescaling remains authoritative. See [Generation parameters v1](docs/generation-parameters-v1.md).
 
 The optional `crochetgen.candidate_profiles` array in the config defines at most seven bounded fallback attempts. Each item has an `id` and shallow `overrides` for Remesher settings. CrochetGen tries them in order only when the baseline is rejected, records every attempt in `manifest.json`, and publishes the first fully validated candidate. `configs/phase0-default.json` currently uses the data-backed direction and opposite-pole fallbacks.
 
@@ -263,4 +270,5 @@ This currently covers fourteen deterministic cases and requires every case to ex
 - [Geometric preview v1](docs/geometric-preview-v1.md)
 - [Two-dimensional symbol chart v1](docs/symbol-chart-v1.md)
 - [PDF and project JSON export v1](docs/export-v1.md)
+- [Generation parameters v1](docs/generation-parameters-v1.md)
 - [Pinned upstream](UPSTREAM.md)

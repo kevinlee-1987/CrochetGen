@@ -25,7 +25,18 @@ test("PDF document model is traceable to the current job, pattern, and geometry"
       id: "12345678-abcd-4000-8000-123456789abc",
       fileName: "sphere.stl",
       createdAt: "2026-08-22T08:00:00.000Z",
-      parameters: { targetLongestMm: 50, stitchesPer10cm: 20, roundsPer10cm: 22 },
+      parameters: {
+        targetLongestMm: 50,
+        stitchesPer10cm: 20,
+        roundsPer10cm: 22,
+        mainAxis: "x",
+        startSide: "negative",
+        sourceUnit: "cm",
+        yarnName: "Cotton 8/4",
+        yarnWeight: "fine",
+        fiber: "100% cotton",
+        hookSizeMm: 2.5
+      },
       provenance: {
         generatorVersion: "0.1.0",
         patternSchemaVersion: "1.0.0",
@@ -51,6 +62,10 @@ test("PDF document model is traceable to the current job, pattern, and geometry"
   assert.equal(model.metadata.projectId, "12345678-abcd-4000-8000-123456789abc");
   assert.equal(model.metadata.inputSha256, "abc123");
   assert.equal(model.metadata.geometryP95Percent, 3.2);
+  assert.equal(model.metadata.direction, "起针 −X → 收口 +X");
+  assert.equal(model.metadata.sourceUnit, "cm");
+  assert.equal(model.metadata.yarn, "Cotton 8/4 · fine · 100% cotton");
+  assert.equal(model.metadata.hook, "2.5 mm");
   assert.equal(model.rounds[0].symbols, "○ 6 sc");
   assert.match(model.disclaimer, /实物试钩/);
 });

@@ -31,6 +31,9 @@ try {
   form.append("targetLongestMm", "50");
   form.append("stitchesPer10cm", "20");
   form.append("roundsPer10cm", "22");
+  form.append("mainAxis", "z");
+  form.append("startSide", "positive");
+  form.append("sourceUnit", "mm");
   const createResponse = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
   const createBody = await createResponse.text();
   assert.equal(createResponse.status, 202, createBody);

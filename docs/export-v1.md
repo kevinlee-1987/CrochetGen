@@ -9,7 +9,7 @@ The local Web MVP exposes export controls only after a job has succeeded and its
 Each page is rendered at 1240 × 1754 pixels and embedded on an A4 media box (`595.28 × 841.89` PDF points). Body copy is rendered at 19 pixels or larger, equivalent to at least 9 pt at the selected 150 dpi page scale. The document contains:
 
 - source project name, immutable job/result ID, creation time, generator version, Pattern Schema version, and input SHA-256;
-- target dimension, measured horizontal/vertical gauge, explicit placeholders for material and hook, and the graph-validation status;
+- target dimension, signed start/finish direction, STL source unit, measured horizontal/vertical gauge, material, hook, and graph-validation status;
 - US-terminology declaration and glossary;
 - approximate P95/max geometry errors, warning threshold, and warning-bin count;
 - normalization warnings and the physical-trial disclaimer;
@@ -28,7 +28,7 @@ Successful jobs expose:
 GET /api/jobs/<uuid>/export/project.json
 ```
 
-The deterministic JSON envelope contains the immutable project/result ID, source filename and SHA-256, physical parameters, main axis, material/hook placeholders, full Pattern JSON, a top-level rounds array with normalized main-axis spatial indices, validation result, warnings, and geometric error summary. Repeated requests for the same saved result return identical bytes.
+The deterministic JSON envelope contains the immutable project/result ID, source filename and SHA-256, target size, signed main-axis vector, start side, source unit, measured gauge, material/hook parameters, full Pattern JSON, a top-level rounds array with normalized start-to-finish spatial indices, validation result, warnings, and geometric error summary. Repeated requests for the same saved result return identical bytes.
 
 The raw Pattern JSON remains available separately. The project envelope is the preferred artifact for traceability because it binds pattern, validation, geometry, parameters, and provenance in one file.
 

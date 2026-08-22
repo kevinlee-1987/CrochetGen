@@ -44,6 +44,37 @@
           </label>
 
           <fieldset>
+            <legend>方向与原始单位</legend>
+            <div class="parameter-grid">
+              <label>
+                <span>生成主轴</span>
+                <select name="mainAxis" required>
+                  <option value="x">X 轴</option>
+                  <option value="y">Y 轴</option>
+                  <option value="z" selected>Z 轴</option>
+                </select>
+              </label>
+              <label>
+                <span>起针端</span>
+                <select name="startSide" required>
+                  <option value="positive" selected>正向端（+）</option>
+                  <option value="negative">负向端（−）</option>
+                </select>
+              </label>
+              <label>
+                <span>STL 原始单位</span>
+                <select name="sourceUnit" required>
+                  <option value="mm" selected>毫米 mm</option>
+                  <option value="cm">厘米 cm</option>
+                  <option value="m">米 m</option>
+                  <option value="in">英寸 in</option>
+                </select>
+              </label>
+            </div>
+            <p class="field-help">CrochetPARADE 从所选轴的起针端建立魔术环；STL 单位仅用于记录，模型仍按目标最长尺寸重新缩放。</p>
+          </fieldset>
+
+          <fieldset>
             <legend>目标尺寸与 gauge</legend>
             <div class="parameter-grid">
               <label>
@@ -59,7 +90,42 @@
                 <input name="roundsPer10cm" type="number" value="22" min="1" max="1000" step="0.1" required>
               </label>
             </div>
+            <p class="field-help">Gauge 必须使用与成品相同的纱线、钩针和手法钩制短针样片后实测，不能只按毛线重量推算。</p>
           </fieldset>
+
+          <fieldset>
+            <legend>材料与工具 <small>选填</small></legend>
+            <div class="parameter-grid material-grid">
+              <label>
+                <span>毛线品牌 / 名称</span>
+                <input name="yarnName" type="text" maxlength="120" placeholder="例如 Cotton 8/4">
+              </label>
+              <label>
+                <span>重量分类</span>
+                <select name="yarnWeight">
+                  <option value="">未填写</option>
+                  <option value="lace">0 Lace</option>
+                  <option value="super-fine">1 Super Fine</option>
+                  <option value="fine">2 Fine</option>
+                  <option value="light">3 Light</option>
+                  <option value="medium">4 Medium</option>
+                  <option value="bulky">5 Bulky</option>
+                  <option value="super-bulky">6 Super Bulky</option>
+                  <option value="jumbo">7 Jumbo</option>
+                </select>
+              </label>
+              <label>
+                <span>材质</span>
+                <input name="fiber" type="text" maxlength="120" placeholder="例如 100% 棉">
+              </label>
+              <label>
+                <span>钩针尺寸</span>
+                <span class="input-unit"><input name="hookSizeMm" type="number" min="0.1" max="30" step="0.1" placeholder="2.5"><b>mm</b></span>
+              </label>
+            </div>
+          </fieldset>
+
+          <div id="parameter-change-status" class="parameter-change-status" aria-live="polite">生成图纸后，修改参数会显示重新生成提示和针数估算。</div>
 
           <div class="boundary-note">
             <strong>当前支持范围</strong>
@@ -109,13 +175,13 @@
                 <div class="preview-legend" aria-label="预览图例">
                   <span><i class="legend-original"></i>原始模型</span>
                   <span><i class="legend-generated"></i>生成外形</span>
-                  <span><i class="legend-axis"></i>主轴</span>
+                  <span id="axis-direction"><i class="legend-axis"></i> 起针 +Z → 收口 −Z</span>
                 </div>
               </div>
               <div class="geometry-panel">
                 <div id="geometry-summary" class="geometry-summary"></div>
                 <div>
-                  <div class="axis-chart-heading"><strong>主轴分区 P95 误差</strong><span>由底部到顶部</span></div>
+                  <div class="axis-chart-heading"><strong>主轴分区 P95 误差</strong><span>起针端到收口端</span></div>
                   <div id="axis-error-chart" class="axis-error-chart" aria-label="20 个主轴高度区间的几何误差"></div>
                 </div>
                 <div id="round-marker-track" class="round-marker-track" aria-label="各圈加减针位置"></div>

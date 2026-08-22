@@ -1,3 +1,5 @@
+import { formatDirection } from "./parameters.js";
+
 const encoder = new TextEncoder();
 
 function ascii(value) {
@@ -104,6 +106,9 @@ export function buildPdfDocumentModel({ job, pattern, preview }) {
     throw new Error("当前任务缺少可导出的图纸数据");
   }
   const geometry = preview?.geometry;
+  const yarn = [job.parameters?.yarnName, job.parameters?.yarnWeight, job.parameters?.fiber]
+    .filter(Boolean)
+    .join(" · ");
   return {
     fileName: `crochetgen-${job.id.slice(0, 8)}-v1.pdf`,
     title: "CrochetGen 可执行钩针图纸",
@@ -118,6 +123,10 @@ export function buildPdfDocumentModel({ job, pattern, preview }) {
       targetLongestMm: job.parameters?.targetLongestMm,
       stitchesPer10cm: job.parameters?.stitchesPer10cm,
       roundsPer10cm: job.parameters?.roundsPer10cm,
+      direction: formatDirection(job.parameters?.mainAxis, job.parameters?.startSide),
+      sourceUnit: job.parameters?.sourceUnit ?? "未记录",
+      yarn: yarn || "未填写（当前研究版）",
+      hook: job.parameters?.hookSizeMm ? `${job.parameters.hookSizeMm} mm` : "未填写（当前研究版）",
       geometryP95Percent: geometry?.symmetric?.p95Percent ?? null,
       geometryMaxPercent: geometry?.symmetric?.maxPercent ?? null,
       warningThresholdPercent: geometry?.axis?.warningThresholdPercent ?? null,
@@ -231,8 +240,12 @@ function drawCover(model, pageNumber, pageCount) {
     drawLabelValue(context, "针密度 / 行密度", `${metadata.stitchesPer10cm} 针 / ${metadata.roundsPer10cm} 圈（每 10 cm）`, 650, y, columnWidth)
   ) + 34;
   y = Math.max(
-    drawLabelValue(context, "材料", null, PAGE_MARGIN, y, columnWidth),
-    drawLabelValue(context, "钩针", null, 650, y, columnWidth)
+    drawLabelValue(context, "生成方向", metadata.direction, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "STL 原始单位", metadata.sourceUnit, 650, y, columnWidth)
+  ) + 34;
+  y = Math.max(
+    drawLabelValue(context, "材料", metadata.yarn, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "钩针", metadata.hook, 650, y, columnWidth)
   ) + 34;
   const geometry = metadata.geometryP95Percent === null
     ? "暂无几何误差"

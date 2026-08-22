@@ -127,25 +127,68 @@ function boundsOf(...meshes) {
   };
 }
 
-function createLayerGuides(mesh, bounds, rounds) {
+function dot(left, right) {
+  return left[0] * right[0] + left[1] * right[1] + left[2] * right[2];
+}
+
+function normalize(vector) {
+  const magnitude = Math.hypot(...vector);
+  return magnitude > 0 ? vector.map((value) => value / magnitude) : [0, 0, 1];
+}
+
+function cross(left, right) {
+  return [
+    left[1] * right[2] - left[2] * right[1],
+    left[2] * right[0] - left[0] * right[2],
+    left[0] * right[1] - left[1] * right[0]
+  ];
+}
+
+export function buildAxisLine(bounds, axisVector) {
+  const axis = normalize(axisVector);
+  const halfSpan = bounds.extent.reduce(
+    (total, extent, index) => total + (Math.abs(axis[index]) * extent / 2),
+    0
+  );
+  return new Float32Array([
+    ...bounds.center.map((value, index) => value + (axis[index] * halfSpan)),
+    ...bounds.center.map((value, index) => value - (axis[index] * halfSpan))
+  ]);
+}
+
+function createLayerGuides(mesh, bounds, rounds, axisVector) {
   const groups = { inc: [], dec: [], neutral: [] };
   const roundGuides = [];
-  const zRange = bounds.extent[2] || Math.max(...bounds.extent);
+  const axis = normalize(axisVector);
+  const helper = Math.abs(axis[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+  const basisU = normalize(cross(axis, helper));
+  const basisV = normalize(cross(axis, basisU));
+  const projections = [];
+  for (let index = 0; index < mesh.positions.length; index += 3) {
+    projections.push(dot([...mesh.positions.slice(index, index + 3)], axis));
+  }
+  const minimumProjection = Math.min(...projections);
+  const maximumProjection = Math.max(...projections);
+  const axisRange = maximumProjection - minimumProjection || Math.max(...bounds.extent);
+  const centerProjection = dot(bounds.center, axis);
   for (let roundIndex = 0; roundIndex < rounds.length; roundIndex += 1) {
-    const z = bounds.minimum[2] + (((roundIndex + 0.5) / rounds.length) * zRange);
+    const projection = maximumProjection - (((roundIndex + 0.5) / rounds.length) * axisRange);
+    const planeCenter = bounds.center.map(
+      (value, index) => value + (axis[index] * (projection - centerProjection))
+    );
     let radius = 0;
     let nearestDistance = Infinity;
     let nearestRadius = 0;
     for (let index = 0; index < mesh.positions.length; index += 3) {
-      const x = mesh.positions[index] - bounds.center[0];
-      const y = mesh.positions[index + 1] - bounds.center[1];
-      const distance = Math.abs(mesh.positions[index + 2] - z);
-      const candidateRadius = Math.hypot(x, y);
+      const point = [...mesh.positions.slice(index, index + 3)];
+      const distance = Math.abs(dot(point, axis) - projection);
+      const relative = point.map((value, coordinate) => value - planeCenter[coordinate]);
+      const candidateRadius = Math.hypot(dot(relative, basisU), dot(relative, basisV));
       if (distance < nearestDistance) {
         nearestDistance = distance;
         nearestRadius = candidateRadius;
       }
-      if (distance <= zRange / Math.max(8, rounds.length * 1.4)) radius = Math.max(radius, candidateRadius);
+      if (distance <= axisRange / Math.max(8, rounds.length * 1.4)) radius = Math.max(radius, candidateRadius);
     }
     radius = radius || nearestRadius;
     if (!(radius > 0)) {
@@ -161,11 +204,11 @@ function createLayerGuides(mesh, bounds, rounds) {
     for (let segment = 0; segment < segments; segment += 1) {
       for (const point of [segment, segment + 1]) {
         const angle = ((point % segments) / segments) * Math.PI * 2;
-        roundPoints.push(
-          bounds.center[0] + (Math.cos(angle) * radius),
-          bounds.center[1] + (Math.sin(angle) * radius),
-          z
-        );
+        const cosine = Math.cos(angle) * radius;
+        const sine = Math.sin(angle) * radius;
+        roundPoints.push(...planeCenter.map(
+          (value, coordinate) => value + (basisU[coordinate] * cosine) + (basisV[coordinate] * sine)
+        ));
       }
     }
     groups[group].push(...roundPoints);
@@ -262,11 +305,9 @@ export async function mountPreview({ descriptor, canvas, rounds, onContextLost }
   const original = parseStl(sourceBuffer);
   const generated = parseGeneratedMesh(gltf, generatedBuffer);
   const bounds = boundsOf(original, generated);
-  const guides = createLayerGuides(generated, bounds, rounds);
-  const axis = new Float32Array([
-    bounds.center[0], bounds.center[1], bounds.minimum[2],
-    bounds.center[0], bounds.center[1], bounds.maximum[2]
-  ]);
+  const axisVector = descriptor.geometry?.axis?.vector ?? [0, 0, 1];
+  const guides = createLayerGuides(generated, bounds, rounds, axisVector);
+  const axis = buildAxisLine(bounds, axisVector);
   const program = createProgram(gl);
   const locations = {
     position: gl.getAttribLocation(program, "aPosition"),

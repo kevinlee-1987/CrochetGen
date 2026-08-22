@@ -38,6 +38,14 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /目标尺寸/);
     assert.match(html, /开始生成/);
     assert.match(html, /id="generation-form"/);
+    assert.match(html, /name="mainAxis"/);
+    assert.match(html, /name="startSide"/);
+    assert.match(html, /name="sourceUnit"/);
+    assert.match(html, /name="yarnName"/);
+    assert.match(html, /name="yarnWeight"/);
+    assert.match(html, /name="fiber"/);
+    assert.match(html, /name="hookSizeMm"/);
+    assert.match(html, /id="parameter-change-status"/);
     assert.match(html, /id="physical-feedback-form"/);
     assert.match(html, /id="feedback-summary"/);
     assert.match(html, /id="job-history"/);
@@ -57,20 +65,23 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="pdf-export-status"/);
     assert.match(html, /aria-live="polite"/);
 
-    const [styleResponse, scriptResponse, previewScriptResponse, pdfScriptResponse] = await Promise.all([
+    const [styleResponse, scriptResponse, previewScriptResponse, pdfScriptResponse, parametersScriptResponse] = await Promise.all([
       fetch(`${baseUrl}/app.css`),
       fetch(`${baseUrl}/app.js`),
       fetch(`${baseUrl}/preview.js`),
-      fetch(`${baseUrl}/pdf-export.js`)
+      fetch(`${baseUrl}/pdf-export.js`),
+      fetch(`${baseUrl}/parameters.js`)
     ]);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);
     assert.equal(pdfScriptResponse.status, 200);
+    assert.equal(parametersScriptResponse.status, 200);
     assert.match(styleResponse.headers.get("content-type"), /^text\/css/);
     assert.match(scriptResponse.headers.get("content-type"), /^text\/javascript/);
     assert.match(previewScriptResponse.headers.get("content-type"), /^text\/javascript/);
     assert.match(pdfScriptResponse.headers.get("content-type"), /^text\/javascript/);
+    assert.match(parametersScriptResponse.headers.get("content-type"), /^text\/javascript/);
     const script = await scriptResponse.text();
     assert.match(script, /\/api\/jobs/);
     assert.match(script, /\/feedback/);
@@ -79,6 +90,7 @@ test("local web app serves the upload workflow", async () => {
     assert.match(script, /crochetgen\.activeJobId/);
     assert.match(await previewScriptResponse.text(), /WebGL/);
     assert.match(await pdfScriptResponse.text(), /application\/pdf/);
+    assert.match(await parametersScriptResponse.text(), /estimateRegeneratedPattern/);
   } finally {
     await close(server);
   }
@@ -105,6 +117,13 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     form.append("targetLongestMm", "50");
     form.append("stitchesPer10cm", "20");
     form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "x");
+    form.append("startSide", "negative");
+    form.append("sourceUnit", "cm");
+    form.append("yarnName", "Cotton 8/4");
+    form.append("yarnWeight", "fine");
+    form.append("fiber", "Cotton");
+    form.append("hookSizeMm", "2.5");
 
     const createdResponse = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
     const createdBody = await createdResponse.text();
@@ -123,6 +142,18 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     }
     assert.equal(job.status, "succeeded", job.error);
     assert.equal(job.physicalStatus, "awaiting-trial");
+    assert.deepEqual(job.parameters, {
+      targetLongestMm: 50,
+      stitchesPer10cm: 20,
+      roundsPer10cm: 22,
+      mainAxis: "x",
+      startSide: "negative",
+      sourceUnit: "cm",
+      yarnName: "Cotton 8/4",
+      yarnWeight: "fine",
+      fiber: "Cotton",
+      hookSizeMm: 2.5
+    });
     assert.deepEqual(job.preview, {
       url: `/api/jobs/${created.id}/preview`
     });
@@ -165,6 +196,8 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     });
     assert.equal(preview.geometry.metric, "deterministic sampled symmetric point-to-triangle surface distance");
     assert.equal(preview.geometry.axis.binCount, 20);
+    assert.equal(preview.geometry.axis.order, "start-to-finish");
+    assert.deepEqual(preview.geometry.axis.vector, [-1, 0, 0]);
     assert.equal(preview.geometry.axis.bins.length, 20);
     assert.equal(typeof preview.geometry.symmetric.p95Percent, "number");
 
@@ -187,9 +220,14 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       targetLongestMm: 50,
       stitchesPer10cm: 20,
       roundsPer10cm: 22,
-      mainAxis: [0, 0, 1],
-      material: null,
-      hook: null
+      mainAxis: "x",
+      startSide: "negative",
+      sourceUnit: "cm",
+      yarnName: "Cotton 8/4",
+      yarnWeight: "fine",
+      fiber: "Cotton",
+      hookSizeMm: 2.5,
+      mainAxisVector: [-1, 0, 0]
     });
     assert.equal(projectExport.pattern.terminology, "US");
     assert.equal(projectExport.pattern.rounds.length, 1);
@@ -199,6 +237,17 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       normalizedAxisPercent: 50
     });
     assert.deepEqual(projectExport.warnings, projectExport.pattern.warnings);
+    const savedConfig = JSON.parse(await readFile(path.join(
+      dataDir,
+      "jobs",
+      created.id,
+      "config.json"
+    ), "utf8"));
+    assert.deepEqual(savedConfig.seed_axis, [-1, 0, 0]);
+    assert.deepEqual(
+      savedConfig.crochetgen.candidate_profiles.find(({ id }) => id === "opposite-pole").overrides.seed_axis,
+      [1, 0, 0]
+    );
     assert.equal(projectExport.validation.status, "pass");
     assert.equal(projectExport.geometry.symmetric.p95Percent, preview.geometry.symmetric.p95Percent);
     assert.equal(
@@ -233,7 +282,7 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     );
 
     const emptyFeedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`);
-    assert.equal(emptyFeedbackResponse.status, 404);
+    assert.equal(emptyFeedbackResponse.status, 204);
     const invalidFeedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
@@ -331,6 +380,9 @@ test("invalid uploaded geometry becomes a readable failed job", async () => {
     form.append("targetLongestMm", "50");
     form.append("stitchesPer10cm", "20");
     form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "z");
+    form.append("startSide", "positive");
+    form.append("sourceUnit", "mm");
     const response = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
     const created = await response.json();
     assert.equal(response.status, 202);
@@ -351,6 +403,32 @@ test("invalid uploaded geometry becomes a readable failed job", async () => {
       (await fetch(`${baseUrl}/api/jobs/${created.id}/export/project.json`)).status,
       404
     );
+  } finally {
+    await close(server);
+  }
+});
+
+test("job creation rejects an unsupported direction before generation", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-parameters-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const form = new FormData();
+    form.append(
+      "model",
+      new Blob([await readFile(path.join(projectRoot, "benchmarks", "models", "sphere.stl"))]),
+      "sphere.stl"
+    );
+    form.append("targetLongestMm", "50");
+    form.append("stitchesPer10cm", "20");
+    form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "diagonal");
+    form.append("startSide", "positive");
+    form.append("sourceUnit", "mm");
+    const response = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /mainAxis must be one of: x, y, z/);
+    assert.equal((await (await fetch(`${baseUrl}/api/jobs`)).json()).total, 0);
   } finally {
     await close(server);
   }
