@@ -11,6 +11,7 @@ import { inspectStlBuffer } from "./stl-preflight.mjs";
 import { normalizeObjBuffer } from "./obj-import.mjs";
 import { createCreativeProjectStore } from "./creative-project-store.mjs";
 import { createCreativeProjectService } from "./creative-project-service.mjs";
+import { createFakeCreativeProvider } from "./creative-provider.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1427,13 +1428,20 @@ async function listJobs(jobs, dataDir) {
   };
 }
 
-export function createCrochetGenServer({ dataDir, generationEnv = process.env }) {
+export function createCrochetGenServer({
+  dataDir,
+  generationEnv = process.env,
+  creativeProvider = createFakeCreativeProvider(),
+  creativeProviderTimeoutMs = 10_000
+}) {
   if (typeof dataDir !== "string" || dataDir.length === 0) {
     throw new Error("dataDir is required");
   }
   const jobs = new Map();
   const creativeProjectService = createCreativeProjectService({
-    store: createCreativeProjectStore({ dataDir })
+    store: createCreativeProjectStore({ dataDir }),
+    provider: creativeProvider,
+    providerTimeoutMs: creativeProviderTimeoutMs
   });
   return createServer(async (request, response) => {
     try {
@@ -1585,9 +1593,17 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
         return;
       }
       const creativeMessagesMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/messages$/);
-      if (request.method === "GET" && creativeMessagesMatch) {
+      if (["GET", "POST"].includes(request.method ?? "") && creativeMessagesMatch) {
         try {
-          sendJson(response, 200, await creativeProjectService.getMessages(creativeMessagesMatch[1]));
+          if (request.method === "GET") {
+            sendJson(response, 200, await creativeProjectService.getMessages(creativeMessagesMatch[1]));
+          } else {
+            const input = await parseJsonBody(request, {
+              label: "creative message",
+              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+            });
+            sendJson(response, 201, await creativeProjectService.suggestDesign(creativeMessagesMatch[1], input));
+          }
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

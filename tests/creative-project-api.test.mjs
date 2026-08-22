@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { createFakeCreativeProvider } from "../src/creative-provider.mjs";
 import { createCrochetGenServer } from "../src/web-server.mjs";
 
 async function listen(server) {
@@ -302,6 +303,178 @@ test("creative API rejects oversized bodies before accepting project data", asyn
     const malformedPath = await json(malformedPathResponse);
     assert.equal(malformedPathResponse.status, 404, malformedPath.text);
     assert.equal(malformedPath.body.code, "CREATIVE_PROJECT_NOT_FOUND");
+  } finally {
+    await close(server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a creative message produces a traceable design revision and duplicate request is idempotent", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-creative-api-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const project = await createProject(baseUrl, { initialIdea: "先做一个玩偶项目" });
+    const content = "<script>alert('x')</script> 做一只 24cm 小狐狸 C:\\tmp\\fox";
+    const submit = () => fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content, baseDesignRevision: null, requestId: "client-request-1" })
+    });
+
+    const firstResponse = await submit();
+    const first = await json(firstResponse);
+    assert.equal(firstResponse.status, 201, first.text);
+    assert.equal(first.body.requestId, "client-request-1");
+    assert.equal(first.body.userMessage.content, content);
+    assert.equal(first.body.assistantMessage.role, "assistant");
+    assert.equal(first.body.assistantMessage.designRevision, 1);
+    assert.equal(first.body.designRevision.revision, 1);
+    assert.equal(first.body.designRevision.targetDimensionsMm.height, 240);
+
+    const retryResponse = await submit();
+    const retry = await json(retryResponse);
+    assert.equal(retryResponse.status, 201, retry.text);
+    assert.deepEqual(retry.body, first.body);
+
+    const messagesResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`);
+    const messages = await json(messagesResponse);
+    assert.equal(messages.body.messages.length, 3);
+    assert.equal(messages.body.messages[1].content, content);
+    assert.ok(!Object.hasOwn(messages.body.messages[2], "diagnostic"));
+    const storedConversation = JSON.parse(await readFile(path.join(
+      dataDir,
+      "creative-projects",
+      project.id,
+      "conversations",
+      `${project.activeConversationId}.json`
+    ), "utf8"));
+    assert.equal(storedConversation.messages[2].diagnostic.providerResponse.provider, "fake");
+
+    const staleResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "再改成 26cm", baseDesignRevision: null, requestId: "stale-request" })
+    });
+    const stale = await json(staleResponse);
+    assert.equal(staleResponse.status, 409, stale.text);
+    assert.equal(stale.body.code, "DESIGN_REVISION_CONFLICT");
+  } finally {
+    await close(server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("provider timeout keeps the user message, records a safe failure, and creates no revision", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-creative-api-"));
+  const server = createCrochetGenServer({
+    dataDir,
+    creativeProvider: createFakeCreativeProvider({ delayMs: 50 }),
+    creativeProviderTimeoutMs: 5
+  });
+  const baseUrl = await listen(server);
+  try {
+    const project = await createProject(baseUrl, { initialIdea: "先建项目" });
+    const submit = () => fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "做一只小狐狸", baseDesignRevision: null, requestId: "timeout-request" })
+    });
+    const response = await submit();
+    const result = await json(response);
+    assert.equal(response.status, 504, result.text);
+    assert.equal(result.body.code, "CREATIVE_PROVIDER_TIMEOUT");
+
+    const retryResponse = await submit();
+    const retry = await json(retryResponse);
+    assert.equal(retryResponse.status, 504, retry.text);
+    assert.equal(retry.body.code, "CREATIVE_PROVIDER_TIMEOUT");
+
+    const messagesResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`);
+    const messages = await json(messagesResponse);
+    assert.equal(messages.body.messages.length, 3);
+    assert.equal(messages.body.messages[1].requestId, "timeout-request");
+    assert.equal(messages.body.messages[2].status, "failed");
+    assert.ok(!Object.hasOwn(messages.body.messages[2], "diagnostic"));
+
+    const restoredResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}`);
+    const restored = await json(restoredResponse);
+    assert.equal(restored.body.activeDesignRevision, null);
+  } finally {
+    await close(server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a sanitized provider failure can be recovered with a new request and limits follow-up questions", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-creative-api-"));
+  const fake = createFakeCreativeProvider();
+  let attempts = 0;
+  const provider = {
+    async suggestDesign(input) {
+      attempts += 1;
+      if (attempts === 1) throw new Error("C:\\private\\provider.mjs API_KEY=secret-value");
+      return fake.suggestDesign(input);
+    }
+  };
+  const server = createCrochetGenServer({ dataDir, creativeProvider: provider });
+  const baseUrl = await listen(server);
+  try {
+    const project = await createProject(baseUrl, { initialIdea: "先建项目" });
+    const postMessage = (requestId) => fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        content: "我想做一个原创的小玩偶",
+        baseDesignRevision: null,
+        requestId
+      })
+    });
+
+    const failedResponse = await postMessage("failed-request");
+    const failed = await json(failedResponse);
+    assert.equal(failedResponse.status, 502, failed.text);
+    assert.equal(failed.body.code, "CREATIVE_PROVIDER_FAILED");
+    assert.ok(!failed.text.includes("private"));
+    assert.ok(!failed.text.includes("secret-value"));
+
+    const recoveredResponse = await postMessage("recovery-request");
+    const recovered = await json(recoveredResponse);
+    assert.equal(recoveredResponse.status, 201, recovered.text);
+    assert.equal(recovered.body.designRevision.revision, 1);
+    assert.equal(recovered.body.assistantMessage.missingInformation.length, 3);
+
+    const messagesResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`);
+    const messages = await json(messagesResponse);
+    assert.equal(messages.body.messages.length, 5);
+    assert.ok(messages.body.messages.every((message) => !Object.hasOwn(message, "diagnostic")));
+  } finally {
+    await close(server);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("an invalid provider suggestion is exposed as a safe failure and publishes no design", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-creative-api-"));
+  const server = createCrochetGenServer({
+    dataDir,
+    creativeProvider: { async suggestDesign() { return { provider: "broken", suggestion: [] }; } }
+  });
+  const baseUrl = await listen(server);
+  try {
+    const project = await createProject(baseUrl, { initialIdea: "先建项目" });
+    const response = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "做一只小狐狸", baseDesignRevision: null, requestId: "invalid-output" })
+    });
+    const result = await json(response);
+    assert.equal(response.status, 502, result.text);
+    assert.equal(result.body.code, "CREATIVE_PROVIDER_FAILED");
+
+    const restoredResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}`);
+    const restored = await json(restoredResponse);
+    assert.equal(restored.body.activeDesignRevision, null);
   } finally {
     await close(server);
     await rm(dataDir, { recursive: true, force: true });

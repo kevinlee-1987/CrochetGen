@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { validateDesignSpec } from "./design-spec.mjs";
+import { requestCreativeSuggestion } from "./creative-provider.mjs";
 
 export class CreativeProjectServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [], currentRevision } = {}) {
@@ -61,8 +62,28 @@ function validationError(code, message, errors) {
   });
 }
 
+function publicMessage(message) {
+  const value = structuredClone(message);
+  delete value.diagnostic;
+  return value;
+}
+
+function publicConversation(conversation) {
+  return {
+    ...conversation,
+    messages: conversation.messages.map(publicMessage)
+  };
+}
+
+function timestampAfter(candidate, earlier) {
+  if (Date.parse(candidate) > Date.parse(earlier)) return candidate;
+  return new Date(Date.parse(earlier) + 1).toISOString();
+}
+
 export function createCreativeProjectService({
   store,
+  provider,
+  providerTimeoutMs = 10_000,
   now = () => new Date().toISOString(),
   idFactory = randomUUID
 }) {
@@ -150,7 +171,7 @@ export function createCreativeProjectService({
     async getMessages(projectId) {
       const project = await store.readProject(projectId);
       if (!project.activeConversationId) return { messages: [] };
-      return store.readConversation(projectId, project.activeConversationId);
+      return publicConversation(await store.readConversation(projectId, project.activeConversationId));
     },
 
     async updateProject(projectId, rawInput) {
@@ -320,6 +341,195 @@ export function createCreativeProjectService({
 
     async getDesignRevision(projectId, revision) {
       return store.readDesignRevision(projectId, revision);
+    },
+
+    async suggestDesign(projectId, rawInput) {
+      if (!provider) throw new TypeError("provider is required for design suggestions");
+      return withProjectWriteLock(projectId, async () => {
+        const input = requireObject(rawInput);
+        const content = optionalText(input, "content", 5000);
+        const requestId = optionalText(input, "requestId", 120);
+        if (!content) {
+          throw new CreativeProjectServiceError("INVALID_PROJECT_INPUT", "创意消息不能为空。", {
+            fieldErrors: [{ path: "content", message: "请输入 1 至 5,000 个字符的创意消息。" }]
+          });
+        }
+        if (!requestId) {
+          throw new CreativeProjectServiceError("INVALID_PROJECT_INPUT", "请求 ID 不能为空。", {
+            fieldErrors: [{ path: "requestId", message: "请求 ID 必须是 1 至 120 个字符的文本。" }]
+          });
+        }
+        if (!Object.hasOwn(input, "baseDesignRevision")
+          || (input.baseDesignRevision !== null
+            && (!Number.isInteger(input.baseDesignRevision) || input.baseDesignRevision < 1))) {
+          throw new CreativeProjectServiceError("INVALID_PROJECT_INPUT", "baseDesignRevision 必须为空或正整数。", {
+            fieldErrors: [{ path: "baseDesignRevision", message: "请提供当前设计修订号；首次设计使用 null。" }]
+          });
+        }
+
+        const project = await store.readProject(projectId);
+        const conversation = await store.readConversation(projectId, project.activeConversationId);
+        const previousUserMessage = conversation.messages.find((message) => (
+          message.role === "user" && message.requestId === requestId
+        ));
+        const previousAssistantMessage = conversation.messages.find((message) => (
+          message.role === "assistant" && message.requestId === requestId
+        ));
+        if (previousAssistantMessage?.status === "completed") {
+          return {
+            requestId,
+            userMessage: publicMessage(previousUserMessage),
+            assistantMessage: publicMessage(previousAssistantMessage),
+            designRevision: await store.readDesignRevision(projectId, previousAssistantMessage.designRevision)
+          };
+        }
+        if (previousAssistantMessage?.status === "failed") {
+          throw new CreativeProjectServiceError(
+            previousAssistantMessage.error.code,
+            previousAssistantMessage.error.message,
+            { statusCode: previousAssistantMessage.error.statusCode }
+          );
+        }
+        if (project.status === "archived") {
+          throw new CreativeProjectServiceError("INVALID_STATE_TRANSITION", "归档项目不能继续生成设计建议。", {
+            statusCode: 409
+          });
+        }
+        if (input.baseDesignRevision !== project.activeDesignRevision) {
+          throw new CreativeProjectServiceError(
+            "DESIGN_REVISION_CONFLICT",
+            "设计已在其他页面更新，请刷新后比较两个版本。",
+            { statusCode: 409, currentRevision: project.activeDesignRevision }
+          );
+        }
+
+        const userCreatedAt = previousUserMessage?.createdAt ?? now();
+        const userMessage = previousUserMessage ?? {
+          id: idFactory(),
+          role: "user",
+          content,
+          status: "completed",
+          requestId,
+          baseDesignRevision: input.baseDesignRevision,
+          createdAt: userCreatedAt
+        };
+        let currentConversation = conversation;
+        if (!previousUserMessage) {
+          currentConversation = await store.appendMessage(
+            projectId,
+            project.activeConversationId,
+            userMessage
+          );
+        }
+        const currentDesign = project.activeDesignRevision === null
+          ? null
+          : await store.readDesignRevision(projectId, project.activeDesignRevision);
+
+        let providerResult;
+        let designRevision;
+        try {
+          providerResult = await requestCreativeSuggestion({
+            provider,
+            timeoutMs: providerTimeoutMs,
+            input: {
+              project,
+              messages: publicConversation(currentConversation).messages,
+              currentDesign,
+              locale: "zh-CN",
+              requestId
+            }
+          });
+          const timestamp = timestampAfter(now(), userCreatedAt);
+          const revision = (project.activeDesignRevision ?? 0) + 1;
+          const sourceFields = [
+            "name",
+            "promptSummary",
+            "targetDimensionsMm",
+            "style",
+            "pose",
+            "difficulty",
+            "palette",
+            "parts",
+            "accessories"
+          ];
+          const candidate = {
+            ...providerResult.suggestion,
+            fieldSources: Object.fromEntries(sourceFields.map((field) => [field, "ai-suggested"])),
+            schemaVersion: "2.0.0",
+            projectId,
+            revision,
+            status: "draft",
+            createdAt: timestamp,
+            confirmedAt: null
+          };
+          const validation = validateDesignSpec(candidate, { level: "draft" });
+          if (!validation.ok) {
+            throw validationError("DESIGN_SPEC_INVALID", "创意建议无法形成有效设计。", validation.errors);
+          }
+          designRevision = validation.value;
+          await store.writeDesignRevision(projectId, designRevision);
+          const confirmationProbe = validateDesignSpec({
+            ...designRevision,
+            status: "confirmed",
+            confirmedAt: timestamp
+          }, { level: "confirmation" });
+          await store.updateProject({
+            ...project,
+            status: confirmationProbe.ok ? "design_ready" : "designing",
+            activeDesignRevision: revision,
+            updatedAt: timestamp
+          });
+        } catch (error) {
+          const diagnosticCode = error?.code ?? "CREATIVE_PROVIDER_FAILED";
+          const safeCode = diagnosticCode === "CREATIVE_PROVIDER_INVALID_OUTPUT"
+            ? "CREATIVE_PROVIDER_FAILED"
+            : diagnosticCode;
+          const safeStatusCode = error?.statusCode ?? 502;
+          const safeMessage = error instanceof CreativeProjectServiceError
+            ? error.message
+            : error?.code
+              ? error.message
+              : "创意服务暂时不可用，请稍后重试。";
+          const failedAt = timestampAfter(now(), userCreatedAt);
+          await store.appendMessage(projectId, project.activeConversationId, {
+            id: idFactory(),
+            role: "assistant",
+            content: safeMessage,
+            status: "failed",
+            requestId,
+            designRevision: null,
+            missingInformation: [],
+            error: { code: safeCode, message: safeMessage, statusCode: safeStatusCode },
+            diagnostic: { providerError: { code: diagnosticCode } },
+            createdAt: failedAt
+          });
+          throw new CreativeProjectServiceError(safeCode, safeMessage, { statusCode: safeStatusCode });
+        }
+
+        const assistantMessage = {
+          id: idFactory(),
+          role: "assistant",
+          content: `已生成“${designRevision.name}”的结构化设计建议。`,
+          status: "completed",
+          requestId,
+          designRevision: designRevision.revision,
+          missingInformation: providerResult.missingInformation.slice(0, 3),
+          provider: {
+            name: providerResult.provider,
+            model: providerResult.model,
+            promptVersion: providerResult.promptVersion
+          },
+          diagnostic: { providerResponse: providerResult },
+          createdAt: timestampAfter(now(), designRevision.createdAt)
+        };
+        await store.appendMessage(projectId, project.activeConversationId, assistantMessage);
+        return {
+          requestId,
+          userMessage: publicMessage(userMessage),
+          assistantMessage: publicMessage(assistantMessage),
+          designRevision
+        };
+      });
     }
   };
 }
