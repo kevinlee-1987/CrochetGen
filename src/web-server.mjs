@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inspectStlBuffer } from "./stl-preflight.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -60,12 +61,24 @@ function publicJob(job) {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     error: job.error,
+    modelSummary: job.modelSummary ?? null,
     provenance: job.provenance ?? null,
     physicalStatus: job.status === "succeeded"
       ? (job.physicalStatus ?? "awaiting-trial")
       : "not-ready",
     preview: job.status === "succeeded"
       ? { url: `/api/jobs/${job.id}/preview` }
+      : null,
+    validation: job.status === "succeeded"
+      ? { url: `/api/jobs/${job.id}/validation` }
+      : null,
+    diagnostics: job.status === "failed"
+      ? {
+        json: {
+          name: "crochetgen-diagnostic.json",
+          url: `/api/jobs/${job.id}/diagnostic.json`
+        }
+      }
       : null,
     exports: job.status === "succeeded"
       ? {
@@ -166,6 +179,126 @@ async function projectExport(job) {
     validation,
     warnings: pattern.warnings ?? [],
     geometry: preview.geometry
+  };
+}
+
+function validationIssue(severity, issue, source) {
+  return {
+    ...Object.fromEntries(Object.entries(issue).filter(([key]) => !["code", "message", "severity", "source"].includes(key))),
+    severity,
+    code: issue.code,
+    message: issue.message,
+    source
+  };
+}
+
+async function validationReport(job) {
+  const [manifest, stitchReport, patternValidation, pattern, geometry] = await Promise.all([
+    readFile(path.join(job.resultPath, "manifest.json"), "utf8").then(JSON.parse),
+    readFile(path.join(job.resultPath, "stitch-report.json"), "utf8").then(JSON.parse),
+    readFile(path.join(job.resultPath, "pattern-validation.json"), "utf8").then(JSON.parse),
+    readFile(path.join(job.resultPath, "crochetgen-pattern.json"), "utf8").then(JSON.parse),
+    readFile(path.join(job.resultPath, "geometry-report.json"), "utf8").then(JSON.parse)
+  ]);
+  const errors = (patternValidation.errors ?? []).map((issue) => (
+    validationIssue("error", issue, "pattern-validation.json")
+  ));
+  const warnings = [
+    ...(pattern.warnings ?? []).map((issue) => (
+      validationIssue("warning", issue, "crochetgen-pattern.json")
+    )),
+    ...(manifest.warnings ?? []).map((issue) => (
+      validationIssue("warning", issue, "manifest.json")
+    ))
+  ];
+  const infos = [
+    {
+      severity: "info",
+      code: "MODEL_PREFLIGHT_PASSED",
+      message: "The uploaded STL was parsed within the configured file and triangle limits.",
+      source: "upload-preflight",
+      triangleCount: job.modelSummary?.triangleCount ?? null
+    },
+    {
+      severity: "info",
+      code: "UPSTREAM_VALIDATION_PASSED",
+      message: "CrochetPARADE generation and validator checks completed successfully.",
+      source: "manifest.json",
+      selectedProfile: manifest.selectedProfile ?? null
+    }
+  ];
+  const sections = [
+    {
+      id: "model",
+      label: "Model preflight",
+      status: "pass",
+      checks: {
+        parsedStl: "pass",
+        fileSizeLimit: "pass",
+        triangleLimit: "pass",
+        unitConfirmed: job.modelSummary?.unitStatus === "user-confirmed" ? "pass" : "warning"
+      },
+      summary: job.modelSummary
+    },
+    {
+      id: "crochet-structure",
+      label: "Crochet structure",
+      status: stitchReport.status === "pass" ? "pass" : "fail",
+      checks: {
+        upstreamCompletion: manifest.checks?.upstreamCompletion,
+        singleYarn: manifest.checks?.singleYarn,
+        noSewingSeams: manifest.checks?.noSewingSeams,
+        closedLoops: manifest.checks?.closedLoops,
+        validator: manifest.checks?.validator,
+        stitchConservation: manifest.checks?.stitchConservation,
+        ...stitchReport.checks
+      },
+      metrics: {
+        yarnCount: manifest.attempts?.find(({ status }) => status === "selected")?.yarnCount ?? null,
+        seamCount: manifest.attempts?.find(({ status }) => status === "selected")?.seamCount ?? null,
+        roundCount: stitchReport.roundCount ?? null
+      }
+    },
+    {
+      id: "human-pattern",
+      label: "Human-readable pattern",
+      status: patternValidation.status === "pass" ? "pass" : "fail",
+      checks: patternValidation.checks
+    },
+    {
+      id: "geometry",
+      label: "Geometric approximation",
+      status: geometry.status === "pass" ? "pass" : "warning",
+      checks: {
+        geometryMeasurement: manifest.checks?.geometryMeasurement,
+        physicalScale: manifest.checks?.physicalScale
+      },
+      metrics: {
+        p95Percent: normalizedPercent(geometry.metrics.symmetric.p95Normalized),
+        warningThresholdPercent: normalizedPercent(geometry.axis.researchWarningThresholdNormalized),
+        warningBinCount: geometry.axis.warningBins.length,
+        binCount: geometry.axis.binCount
+      },
+      disclaimer: geometry.disclaimer
+    }
+  ];
+  return {
+    schemaVersion: "1.0.0",
+    jobId: job.id,
+    resultVersion: job.id,
+    status: errors.length > 0 ? "fail" : warnings.length > 0 ? "warning" : "pass",
+    counts: {
+      errors: errors.length,
+      warnings: warnings.length,
+      infos: infos.length
+    },
+    sections,
+    errors,
+    warnings,
+    infos,
+    parameters: job.parameters,
+    provenance: job.provenance,
+    generatedAt: job.updatedAt
   };
 }
 
@@ -463,6 +596,98 @@ function humanizeGenerationError(rawError) {
     ?? `生成失败：${raw.slice(0, 1000) || "生成器没有返回详细原因，请检查本地日志。"}`;
 }
 
+function generationFailure(rawError) {
+  const raw = String(rawError ?? "").trim();
+  const categories = [
+    {
+      pattern: /invalid (?:ASCII|binary) STL|expected three vertices per facet/i,
+      code: "INVALID_STL",
+      stage: "model-preflight",
+      nextAction: "请在建模软件中重新导出完整的 ASCII 或二进制 STL 后再上传。"
+    },
+    {
+      pattern: /open edges/i,
+      code: "MODEL_OPEN_EDGES",
+      stage: "model-preflight",
+      nextAction: "请先封孔或实体化模型，确认网格封闭后重新上传。"
+    },
+    {
+      pattern: /connected components/i,
+      code: "MULTIPLE_COMPONENTS",
+      stage: "model-preflight",
+      nextAction: "请合并模型，或只保留需要生成图纸的单一主体。"
+    },
+    {
+      pattern: /through-hole|Euler characteristic/i,
+      code: "UNSUPPORTED_TOPOLOGY",
+      stage: "model-preflight",
+      nextAction: "请封闭孔洞，并将模型调整为无分叉、球面拓扑的单一主体。"
+    },
+    {
+      pattern: /multiple contours/i,
+      code: "MULTIPLE_CONTOURS",
+      stage: "remeshing",
+      nextAction: "请简化造型，使沿生成主轴的每层只有一个封闭轮廓。"
+    },
+    {
+      pattern: /thin structure|thin physical target/i,
+      code: "THIN_TARGET",
+      stage: "physical-scaling",
+      nextAction: "请增大目标尺寸、使用更细的 gauge，或加粗过薄部位。"
+    },
+    {
+      pattern: /self-intersection|intersecting triangle/i,
+      code: "SELF_INTERSECTION",
+      stage: "model-preflight",
+      nextAction: "请在建模软件中修复相交面后重新上传。"
+    },
+    {
+      pattern: /no candidate profile passed|human pattern export failed/i,
+      code: "NO_VALID_CANDIDATE",
+      stage: "pattern-validation",
+      nextAction: "请简化造型或调整目标尺寸后重试。"
+    }
+  ];
+  const matchedCategory = categories.find(({ pattern }) => pattern.test(raw));
+  const category = matchedCategory ?? {
+    code: "GENERATION_FAILED",
+    stage: "generation",
+    nextAction: "请检查模型和参数后重试；如持续失败，请查看本机任务日志。"
+  };
+  return {
+    code: category.code,
+    stage: category.stage,
+    message: matchedCategory
+      ? humanizeGenerationError(raw)
+      : "生成失败，但公开诊断中没有包含原始日志。请在本机检查任务日志后重试。",
+    nextAction: category.nextAction
+  };
+}
+
+async function persistDiagnostic(job, failure) {
+  const diagnostic = {
+    schemaVersion: "1.0.0",
+    jobId: job.id,
+    resultVersion: job.id,
+    status: "failed",
+    input: {
+      fileName: job.fileName,
+      format: job.modelSummary?.format ?? "stl",
+      sha256: job.provenance?.inputSha256 ?? null,
+      modelSummary: job.modelSummary ?? null
+    },
+    parameters: job.parameters,
+    error: failure,
+    provenance: job.provenance,
+    generatedAt: job.updatedAt
+  };
+  await writeFile(
+    path.join(job.jobDir, "crochetgen-diagnostic.json"),
+    `${JSON.stringify(diagnostic, null, 2)}\n`,
+    "utf8"
+  );
+}
+
 function runGeneration(job, generationEnv) {
   job.status = "running";
   job.updatedAt = new Date().toISOString();
@@ -492,12 +717,19 @@ function runGeneration(job, generationEnv) {
   child.once("error", async (error) => {
     if (completionStarted) return;
     completionStarted = true;
+    const failure = {
+      code: "GENERATOR_START_FAILED",
+      stage: "generation-start",
+      message: "无法启动生成器。公开诊断中没有包含本机路径或底层错误详情。",
+      nextAction: "请检查本机 Node.js、生成器文件和执行权限后重试。"
+    };
     const completed = {
       ...job,
       status: "failed",
-      error: `无法启动生成器：${error.message}`,
+      error: failure.message,
       updatedAt: new Date().toISOString()
     };
+    await persistDiagnostic(completed, failure);
     await persistJob(completed);
     Object.assign(job, completed);
   });
@@ -523,22 +755,36 @@ function runGeneration(job, generationEnv) {
         provenance = { ...provenance, patternSchemaVersion: null };
       }
     }
+    const failure = code === 0
+      ? null
+      : generationFailure(rawError || `生成器退出码 ${code}`);
     const completed = {
       ...job,
       status: code === 0 ? "succeeded" : "failed",
       physicalStatus: code === 0 ? "awaiting-trial" : "not-ready",
       provenance,
-      error: code === 0
-        ? null
-        : humanizeGenerationError(rawError || `生成器退出码 ${code}`),
+      error: failure?.message ?? null,
       updatedAt: new Date().toISOString()
     };
+    if (failure) await persistDiagnostic(completed, failure);
     await persistJob(completed);
     Object.assign(job, completed);
   });
 }
 
 async function createJob({ dataDir, jobs, generationEnv, upload }) {
+  const modelBytes = Buffer.from(await upload.model.arrayBuffer());
+  let modelSummary;
+  try {
+    modelSummary = {
+      ...inspectStlBuffer(modelBytes),
+      sourceUnit: upload.parameters.sourceUnit,
+      unitStatus: "user-confirmed"
+    };
+  } catch (error) {
+    error.statusCode = 400;
+    throw error;
+  }
   const id = randomUUID();
   const jobDir = path.join(path.resolve(dataDir), "jobs", id);
   const inputPath = path.join(jobDir, "input.stl");
@@ -555,7 +801,6 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
     stitches_per_10cm: upload.parameters.stitchesPer10cm,
     rounds_per_10cm: upload.parameters.roundsPer10cm
   };
-  const modelBytes = Buffer.from(await upload.model.arrayBuffer());
   await Promise.all([
     writeFile(inputPath, modelBytes),
     writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8")
@@ -566,6 +811,7 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
     status: "queued",
     fileName: upload.model.name,
     parameters: upload.parameters,
+    modelSummary,
     createdAt: now,
     updatedAt: now,
     error: null,
@@ -688,8 +934,14 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
           });
           return;
         }
-        const job = await createJob({ dataDir, jobs, generationEnv, upload });
-        sendJson(response, 202, publicJob(job));
+        try {
+          const job = await createJob({ dataDir, jobs, generationEnv, upload });
+          sendJson(response, 202, publicJob(job));
+        } catch (error) {
+          sendJson(response, error.statusCode ?? 500, {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
         return;
       }
       const projectExportMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/export\/project\.json$/);
@@ -700,6 +952,39 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
           return;
         }
         sendJson(response, 200, await projectExport(job));
+        return;
+      }
+      const validationMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/validation$/);
+      if (request.method === "GET" && validationMatch) {
+        const job = await resolveJob(jobs, dataDir, validationMatch[1]);
+        if (!job || job.status !== "succeeded") {
+          sendJson(response, 404, { error: "validation report not found" });
+          return;
+        }
+        sendJson(response, 200, await validationReport(job));
+        return;
+      }
+      const diagnosticMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/diagnostic\.json$/);
+      if (request.method === "GET" && diagnosticMatch) {
+        const job = await resolveJob(jobs, dataDir, diagnosticMatch[1]);
+        if (!job || job.status !== "failed") {
+          sendJson(response, 404, { error: "diagnostic report not found" });
+          return;
+        }
+        try {
+          send(
+            response,
+            200,
+            await readFile(path.join(job.jobDir, "crochetgen-diagnostic.json")),
+            "application/json"
+          );
+        } catch (error) {
+          if (error?.code === "ENOENT") {
+            sendJson(response, 404, { error: "diagnostic report not found" });
+            return;
+          }
+          throw error;
+        }
         return;
       }
       const feedbackMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/feedback$/);

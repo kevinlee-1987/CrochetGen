@@ -400,6 +400,38 @@ function parseStl(buffer) {
   return parseAscii(buffer);
 }
 
+export function inspectStlBuffer(input) {
+  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input);
+  if (buffer.length > MAX_FILE_BYTES) {
+    throw new Error("STL exceeds the 25 MB file limit");
+  }
+  let format = "ascii-stl";
+  if (buffer.length >= 84) {
+    const triangleCount = buffer.readUInt32LE(80);
+    if (84 + triangleCount * 50 === buffer.length) format = "binary-stl";
+  }
+  const triangles = parseStl(buffer);
+  if (triangles.length > MAX_TRIANGLES) {
+    throw new Error(`STL exceeds the ${MAX_TRIANGLES} triangle limit`);
+  }
+  const minimum = [Infinity, Infinity, Infinity];
+  const maximum = [-Infinity, -Infinity, -Infinity];
+  for (const triangle of triangles) {
+    for (const vertex of triangle) {
+      for (let axis = 0; axis < 3; axis += 1) {
+        minimum[axis] = Math.min(minimum[axis], vertex[axis]);
+        maximum[axis] = Math.max(maximum[axis], vertex[axis]);
+      }
+    }
+  }
+  return {
+    format,
+    fileSizeBytes: buffer.length,
+    triangleCount: triangles.length,
+    boundingBoxModelUnits: maximum.map((value, axis) => value - minimum[axis])
+  };
+}
+
 export async function preflightStl(inputPath) {
   const buffer = await readFile(inputPath);
   if (buffer.length > MAX_FILE_BYTES) {

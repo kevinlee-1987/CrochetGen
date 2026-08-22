@@ -5,13 +5,22 @@ import { estimateRegeneratedPattern, formatDirection } from "/parameters.js";
 const form = document.querySelector("#generation-form");
 const modelInput = document.querySelector("#model-input");
 const fileLabel = document.querySelector("#file-label");
+const modelSummary = document.querySelector("#model-summary");
+const modelSummaryGrid = document.querySelector("#model-summary-grid");
 const submitButton = document.querySelector("#submit-button");
 const statusCard = document.querySelector("#job-status");
 const emptyResult = document.querySelector("#empty-result");
+const failureResult = document.querySelector("#failure-result");
+const failureMessage = document.querySelector("#failure-message");
+const diagnosticDownload = document.querySelector("#diagnostic-download");
 const patternResult = document.querySelector("#pattern-result");
 const resultBadge = document.querySelector("#result-badge");
 const summary = document.querySelector("#pattern-summary");
 const normalizationNote = document.querySelector("#normalization-note");
+const validationCounts = document.querySelector("#validation-counts");
+const validationStatus = document.querySelector("#validation-status");
+const validationSectionList = document.querySelector("#validation-section-list");
+const validationMessageList = document.querySelector("#validation-message-list");
 const roundList = document.querySelector("#round-list");
 const downloads = document.querySelector("#downloads");
 const pdfExportButton = document.querySelector("#pdf-export");
@@ -139,6 +148,100 @@ function summaryItem(label, value) {
   strong.textContent = value;
   item.append(caption, strong);
   return item;
+}
+
+function renderModelSummary(job) {
+  if (!job.modelSummary) {
+    modelSummary.hidden = true;
+    return;
+  }
+  const model = job.modelSummary;
+  const labels = [
+    ["文件", job.fileName],
+    ["格式与面数", `${model.format === "binary-stl" ? "二进制 STL" : "ASCII STL"} · ${model.triangleCount.toLocaleString("zh-CN")} 面`],
+    ["文件大小", `${(model.fileSizeBytes / 1024).toFixed(1)} KB`],
+    ["原始包围盒", `${model.boundingBoxModelUnits.map((value) => Number(value.toFixed(3))).join(" × ")} ${model.sourceUnit}`]
+  ];
+  modelSummaryGrid.replaceChildren(...labels.map(([label, value]) => {
+    const item = document.createElement("div");
+    item.className = "model-summary-item";
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    item.append(caption, strong);
+    return item;
+  }));
+  modelSummary.hidden = false;
+}
+
+function renderValidationReport(report) {
+  if (!report) {
+    validationCounts.textContent = "此历史结果没有可读取的完整校验报告";
+    validationStatus.textContent = "不可用";
+    validationStatus.dataset.state = "fail";
+    validationSectionList.replaceChildren();
+    validationMessageList.replaceChildren();
+    return;
+  }
+  const statusLabels = { pass: "通过", warning: "有警告", fail: "未通过" };
+  const sectionLabels = {
+    model: "模型预检",
+    "crochet-structure": "钩织结构",
+    "human-pattern": "图纸可执行性",
+    geometry: "几何近似"
+  };
+  validationCounts.textContent = `${report.counts.errors} 项错误 · ${report.counts.warnings} 项警告 · ${report.counts.infos} 项说明`;
+  validationStatus.textContent = statusLabels[report.status] ?? report.status;
+  validationStatus.dataset.state = report.status;
+  validationSectionList.replaceChildren(...report.sections.map((section) => {
+    const item = document.createElement("div");
+    item.className = "validation-section-item";
+    item.dataset.state = section.status;
+    const label = document.createElement("strong");
+    label.textContent = sectionLabels[section.id] ?? section.label ?? section.id;
+    const state = document.createElement("span");
+    state.textContent = statusLabels[section.status] ?? section.status;
+    item.append(label, state);
+    return item;
+  }));
+  const messages = [...report.errors, ...report.warnings, ...report.infos];
+  validationMessageList.replaceChildren(...messages.map((message) => {
+    const item = document.createElement("div");
+    item.className = "validation-message";
+    item.dataset.severity = message.severity;
+    const code = document.createElement("b");
+    code.textContent = message.severity === "error"
+      ? `错误 · ${message.code}`
+      : message.severity === "warning"
+        ? `警告 · ${message.code}`
+        : `说明 · ${message.code}`;
+    const description = document.createElement("span");
+    description.textContent = message.message;
+    item.append(code, description);
+    return item;
+  }));
+}
+
+function renderFailedJob(job) {
+  renderedJob = null;
+  renderedPattern = null;
+  selectedJobId = job.id;
+  renderModelSummary(job);
+  patternResult.hidden = true;
+  emptyResult.hidden = true;
+  failureResult.hidden = false;
+  resultBadge.textContent = "生成失败";
+  failureMessage.textContent = job.error || "模型没有通过当前生成流程，请根据诊断建议修复后重试。";
+  const diagnostic = job.diagnostics?.json;
+  diagnosticDownload.hidden = !diagnostic;
+  if (diagnostic) {
+    diagnosticDownload.href = diagnostic.url;
+    diagnosticDownload.download = diagnostic.name;
+  } else {
+    diagnosticDownload.removeAttribute("href");
+  }
+  showStatus(failureMessage.textContent, true);
 }
 
 function geometryMetric(label, value) {
@@ -478,6 +581,7 @@ async function openHistoryJob(id) {
   submitButton.disabled = true;
   clearPreview();
   patternResult.hidden = true;
+  failureResult.hidden = true;
   emptyResult.hidden = false;
   resultBadge.textContent = "打开版本";
   selectedJobId = id;
@@ -487,8 +591,8 @@ async function openHistoryJob(id) {
     let job = await responseJson(await fetch(`/api/jobs/${id}`, { cache: "no-store" }));
     job = await waitForJob(job);
     if (job.status === "failed") {
-      resultBadge.textContent = "生成失败";
-      throw new Error(job.error || "这个结果版本生成失败，请检查记录中的原因。");
+      renderFailedJob(job);
+      return;
     }
     await renderCompletedJob(job);
   } catch (error) {
@@ -505,11 +609,13 @@ function renderPattern(job, pattern) {
   selectedRoundIndex = 0;
   selectedJobId = job.id;
   renderedRoundCount = pattern.rounds.length;
+  renderModelSummary(job);
   syncFormParameters(job.parameters);
   parameterChangeStatus.classList.remove("dirty");
   parameterChangeStatus.textContent = `当前图纸参数已同步 · ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · STL 原始单位 ${job.parameters.sourceUnit ?? "未记录"}`;
   axisDirection.lastChild.textContent = ` ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)}`;
   emptyResult.hidden = true;
+  failureResult.hidden = true;
   patternResult.hidden = false;
   resultBadge.textContent = "可开始试钩";
   const maximum = Math.max(...pattern.rounds.map((round) => round.endCount));
@@ -571,8 +677,14 @@ async function renderCompletedJob(job) {
   if (job.status === "failed") throw new Error(job.error || "生成失败，请检查模型和参数。");
   const patternFile = job.files.find((fileItem) => fileItem.name === "crochetgen-pattern.json");
   if (!patternFile) throw new Error("任务缺少 Pattern JSON，请重新生成。");
-  const pattern = await responseJson(await fetch(patternFile.url, { cache: "no-store" }));
+  const [pattern, validation] = await Promise.all([
+    responseJson(await fetch(patternFile.url, { cache: "no-store" })),
+    job.validation?.url
+      ? responseJson(await fetch(job.validation.url, { cache: "no-store" })).catch(() => null)
+      : null
+  ]);
   renderPattern(job, pattern);
+  renderValidationReport(validation);
   await Promise.all([restoreFeedback(job), renderPreview(job, pattern)]);
   void refreshHistory();
   showStatus("图纸已通过结构与针数校验，可以开始实物试钩。");
@@ -644,6 +756,7 @@ form.addEventListener("submit", async (event) => {
   clearPreview();
   resultBadge.textContent = "生成中";
   patternResult.hidden = true;
+  failureResult.hidden = true;
   emptyResult.hidden = false;
   try {
     const file = modelInput.files[0];
@@ -654,8 +767,13 @@ form.addEventListener("submit", async (event) => {
       method: "POST",
       body: new FormData(form)
     }));
+    renderModelSummary(job);
     localStorage.setItem(ACTIVE_JOB_KEY, job.id);
     job = await waitForJob(job);
+    if (job.status === "failed") {
+      renderFailedJob(job);
+      return;
+    }
     await renderCompletedJob(job);
   } catch (error) {
     resultBadge.textContent = "生成失败";
@@ -675,8 +793,7 @@ async function restoreLastJob() {
     let job = await responseJson(await fetch(`/api/jobs/${id}`, { cache: "no-store" }));
     job = await waitForJob(job);
     if (job.status === "failed") {
-      resultBadge.textContent = "生成失败";
-      showStatus(job.error || "生成失败，请检查模型和参数。", true);
+      renderFailedJob(job);
       return;
     }
     await renderCompletedJob(job);

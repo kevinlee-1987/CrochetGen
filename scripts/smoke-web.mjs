@@ -47,6 +47,17 @@ try {
     if (job.status === "succeeded" || job.status === "failed") break;
   }
   assert.equal(job.status, "succeeded", job.error);
+  assert.equal(job.modelSummary.format, "ascii-stl");
+  assert.equal(job.modelSummary.triangleCount, 720);
+  assert.equal(job.modelSummary.sourceUnit, "mm");
+  assert.ok(job.validation?.url, "successful job must publish a validation report");
+  const validationResponse = await fetch(`${baseUrl}${job.validation.url}`);
+  assert.equal(validationResponse.status, 200);
+  const validation = await validationResponse.json();
+  assert.equal(validation.status, "warning");
+  assert.deepEqual(validation.sections.map(({ id }) => id), [
+    "model", "crochet-structure", "human-pattern", "geometry"
+  ]);
   const patternResponse = await fetch(
     `${baseUrl}${job.files.find(({ name }) => name === "crochetgen-pattern.json").url}`
   );
@@ -104,6 +115,8 @@ try {
     patternStatus: pattern.status,
     feedbackRevision: feedback.revision,
     historyTotal: history.total,
+    modelTriangles: job.modelSummary.triangleCount,
+    validationStatus: validation.status,
     inputSha256: historyItem.provenance.inputSha256,
     previewP95Percent: preview.geometry.symmetric.p95Percent,
     previewWarningBins: preview.geometry.axis.warningBins.length,

@@ -42,6 +42,13 @@
             <strong>上传 STL</strong>
             <span id="file-label">点击选择一个封闭、单主体模型</span>
           </label>
+          <section id="model-summary" class="model-summary" aria-labelledby="model-summary-title" hidden>
+            <div class="model-summary-heading">
+              <strong id="model-summary-title">模型预检摘要</strong>
+              <span>已解析，等待或已完成完整拓扑校验</span>
+            </div>
+            <div id="model-summary-grid" class="model-summary-grid"></div>
+          </section>
 
           <fieldset>
             <legend>方向与原始单位</legend>
@@ -155,6 +162,14 @@
           <span>通过结构校验后，才会出现下载入口。</span>
         </div>
 
+        <section id="failure-result" class="failure-result" aria-labelledby="failure-title" hidden>
+          <span class="failure-kicker">GENERATION STOPPED</span>
+          <h3 id="failure-title">模型没有通过当前生成边界</h3>
+          <p id="failure-message"></p>
+          <a id="diagnostic-download" download="crochetgen-diagnostic.json">下载诊断 JSON →</a>
+          <small>诊断文件只包含任务编号、参数、阶段和建议，不包含模型内容或原始日志。</small>
+        </section>
+
         <div id="pattern-result" hidden>
           <section class="preview-section" aria-labelledby="preview-title">
             <div class="preview-heading">
@@ -191,6 +206,17 @@
           </section>
           <div id="pattern-summary" class="summary-grid"></div>
           <div id="normalization-note" class="normalization-note"></div>
+          <section id="validation-report" class="validation-report" aria-labelledby="validation-title">
+            <div class="validation-heading">
+              <div>
+                <h3 id="validation-title">完整校验报告</h3>
+                <span id="validation-counts">正在读取校验结果…</span>
+              </div>
+              <span id="validation-status" class="validation-status">读取中</span>
+            </div>
+            <div id="validation-section-list" class="validation-section-list"></div>
+            <div id="validation-message-list" class="validation-message-list"></div>
+          </section>
           <section class="symbol-section" aria-labelledby="symbol-title">
             <div class="symbol-heading">
               <div>

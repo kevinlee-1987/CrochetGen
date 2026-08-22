@@ -38,6 +38,13 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /目标尺寸/);
     assert.match(html, /开始生成/);
     assert.match(html, /id="generation-form"/);
+    assert.match(html, /id="model-summary"/);
+    assert.match(html, /id="model-summary-grid"/);
+    assert.match(html, /id="validation-report"/);
+    assert.match(html, /id="validation-section-list"/);
+    assert.match(html, /id="validation-message-list"/);
+    assert.match(html, /id="failure-result"/);
+    assert.match(html, /id="diagnostic-download"/);
     assert.match(html, /name="mainAxis"/);
     assert.match(html, /name="startSide"/);
     assert.match(html, /name="sourceUnit"/);
@@ -154,6 +161,14 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       fiber: "Cotton",
       hookSizeMm: 2.5
     });
+    assert.deepEqual(job.modelSummary, {
+      format: "ascii-stl",
+      fileSizeBytes: 165421,
+      triangleCount: 720,
+      boundingBoxModelUnits: [1.15470054, 1.15470054, 1.15470054],
+      sourceUnit: "cm",
+      unitStatus: "user-confirmed"
+    });
     assert.deepEqual(job.preview, {
       url: `/api/jobs/${created.id}/preview`
     });
@@ -162,6 +177,9 @@ test("user uploads an STL and receives a completed pattern job", async () => {
         name: "crochetgen-project.json",
         url: `/api/jobs/${created.id}/export/project.json`
       }
+    });
+    assert.deepEqual(job.validation, {
+      url: `/api/jobs/${created.id}/validation`
     });
     assert.deepEqual(job.files.map(({ name }) => name).sort(), [
       "crochetgen-pattern.json",
@@ -177,6 +195,7 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     assert.equal(history.total, 1);
     assert.equal(history.items[0].id, created.id);
     assert.equal(history.items[0].physicalStatus, "awaiting-trial");
+    assert.deepEqual(history.items[0].modelSummary, job.modelSummary);
     assert.deepEqual(history.items[0].provenance, {
       inputSha256: "31bcafb42c6b82c4c2248fd7b42256ebe007af1cca00af5c2089bbd380b96b0f",
       generatorVersion: "0.1.0",
@@ -200,6 +219,29 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     assert.deepEqual(preview.geometry.axis.vector, [-1, 0, 0]);
     assert.equal(preview.geometry.axis.bins.length, 20);
     assert.equal(typeof preview.geometry.symmetric.p95Percent, "number");
+
+    const validationReportResponse = await fetch(`${baseUrl}${job.validation.url}`);
+    const validationReportBody = await validationReportResponse.text();
+    assert.equal(validationReportResponse.status, 200, validationReportBody);
+    const validationReport = JSON.parse(validationReportBody);
+    assert.equal(validationReport.schemaVersion, "1.0.0");
+    assert.equal(validationReport.jobId, created.id);
+    assert.equal(validationReport.status, "warning");
+    assert.deepEqual(validationReport.counts, { errors: 0, warnings: 3, infos: 2 });
+    assert.deepEqual(validationReport.sections.map(({ id, status }) => [id, status]), [
+      ["model", "pass"],
+      ["crochet-structure", "pass"],
+      ["human-pattern", "pass"],
+      ["geometry", "warning"]
+    ]);
+    assert.deepEqual(validationReport.errors, []);
+    assert.deepEqual(validationReport.warnings.map(({ code }) => code), [
+      "SOURCE_FOUNDATION_REMOVED",
+      "SPATIAL_DISTRIBUTION_NORMALIZED",
+      "GEOMETRY_P95_ABOVE_RESEARCH_THRESHOLD"
+    ]);
+    assert.equal(validationReport.provenance.generatorVersion, "0.1.0");
+    assert.equal(validationReport.generatedAt, job.updatedAt);
 
     const projectExportResponse = await fetch(`${baseUrl}${job.exports.projectJson.url}`);
     const projectExportText = await projectExportResponse.text();
@@ -370,13 +412,39 @@ test("user uploads an STL and receives a completed pattern job", async () => {
   }
 });
 
-test("invalid uploaded geometry becomes a readable failed job", async () => {
+test("malformed STL is rejected before a job is created", async () => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-invalid-"));
   const server = createCrochetGenServer({ dataDir });
   const baseUrl = await listen(server);
   try {
     const form = new FormData();
     form.append("model", new Blob(["this is not an STL"]), "broken.stl");
+    form.append("targetLongestMm", "50");
+    form.append("stitchesPer10cm", "20");
+    form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "z");
+    form.append("startSide", "positive");
+    form.append("sourceUnit", "mm");
+    const response = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /invalid .*STL|vertices|triangle/i);
+    assert.equal((await (await fetch(`${baseUrl}/api/jobs`)).json()).total, 0);
+  } finally {
+    await close(server);
+  }
+});
+
+test("unsupported topology exposes a safe diagnostic JSON", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-diagnostic-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const form = new FormData();
+    form.append(
+      "model",
+      new Blob([await readFile(path.join(projectRoot, "benchmarks", "unsupported", "open-box.stl"))]),
+      "open-box.stl"
+    );
     form.append("targetLongestMm", "50");
     form.append("stitchesPer10cm", "20");
     form.append("roundsPer10cm", "22");
@@ -396,9 +464,32 @@ test("invalid uploaded geometry becomes a readable failed job", async () => {
     assert.equal(job.status, "failed");
     assert.equal(job.preview, null);
     assert.equal(job.exports, null);
-    assert.match(job.error, /不是有效的 STL/);
-    assert.match(job.error, /重新导出/);
+    assert.equal(job.validation, null);
     assert.deepEqual(job.files, []);
+    assert.deepEqual(job.diagnostics, {
+      json: {
+        name: "crochetgen-diagnostic.json",
+        url: `/api/jobs/${created.id}/diagnostic.json`
+      }
+    });
+
+    const diagnosticResponse = await fetch(`${baseUrl}${job.diagnostics.json.url}`);
+    const diagnosticText = await diagnosticResponse.text();
+    assert.equal(diagnosticResponse.status, 200, diagnosticText);
+    const diagnostic = JSON.parse(diagnosticText);
+    assert.equal(diagnostic.schemaVersion, "1.0.0");
+    assert.equal(diagnostic.jobId, created.id);
+    assert.equal(diagnostic.status, "failed");
+    assert.equal(diagnostic.error.code, "MODEL_OPEN_EDGES");
+    assert.equal(diagnostic.error.stage, "model-preflight");
+    assert.equal(diagnostic.error.message, job.error);
+    assert.equal(typeof diagnostic.error.nextAction, "string");
+    assert.equal(diagnostic.input.fileName, "open-box.stl");
+    assert.deepEqual(diagnostic.input.modelSummary, job.modelSummary);
+    assert.deepEqual(diagnostic.parameters, job.parameters);
+    assert.deepEqual(diagnostic.provenance, job.provenance);
+    assert.equal(diagnostic.generatedAt, job.updatedAt);
+    assert.doesNotMatch(diagnosticText, /rawError|generation\.stderr|facet normal|vertex /i);
     assert.equal(
       (await fetch(`${baseUrl}/api/jobs/${created.id}/export/project.json`)).status,
       404

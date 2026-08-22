@@ -80,6 +80,12 @@ Local export package
   - fail-closed export visibility for unsuccessful jobs
         |
         v
+Layered validation evidence
+  - upload-time STL format, size, triangle-count, bounding-box, and unit summary
+  - successful-job model, crochet-structure, human-pattern, and geometry report
+  - safe failed-job diagnostic JSON with a stable stage, code, and next action
+        |
+        v
 Optional physical-trial feedback
   - bound to the immutable job result fingerprint
   - actual width/height and problematic rounds
@@ -146,7 +152,10 @@ Open `http://127.0.0.1:4173`. The page supports:
 - optional yarn name, weight category, fiber, and hook size carried into saved results and exports;
 - a visible “needs regeneration” state with proportional round/stitch estimates after parameter edits;
 - asynchronous generation status and actionable failure messages;
+- an upload preflight summary with STL format, file size, triangle count, raw bounding box, and confirmed source unit;
 - validated round-by-round pattern display;
+- a four-section validation report that separates blocking errors, research warnings, and informational evidence;
+- a safe diagnostic JSON download for failed topology or generation jobs, without model contents or raw logs;
 - downloads for Chinese Markdown, Pattern JSON, validation report, and manifest;
 - optional physical-trial feedback with actual dimensions, problematic rounds, notes, and calculated error;
 - persistent `awaiting-trial`, `physically-verified`, and `trial-failed` states;
@@ -182,6 +191,8 @@ The two-dimensional chart reads the validated Pattern JSON tokens directly and u
 The A4 PDF is rendered locally in the browser and embeds each page as an image so Chinese text and crochet symbols need no external font service. Successful jobs also expose a deterministic `crochetgen-project.json`; failed jobs expose neither ready-to-trial export. See [PDF and project JSON export v1](docs/export-v1.md).
 
 Generation direction maps directly to CrochetPARADE's signed seed axis; preview round guides and axial error bins run from the chosen start end to the finish end. STL units are recorded as provenance while target-size rescaling remains authoritative. See [Generation parameters v1](docs/generation-parameters-v1.md).
+
+Upload parsing evidence, the successful-job aggregate validation endpoint, and the failed-job diagnostic boundary are documented in [Preflight, validation, and failure diagnostics v1](docs/preflight-validation-v1.md).
 
 The optional `crochetgen.candidate_profiles` array in the config defines at most seven bounded fallback attempts. Each item has an `id` and shallow `overrides` for Remesher settings. CrochetGen tries them in order only when the baseline is rejected, records every attempt in `manifest.json`, and publishes the first fully validated candidate. `configs/phase0-default.json` currently uses the data-backed direction and opposite-pole fallbacks.
 
@@ -271,4 +282,5 @@ This currently covers fourteen deterministic cases and requires every case to ex
 - [Two-dimensional symbol chart v1](docs/symbol-chart-v1.md)
 - [PDF and project JSON export v1](docs/export-v1.md)
 - [Generation parameters v1](docs/generation-parameters-v1.md)
+- [Preflight, validation, and failure diagnostics v1](docs/preflight-validation-v1.md)
 - [Pinned upstream](UPSTREAM.md)
