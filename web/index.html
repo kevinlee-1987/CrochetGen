@@ -15,6 +15,12 @@
       <span class="brand-mark">CG</span>
       <span>CrochetGen</span>
     </a>
+    <nav class="workspace-nav" aria-label="工作区导航">
+      <a href="#part-generation">生成部件</a>
+      <a href="#result-panel">查看图纸</a>
+      <a href="#multi-part-projects">玩偶项目</a>
+      <a href="#job-history">历史记录</a>
+    </nav>
     <span class="build-badge">LOCAL RESEARCH BUILD</span>
   </header>
 
@@ -26,10 +32,10 @@
     </section>
 
     <div class="workspace">
-      <section class="panel input-panel" aria-labelledby="input-title">
+      <section id="part-generation" class="panel input-panel" aria-labelledby="input-title">
         <div class="panel-heading">
           <div>
-            <span class="step">01</span>
+            <span class="step">生成</span>
             <h2 id="input-title">模型与实测参数</h2>
           </div>
           <span class="scope">OBJ / STL · 25 MB 内</span>
@@ -50,35 +56,45 @@
             <div id="model-summary-grid" class="model-summary-grid"></div>
           </section>
 
-          <fieldset>
-            <legend>方向与原始单位</legend>
-            <div class="parameter-grid">
-              <label>
-                <span>生成主轴</span>
-                <select name="mainAxis" required>
-                  <option value="x">X 轴</option>
-                  <option value="y">Y 轴</option>
-                  <option value="z" selected>Z 轴</option>
-                </select>
-              </label>
-              <label>
-                <span>起针端</span>
-                <select name="startSide" required>
-                  <option value="positive" selected>正向端（+）</option>
-                  <option value="negative">负向端（−）</option>
-                </select>
-              </label>
-              <label>
-                <span>模型原始单位</span>
-                <select name="sourceUnit" required>
-                  <option value="mm" selected>毫米 mm</option>
-                  <option value="cm">厘米 cm</option>
-                  <option value="m">米 m</option>
-                  <option value="in">英寸 in</option>
-                </select>
-              </label>
+          <fieldset id="orientation-confirmation" class="orientation-confirmation" hidden>
+            <legend>确认起针方向</legend>
+            <div class="orientation-layout">
+              <div class="input-preview-stage">
+                <canvas id="input-preview-canvas" aria-label="上传模型和起针方向预览"></canvas>
+                <div id="input-preview-fallback" class="input-preview-fallback" role="status" hidden>当前设备无法显示方向预览，仍可使用下方选项确认。</div>
+                <span id="input-axis-label" class="input-axis-label">起针 +Z → 收口 -Z</span>
+              </div>
+              <div class="orientation-controls">
+                <p>旋转模型确认方向。黄色轴线的起点是魔术环位置。</p>
+                <div class="parameter-grid">
+                  <label>
+                    <span>生成主轴</span>
+                    <select name="mainAxis" required>
+                      <option value="x">X 轴</option>
+                      <option value="y">Y 轴</option>
+                      <option value="z" selected>Z 轴</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>起针端</span>
+                    <select name="startSide" required>
+                      <option value="positive" selected>正向端（+）</option>
+                      <option value="negative">负向端（-）</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>模型原始单位</span>
+                    <select name="sourceUnit" required>
+                      <option value="mm" selected>毫米 mm</option>
+                      <option value="cm">厘米 cm</option>
+                      <option value="m">米 m</option>
+                      <option value="in">英寸 in</option>
+                    </select>
+                  </label>
+                </div>
+                <p class="field-help">模型会按目标最长尺寸重新缩放，原始单位只用于记录。</p>
+              </div>
             </div>
-            <p class="field-help">CrochetPARADE 从所选轴的起针端建立魔术环；OBJ/STL 单位仅用于记录，模型仍按目标最长尺寸重新缩放。</p>
           </fieldset>
 
           <fieldset>
@@ -90,18 +106,22 @@
               </label>
               <label>
                 <span>每 10 cm 针数</span>
-                <input name="stitchesPer10cm" type="number" value="20" min="1" max="1000" step="0.1" required>
+                <input name="stitchesPer10cm" type="number" min="1" max="1000" step="0.1" placeholder="例如 20" required>
               </label>
               <label>
                 <span>每 10 cm 圈数</span>
-                <input name="roundsPer10cm" type="number" value="22" min="1" max="1000" step="0.1" required>
+                <input name="roundsPer10cm" type="number" min="1" max="1000" step="0.1" placeholder="例如 22" required>
               </label>
             </div>
-            <p class="field-help">Gauge 必须使用与成品相同的纱线、钩针和手法钩制短针样片后实测，不能只按毛线重量推算。</p>
+            <label class="gauge-confirmation">
+              <input id="gauge-confirmed" name="gaugeConfirmed" type="checkbox" required>
+              <span>这两个数值来自本次线材、钩针和手法的实测短针样片</span>
+            </label>
+            <p class="field-help">不能只按毛线重量或推荐针号推算。载入实测预设后，系统会自动确认。</p>
           </fieldset>
 
           <fieldset>
-            <legend>材料、工具与试钩预设</legend>
+            <legend>材料方案</legend>
             <div class="profile-toolbar">
               <label>
                 <span>载入已有预设</span>
@@ -112,7 +132,9 @@
               <button id="save-trial-profile" type="button">保存为新预设</button>
             </div>
             <div id="trial-profile-status" class="profile-status" aria-live="polite">预设会保存老师、线材、钩针、实测 gauge 和填充松紧；生成后任务会锁定一份快照。</div>
-            <div class="parameter-grid material-grid">
+            <details id="material-details" class="material-details">
+              <summary>添加或编辑材料与追溯信息</summary>
+              <div class="parameter-grid material-grid">
               <label>
                 <span>预设名称</span>
                 <input id="trial-profile-name" name="profileName" type="text" maxlength="80" placeholder="例如 王老师棉线标准配方">
@@ -171,8 +193,9 @@
                   <option value="firm">偏紧</option>
                 </select>
               </label>
-            </div>
-            <p class="field-help">重量分类、品牌和推荐针号只用于追溯；算法仍以同一老师、同一材料组合实测的 gauge 为准。</p>
+              </div>
+              <p class="field-help">重量分类、品牌和推荐针号只用于追溯；算法仍以实测 gauge 为准。</p>
+            </details>
           </fieldset>
 
           <div id="parameter-change-status" class="parameter-change-status" aria-live="polite">生成图纸后，修改参数会显示重新生成提示和针数估算。</div>
@@ -190,10 +213,10 @@
         <div id="job-status" class="status-card" aria-live="polite" hidden></div>
       </section>
 
-      <section class="panel result-panel" aria-labelledby="result-title">
+      <section id="result-panel" class="panel result-panel" aria-labelledby="result-title" tabindex="-1">
         <div class="panel-heading">
           <div>
-            <span class="step">02</span>
+            <span class="step">图纸</span>
             <h2 id="result-title">逐圈图纸</h2>
           </div>
           <span id="result-badge" class="result-badge">等待生成</span>
@@ -214,7 +237,45 @@
         </section>
 
         <div id="pattern-result" hidden>
-          <section class="preview-section" aria-labelledby="preview-title">
+          <section id="result-verdict" class="result-verdict" aria-labelledby="result-verdict-title">
+            <div class="result-verdict-heading">
+              <div>
+                <span>当前结论</span>
+                <h3 id="result-verdict-title">先看这份图纸是否适合试钩</h3>
+              </div>
+              <p id="result-recommendation">正在汇总结构、外形和实物状态…</p>
+            </div>
+            <div class="verdict-grid">
+              <div id="structure-verdict" class="verdict-item"><span>图纸结构</span><strong>读取中</strong><small>针数与指令校验</small></div>
+              <div id="shape-verdict" class="verdict-item"><span>外形风险</span><strong>读取中</strong><small>与原模型的近似误差</small></div>
+              <div id="physical-verdict" class="verdict-item"><span>实物状态</span><strong>尚未试钩</strong><small>以老师记录为准</small></div>
+            </div>
+          </section>
+
+          <div id="pattern-summary" class="summary-grid"></div>
+          <div id="normalization-note" class="normalization-note"></div>
+          <div class="result-primary-actions">
+            <button id="pdf-export" class="pdf-export" type="button">导出可试钩 PDF ↓</button>
+            <p>PDF 包含材料、完整逐圈图纸、符号和必要警告。</p>
+          </div>
+          <div id="pdf-export-status" class="pdf-export-status" aria-live="polite">PDF 将在当前浏览器本地生成，不上传模型或图纸。</div>
+
+          <section class="pattern-reading" aria-labelledby="pattern-reading-title">
+            <div class="pattern-reading-heading">
+              <h3 id="pattern-reading-title">逐圈文字图纸</h3>
+              <span>采用 US terminology</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>圈</th><th>指令</th><th>圈末针数</th></tr></thead>
+                <tbody id="round-list"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <details id="geometry-details" class="result-disclosure">
+            <summary><span>3D 对比与外形误差</span><small>需要检查还原程度时展开</small></summary>
+            <section class="preview-section" aria-labelledby="preview-title">
             <div class="preview-heading">
               <div>
                 <h3 id="preview-title">近似三维预览</h3>
@@ -246,20 +307,8 @@
               </div>
             </div>
             <p class="preview-disclaimer">拖动旋转，滚轮缩放。圈层位置为几何近似；此视图未完整模拟纱线弹性、填充量、gauge 波动和个人手劲。</p>
-          </section>
-          <div id="pattern-summary" class="summary-grid"></div>
-          <div id="normalization-note" class="normalization-note"></div>
-          <section id="validation-report" class="validation-report" aria-labelledby="validation-title">
-            <div class="validation-heading">
-              <div>
-                <h3 id="validation-title">完整校验报告</h3>
-                <span id="validation-counts">正在读取校验结果…</span>
-              </div>
-              <span id="validation-status" class="validation-status">读取中</span>
-            </div>
-            <div id="validation-section-list" class="validation-section-list"></div>
-            <div id="validation-message-list" class="validation-message-list"></div>
-          </section>
+            </section>
+          </details>
           <section class="symbol-section" aria-labelledby="symbol-title">
             <div class="symbol-heading">
               <div>
@@ -276,22 +325,28 @@
             <div id="symbol-chart" class="symbol-chart" role="listbox" aria-label="逐圈二维钩针符号图"></div>
             <p class="symbol-note">采用 US terminology。符号按 Pattern JSON 顺序展开；×N 表示同一符号连续重复 N 次，FO 断线收尾见文字图纸末尾。</p>
           </section>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>圈</th><th>指令</th><th>圈末针数</th></tr></thead>
-              <tbody id="round-list"></tbody>
-            </table>
-          </div>
-          <div class="export-bar">
-            <nav id="downloads" class="downloads" aria-label="结果下载"></nav>
-            <button id="pdf-export" class="pdf-export" type="button">导出 A4 PDF ↓</button>
-          </div>
-          <div id="pdf-export-status" class="pdf-export-status" aria-live="polite">PDF 将在当前浏览器本地生成，不上传模型或图纸。</div>
+          <details id="technical-details" class="result-disclosure technical-details">
+            <summary><span>校验详情与研究数据</span><small>错误代码、JSON 和生成清单</small></summary>
+            <section id="validation-report" class="validation-report" aria-labelledby="validation-title">
+              <div class="validation-heading">
+                <div>
+                  <h3 id="validation-title">完整校验报告</h3>
+                  <span id="validation-counts">正在读取校验结果…</span>
+                </div>
+                <span id="validation-status" class="validation-status">读取中</span>
+              </div>
+              <div id="validation-section-list" class="validation-section-list"></div>
+              <div id="validation-message-list" class="validation-message-list"></div>
+            </section>
+            <nav id="downloads" class="downloads" aria-label="研究数据下载"></nav>
+          </details>
 
-          <section class="feedback-section" aria-labelledby="feedback-title">
+          <details class="feedback-disclosure">
+            <summary><span>完成实物后记录试钩结果</span><small>可稍后填写，不影响下载</small></summary>
+            <section class="feedback-section" aria-labelledby="feedback-title">
             <div class="feedback-heading">
               <div>
-                <span class="step">03</span>
+                <span class="step">试钩</span>
                 <h3 id="feedback-title">实物试钩反馈</h3>
               </div>
               <span>可稍后填写</span>
@@ -301,8 +356,8 @@
               <fieldset class="outcome-fieldset">
                 <legend>试钩结果</legend>
                 <div class="outcome-options">
-                  <label><input type="radio" name="outcome" value="completed" checked> 可以完成</label>
-                  <label><input type="radio" name="outcome" value="blocked"> 无法完成</label>
+                  <label><input type="radio" name="outcome" value="completed" required> 可以完成</label>
+                  <label><input type="radio" name="outcome" value="blocked" required> 无法完成</label>
                 </div>
               </fieldset>
               <div class="feedback-grid">
@@ -357,7 +412,8 @@
             </form>
             <div id="feedback-summary" class="feedback-summary" aria-live="polite" hidden></div>
             <div id="feedback-message" class="feedback-message" aria-live="polite"></div>
-          </section>
+            </section>
+          </details>
         </div>
       </section>
     </div>
@@ -365,7 +421,7 @@
     <section id="multi-part-projects" class="history-panel project-panel" aria-labelledby="multi-part-project-title">
       <div class="history-heading">
         <div>
-          <span class="step">04</span>
+          <span class="step">项目</span>
           <div>
             <h2 id="multi-part-project-title">组合多部件项目</h2>
             <p>先分别生成身体、头部、四肢等简单部件，再选择至少 2 个成功结果组成完整玩偶。重复部件用数量表示。</p>
@@ -395,7 +451,7 @@
     <section id="job-history" class="history-panel" aria-labelledby="history-title">
       <div class="history-heading">
         <div>
-          <span class="step">05</span>
+          <span class="step">历史</span>
           <div>
             <h2 id="history-title">本机生成历史</h2>
             <p>每次生成都是独立结果版本；选择一项可重新打开图纸、校验结果和试钩反馈。</p>

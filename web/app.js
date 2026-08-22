@@ -1,4 +1,4 @@
-import { mountPreview } from "/preview.js";
+import { mountInputPreview, mountPreview } from "/preview.js";
 import { downloadMultiPartProjectPdf, downloadPatternPdf } from "/pdf-export.js";
 import { estimateRegeneratedPattern, formatDirection } from "/parameters.js";
 
@@ -7,6 +7,12 @@ const modelInput = document.querySelector("#model-input");
 const fileLabel = document.querySelector("#file-label");
 const modelSummary = document.querySelector("#model-summary");
 const modelSummaryGrid = document.querySelector("#model-summary-grid");
+const orientationConfirmation = document.querySelector("#orientation-confirmation");
+const inputPreviewCanvas = document.querySelector("#input-preview-canvas");
+const inputPreviewFallback = document.querySelector("#input-preview-fallback");
+const inputAxisLabel = document.querySelector("#input-axis-label");
+const gaugeConfirmed = document.querySelector("#gauge-confirmed");
+const materialDetails = document.querySelector("#material-details");
 const submitButton = document.querySelector("#submit-button");
 const statusCard = document.querySelector("#job-status");
 const emptyResult = document.querySelector("#empty-result");
@@ -15,6 +21,11 @@ const failureMessage = document.querySelector("#failure-message");
 const diagnosticDownload = document.querySelector("#diagnostic-download");
 const patternResult = document.querySelector("#pattern-result");
 const resultBadge = document.querySelector("#result-badge");
+const resultPanel = document.querySelector("#result-panel");
+const resultRecommendation = document.querySelector("#result-recommendation");
+const structureVerdict = document.querySelector("#structure-verdict");
+const shapeVerdict = document.querySelector("#shape-verdict");
+const physicalVerdict = document.querySelector("#physical-verdict");
 const summary = document.querySelector("#pattern-summary");
 const normalizationNote = document.querySelector("#normalization-note");
 const validationCounts = document.querySelector("#validation-counts");
@@ -57,6 +68,8 @@ let renderedJob = null;
 let renderedRoundCount = 0;
 let selectedJobId = null;
 let previewController = null;
+let inputPreviewController = null;
+let inputPreviewToken = 0;
 let previewLoadToken = 0;
 let selectedPreviewMode = "overlay";
 let renderedPattern = null;
@@ -64,8 +77,65 @@ let renderedPreviewDescriptor = null;
 let selectedRoundIndex = 0;
 let trialProfiles = [];
 let selectedProfileDirty = false;
+let renderedValidationReport = null;
+const partThumbnailPools = new Map();
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function selectedInputAxisVector() {
+  const axisIndex = { x: 0, y: 1, z: 2 }[form.elements.mainAxis.value] ?? 2;
+  const vector = [0, 0, 0];
+  vector[axisIndex] = form.elements.startSide.value === "negative" ? -1 : 1;
+  return vector;
+}
+
+function updateInputAxis() {
+  const label = formatDirection(form.elements.mainAxis.value, form.elements.startSide.value);
+  inputAxisLabel.textContent = label;
+  inputPreviewController?.setAxis(selectedInputAxisVector());
+}
+
+function clearInputPreview() {
+  inputPreviewToken += 1;
+  inputPreviewController?.destroy();
+  inputPreviewController = null;
+  inputPreviewCanvas.hidden = false;
+  inputPreviewFallback.hidden = true;
+}
+
+async function renderInputPreview(file) {
+  clearInputPreview();
+  const token = inputPreviewToken;
+  orientationConfirmation.hidden = false;
+  updateInputAxis();
+  try {
+    inputPreviewController = await mountInputPreview({
+      file,
+      canvas: inputPreviewCanvas,
+      axisVector: selectedInputAxisVector(),
+      onContextLost: () => {
+        inputPreviewCanvas.hidden = true;
+        inputPreviewFallback.hidden = false;
+        inputPreviewFallback.textContent = "方向预览已中断，请使用轴和起针端选项确认。";
+      }
+    });
+    if (token !== inputPreviewToken) {
+      inputPreviewController.destroy();
+      inputPreviewController = null;
+    }
+  } catch (error) {
+    if (token !== inputPreviewToken) return;
+    inputPreviewCanvas.hidden = true;
+    inputPreviewFallback.hidden = false;
+    inputPreviewFallback.textContent = `无法显示方向预览：${error instanceof Error ? error.message : String(error)}。仍可使用右侧选项确认。`;
+  }
+}
+
+function scrollResultIntoView() {
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  resultPanel.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+  resultPanel.focus({ preventScroll: true });
+}
 
 function currentFormParameters() {
   const data = new FormData(form);
@@ -100,6 +170,8 @@ function syncFormParameters(parameters) {
       form.elements[name].value = parameters[name] ?? "";
     }
   }
+  gaugeConfirmed.checked = Number(parameters.stitchesPer10cm) > 0 && Number(parameters.roundsPer10cm) > 0;
+  updateInputAxis();
 }
 
 function setTrialProfileStatus(message, isError = false) {
@@ -146,6 +218,7 @@ function applyTrialProfile(profile) {
   for (const [name, value] of Object.entries(mapping)) {
     if (form.elements[name]) form.elements[name].value = value ?? "";
   }
+  gaugeConfirmed.checked = Number(profile.stitchesPer10cm) > 0 && Number(profile.roundsPer10cm) > 0;
 }
 
 async function loadTrialProfiles(selectedId = "") {
@@ -175,6 +248,12 @@ saveTrialProfileButton.addEventListener("click", async () => {
   saveTrialProfileButton.disabled = true;
   const selectedId = trialProfileSelect.value;
   try {
+    if (!selectedId && !form.elements.profileName.value.trim()) {
+      materialDetails.open = true;
+      form.elements.profileName.focus();
+      setTrialProfileStatus("请先填写预设名称和需要保存的材料信息。", true);
+      return;
+    }
     const profile = await responseJson(await fetch(selectedId
       ? `/api/trial-profiles/${selectedId}`
       : "/api/trial-profiles", {
@@ -217,7 +296,16 @@ modelInput.addEventListener("change", () => {
   fileLabel.textContent = file
     ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MB`
     : "点击选择一个封闭、单主体模型";
+  if (!file) {
+    clearInputPreview();
+    orientationConfirmation.hidden = true;
+    return;
+  }
+  void renderInputPreview(file);
 });
+
+form.elements.mainAxis.addEventListener("change", updateInputAxis);
+form.elements.startSide.addEventListener("change", updateInputAxis);
 
 function showStatus(message, isError = false) {
   statusCard.hidden = false;
@@ -330,6 +418,69 @@ function renderValidationReport(report) {
   }));
 }
 
+function setVerdict(element, state, label, detail) {
+  element.dataset.state = state;
+  element.querySelector("strong").textContent = label;
+  element.querySelector("small").textContent = detail;
+}
+
+function renderResultVerdict({
+  job = renderedJob,
+  validation = renderedValidationReport,
+  preview = renderedPreviewDescriptor
+} = {}) {
+  const structureFailed = validation?.sections?.some(
+    (section) => section.id !== "geometry" && section.status === "fail"
+  );
+  const structureWarning = validation?.sections?.some(
+    (section) => section.id !== "geometry" && section.status === "warning"
+  );
+  setVerdict(
+    structureVerdict,
+    structureFailed ? "fail" : structureWarning ? "warning" : validation ? "pass" : "pending",
+    structureFailed ? "未通过" : structureWarning ? "有警告" : validation ? "已通过" : "待确认",
+    structureFailed ? "存在阻断性针数或指令错误" : "针数守恒与指令完整性"
+  );
+
+  const warningBins = preview?.geometry?.axis?.warningBins?.length;
+  const geometrySection = validation?.sections?.find((section) => section.id === "geometry");
+  const shapeState = warningBins > 0 || geometrySection?.status === "warning"
+    ? "warning"
+    : preview || geometrySection?.status === "pass" ? "pass" : "pending";
+  const p95 = preview?.geometry?.symmetric?.p95Percent;
+  setVerdict(
+    shapeVerdict,
+    shapeState,
+    shapeState === "warning" ? "风险偏高" : shapeState === "pass" ? "当前门槛内" : "待确认",
+    Number.isFinite(p95) ? `整体 P95 误差 ${p95}%` : "查看 3D 对比与误差"
+  );
+
+  const physical = job?.physicalStatus ?? "awaiting-trial";
+  const physicalCopy = {
+    "physically-verified": ["pass", "实物已验证", "老师已提交可完成记录"],
+    "trial-failed": ["fail", "试钩失败", "请查看问题圈和修改记录"],
+    "awaiting-trial": ["pending", "尚未试钩", "机器校验不能代替实物结果"]
+  }[physical] ?? ["pending", "尚未试钩", "机器校验不能代替实物结果"];
+  setVerdict(physicalVerdict, ...physicalCopy);
+
+  if (structureFailed) {
+    resultBadge.textContent = "结构未通过";
+    resultRecommendation.textContent = "图纸存在阻断错误，不能开始试钩。请先根据校验详情修复。";
+  } else if (physical === "trial-failed") {
+    resultBadge.textContent = "试钩失败";
+    resultRecommendation.textContent = "这份图纸已记录试钩失败。请根据问题圈和修改记录创建新版本。";
+  } else if (physical === "physically-verified") {
+    resultBadge.textContent = "实物已验证";
+    resultRecommendation.textContent = "这份图纸已完成实物验证，可继续用于当前材料与手法的研究。";
+  } else if (shapeState === "warning") {
+    resultBadge.textContent = "结构通过 · 外形警告";
+    resultRecommendation.textContent = "图纸结构已通过，但外形误差偏高。可以研究试钩，暂不建议作为正式图纸。";
+  } else {
+    resultBadge.textContent = "可开始试钩";
+    resultRecommendation.textContent = "图纸结构和外形近似均通过当前研究门槛，可以开始实物试钩。";
+  }
+}
+
 function renderFailedJob(job) {
   renderedJob = null;
   renderedPattern = null;
@@ -437,7 +588,15 @@ function renderSymbolChart(pattern) {
     option.className = "symbol-round";
     option.dataset.roundIndex = String(index);
     option.setAttribute("role", "option");
-    option.setAttribute("aria-label", `R${round.round}：${round.instructionZh}，圈末 ${round.endCount} 针`);
+    const visibleTokens = round.tokens.map((token) => {
+      const definition = SYMBOLS.get(token.type) ?? { glyph: "?" };
+      const count = token.type === "mr" ? `${token.count} sc` : token.count > 1 ? `×${token.count}` : "";
+      return `${definition.glyph}${count ? ` ${count}` : ""}`;
+    }).join(" ");
+    option.setAttribute(
+      "aria-label",
+      `R${round.round} ${visibleTokens} ${round.startCount} → ${round.endCount} 针；${round.instructionZh}`
+    );
     const number = document.createElement("span");
     number.className = "symbol-round-number";
     number.textContent = `R${round.round}`;
@@ -483,7 +642,7 @@ function renderGeometrySummary(descriptor, pattern) {
     const bar = document.createElement("span");
     bar.className = `axis-bin${bin.warning ? " warning" : ""}`;
     bar.style.setProperty("--bar-height", `${Math.min(100, Math.max(4, bin.p95Percent / chartScale * 100))}%`);
-    const range = `${bin.startPercent}%–${bin.endPercent}%`;
+    const range = `${bin.startPercent}% 至 ${bin.endPercent}%`;
     bar.title = `主轴 ${range}：P95 误差 ${bin.p95Percent}%${bin.warning ? "，超过研究警戒线" : ""}`;
     bar.setAttribute("role", "img");
     bar.setAttribute("aria-label", bar.title);
@@ -529,6 +688,7 @@ async function renderPreview(job, pattern) {
     if (token !== previewLoadToken || selectedJobId !== job.id) return;
     renderedPreviewDescriptor = descriptor;
     renderGeometrySummary(descriptor, pattern);
+    renderResultVerdict({ job, preview: descriptor });
     previewController = await mountPreview({
       descriptor,
       canvas: previewCanvas,
@@ -575,7 +735,7 @@ function parseProblematicRounds(value) {
     rounds.some((round) => !Number.isInteger(round) || round < 1 || round > renderedRoundCount)
     || new Set(rounds).size !== rounds.length
   ) {
-    throw new Error(`问题圈数必须是不重复的 1–${renderedRoundCount} 圈整数。`);
+    throw new Error(`问题圈数必须是不重复的 1 至 ${renderedRoundCount} 圈整数。`);
   }
   return rounds;
 }
@@ -604,6 +764,8 @@ function renderFeedback(feedback) {
   feedbackSummary.textContent = feedback.outcome === "completed"
     ? `第 ${feedback.revision} 版反馈 · 宽度误差 ${formatError(feedback.errorPercent.width)} · 高度误差 ${formatError(feedback.errorPercent.height)} · 平均绝对误差 ${formatError(feedback.errorPercent.meanAbsolute, false)}`
     : `第 ${feedback.revision} 版反馈 · 已记录无法完成${feedback.problematicRounds.length > 0 ? `，问题圈：R${feedback.problematicRounds.join("、R")}` : ""}`;
+  if (renderedJob) renderedJob.physicalStatus = feedback.physicalStatus;
+  renderResultVerdict();
 }
 
 async function restoreFeedback(job) {
@@ -615,6 +777,7 @@ async function restoreFeedback(job) {
     syncMeasurementRequirements();
     feedbackSummary.hidden = true;
     setFeedbackMessage("完成实物后再填写；暂不填写不会影响图纸下载。");
+    renderResultVerdict({ job });
     return;
   }
   renderFeedback(await responseJson(response));
@@ -674,7 +837,7 @@ function renderHistory(history) {
     }
     const provenance = document.createElement("code");
     const inputHash = job.provenance?.inputSha256?.slice(0, 10) ?? "unknown";
-    provenance.textContent = `结果 ${job.id.slice(0, 8)} · 输入 ${inputHash} · Schema ${job.provenance?.patternSchemaVersion ?? "—"}`;
+    provenance.textContent = `结果 ${job.id.slice(0, 8)} · 输入 ${inputHash} · Schema ${job.provenance?.patternSchemaVersion ?? "未记录"}`;
     button.append(top, meta, provenance);
     button.addEventListener("click", () => void openHistoryJob(job.id));
     return button;
@@ -683,6 +846,90 @@ function renderHistory(history) {
 
 function defaultPartName(fileName) {
   return fileName.replace(/\.(?:obj|stl)$/i, "");
+}
+
+function clearPartThumbnails(container) {
+  const pool = partThumbnailPools.get(container);
+  if (!pool) return;
+  pool.observer?.disconnect();
+  for (const controller of pool.controllers) controller.destroy();
+  partThumbnailPools.delete(container);
+}
+
+async function mountPartThumbnail({ canvas, fallback, previewUrl, patternUrl, pool }) {
+  try {
+    const [descriptor, pattern] = await Promise.all([
+      responseJson(await fetch(previewUrl, { cache: "no-store" })),
+      responseJson(await fetch(patternUrl, { cache: "no-store" }))
+    ]);
+    if (!canvas.isConnected || !pool.active) return;
+    const controller = await mountPreview({
+      descriptor,
+      canvas,
+      rounds: pattern.rounds,
+      onContextLost: () => {
+        canvas.hidden = true;
+        fallback.hidden = false;
+        fallback.textContent = "预览不可用";
+      }
+    });
+    if (!canvas.isConnected || !pool.active) {
+      controller.destroy();
+      return;
+    }
+    controller.setMode("generated");
+    pool.controllers.add(controller);
+    canvas.removeAttribute("aria-busy");
+    fallback.hidden = true;
+  } catch {
+    if (!canvas.isConnected || !pool.active) return;
+    canvas.hidden = true;
+    fallback.hidden = false;
+    fallback.textContent = "预览不可用";
+  }
+}
+
+function queuePartThumbnail(container, request) {
+  let pool = partThumbnailPools.get(container);
+  if (!pool) {
+    pool = { active: true, controllers: new Set(), requests: new WeakMap(), observer: null };
+    if ("IntersectionObserver" in window) {
+      pool.observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const pending = pool.requests.get(entry.target);
+          pool.observer.unobserve(entry.target);
+          if (pending) void mountPartThumbnail({ ...pending, pool });
+        }
+      }, { rootMargin: "160px" });
+    }
+    partThumbnailPools.set(container, pool);
+  }
+  pool.requests.set(request.canvas, request);
+  if (pool.observer) pool.observer.observe(request.canvas);
+  else void mountPartThumbnail({ ...request, pool });
+}
+
+function buildPartThumbnail(container, { previewUrl, patternUrl, label }) {
+  const frame = document.createElement("div");
+  frame.className = "part-thumbnail";
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", label);
+  canvas.setAttribute("aria-busy", "true");
+  const fallback = document.createElement("span");
+  fallback.textContent = "载入预览";
+  frame.append(canvas, fallback);
+  queuePartThumbnail(container, { canvas, fallback, previewUrl, patternUrl });
+  return frame;
+}
+
+function partMaterialLabel(part) {
+  const profile = part.trialProfile?.name;
+  const yarn = part.parameters?.yarnName;
+  const hook = part.parameters?.hookSizeMm;
+  const material = profile || yarn || "未命名材料";
+  return hook ? `${material} · ${hook} mm 钩针` : material;
 }
 
 function currentPartPickerState() {
@@ -698,6 +945,7 @@ function currentPartPickerState() {
 
 function renderProjectPartPicker(history) {
   const previous = currentPartPickerState();
+  clearPartThumbnails(projectPartPicker);
   const candidates = history.items.filter((job) => job.status === "succeeded");
   if (candidates.length === 0) {
     const empty = document.createElement("p");
@@ -712,6 +960,13 @@ function renderProjectPartPicker(history) {
     const option = document.createElement("div");
     option.className = "project-part-option";
 
+    const patternUrl = job.files.find((file) => file.name === "crochetgen-pattern.json")?.url;
+    const thumbnail = buildPartThumbnail(projectPartPicker, {
+      previewUrl: job.preview.url,
+      patternUrl,
+      label: `${job.fileName} 生成结果预览`
+    });
+
     const choose = document.createElement("label");
     choose.className = "project-part-choice";
     const checkbox = document.createElement("input");
@@ -724,8 +979,12 @@ function renderProjectPartPicker(history) {
     const file = document.createElement("strong");
     file.textContent = job.fileName;
     const meta = document.createElement("small");
-    meta.textContent = `${job.parameters.targetLongestMm} mm · 结果 ${job.id.slice(0, 8)}`;
-    identity.append(file, meta);
+    meta.textContent = `${job.parameters.targetLongestMm} mm · ${job.parameters.stitchesPer10cm} 针 / ${job.parameters.roundsPer10cm} 圈`;
+    const version = document.createElement("small");
+    version.textContent = `版本 ${job.id.slice(0, 8)} · ${historyStatus(job).label}`;
+    const material = document.createElement("small");
+    material.textContent = partMaterialLabel(job);
+    identity.append(file, meta, version, material);
     choose.append(checkbox, identity);
 
     const fields = document.createElement("div");
@@ -755,7 +1014,7 @@ function renderProjectPartPicker(history) {
     quantityInput.value = saved?.quantity ?? "1";
     quantityLabel.append(quantityInput);
     fields.append(nameLabel, quantityLabel);
-    option.append(choose, fields);
+    option.append(thumbnail, choose, fields);
     return option;
   }));
 }
@@ -849,7 +1108,7 @@ function renderAssemblyStepFields(form, project, basePartId) {
       const targetPart = project.parts.find((candidate) => candidate.id === target.value);
       targetRound.max = String(targetPart?.roundCount ?? 10000);
       targetRound.placeholder = targetPart?.roundCount
-        ? `1–${targetPart.roundCount}`
+        ? `1 至 ${targetPart.roundCount}`
         : "例如 8";
     };
     target.addEventListener("change", syncTargetRoundLimit);
@@ -1028,6 +1287,7 @@ function buildMultiPartPdfAction(project) {
 }
 
 function renderMultiPartProjects(projects) {
+  clearPartThumbnails(multiPartProjectList);
   if (projects.items.length === 0) {
     const empty = document.createElement("p");
     empty.className = "history-empty";
@@ -1062,17 +1322,28 @@ function renderMultiPartProjects(projects) {
     for (const part of project.parts) {
       const row = document.createElement("div");
       row.className = "project-part-row";
+      const thumbnail = buildPartThumbnail(multiPartProjectList, {
+        previewUrl: part.artifacts.preview,
+        patternUrl: part.artifacts.patternJson,
+        label: `${part.name} 生成结果预览`
+      });
       const description = document.createElement("div");
       const partName = document.createElement("strong");
       partName.textContent = `${part.name} ×${part.quantity}`;
       const partMeta = document.createElement("span");
-      partMeta.textContent = `${part.fileName} · ${part.parameters.targetLongestMm} mm · 结果 ${part.resultVersion.slice(0, 8)}`;
-      description.append(partName, partMeta);
+      partMeta.textContent = `${part.fileName} · ${part.parameters.targetLongestMm} mm · 版本 ${part.resultVersion.slice(0, 8)}`;
+      const material = document.createElement("span");
+      material.textContent = partMaterialLabel(part);
+      const physical = document.createElement("span");
+      physical.className = "project-part-status";
+      physical.dataset.state = part.physicalStatus;
+      physical.textContent = historyStatus({ status: "succeeded", physicalStatus: part.physicalStatus }).label;
+      description.append(partName, partMeta, material, physical);
       const open = document.createElement("button");
       open.type = "button";
       open.textContent = "打开图纸";
       open.addEventListener("click", () => void openHistoryJob(part.jobId));
-      row.append(description, open);
+      row.append(thumbnail, description, open);
       partList.append(row);
     }
     card.append(heading, partList, buildAssemblyEditor(project));
@@ -1124,9 +1395,11 @@ async function openHistoryJob(id) {
     job = await waitForJob(job);
     if (job.status === "failed") {
       renderFailedJob(job);
+      scrollResultIntoView();
       return;
     }
     await renderCompletedJob(job);
+    scrollResultIntoView();
   } catch (error) {
     showStatus(error instanceof Error ? error.message : String(error), true);
   } finally {
@@ -1225,10 +1498,12 @@ async function renderCompletedJob(job) {
       : null
   ]);
   renderPattern(job, pattern);
+  renderedValidationReport = validation;
   renderValidationReport(validation);
+  renderResultVerdict({ job, validation });
   await Promise.all([restoreFeedback(job), renderPreview(job, pattern)]);
   void refreshHistory();
-  showStatus("图纸已通过结构与针数校验，可以开始实物试钩。");
+  showStatus(resultRecommendation.textContent);
 }
 
 feedbackForm.addEventListener("change", (event) => {
@@ -1366,9 +1641,11 @@ form.addEventListener("submit", async (event) => {
     job = await waitForJob(job);
     if (job.status === "failed") {
       renderFailedJob(job);
+      scrollResultIntoView();
       return;
     }
     await renderCompletedJob(job);
+    scrollResultIntoView();
   } catch (error) {
     resultBadge.textContent = "生成失败";
     showStatus(error instanceof Error ? error.message : String(error), true);

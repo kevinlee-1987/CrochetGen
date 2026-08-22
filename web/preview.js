@@ -66,6 +66,42 @@ function parseStl(buffer) {
   return parseAsciiStl(buffer);
 }
 
+function parseObj(buffer) {
+  const source = new TextDecoder().decode(buffer);
+  const vertices = [];
+  const faces = [];
+  for (const rawLine of source.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const fields = line.split(/\s+/);
+    if (fields[0] === "v" && fields.length >= 4) {
+      const point = fields.slice(1, 4).map(Number);
+      if (point.some((value) => !Number.isFinite(value))) throw new Error("OBJ preview contains an invalid vertex");
+      vertices.push(point);
+    }
+    if (fields[0] === "f") {
+      if (fields.length !== 4) throw new Error("OBJ preview currently supports triangular faces only");
+      faces.push(fields.slice(1).map((field) => {
+        const rawIndex = Number.parseInt(field.split("/")[0], 10);
+        if (!Number.isInteger(rawIndex) || rawIndex === 0) throw new Error("OBJ preview contains an invalid face index");
+        return rawIndex > 0 ? rawIndex - 1 : vertices.length + rawIndex;
+      }));
+    }
+  }
+  if (vertices.length === 0 || faces.length === 0) throw new Error("OBJ preview does not contain triangle geometry");
+  const positions = new Float32Array(faces.length * 9);
+  const normals = new Float32Array(faces.length * 9);
+  faces.forEach((face, faceIndex) => {
+    const points = face.map((index) => vertices[index]);
+    if (points.some((point) => !point)) throw new Error("OBJ preview references a missing vertex");
+    const base = faceIndex * 9;
+    positions.set(points.flat(), base);
+    const normal = faceNormal(...points.flat());
+    for (let vertex = 0; vertex < 3; vertex += 1) normals.set(normal, base + (vertex * 3));
+  });
+  return { positions, normals };
+}
+
 const COMPONENT_ARRAYS = new Map([
   [5121, Uint8Array],
   [5123, Uint16Array],
@@ -250,6 +286,7 @@ function createProgram(gl) {
       vec3 point = rotateModel((aPosition - uCenter) * uScale);
       vec3 normal = normalize(rotateModel(aNormal));
       vLight = 0.38 + (0.62 * abs(dot(normal, normalize(vec3(0.35, 0.55, 1.0)))));
+      gl_PointSize = 10.0;
       gl_Position = vec4(point.x / uAspect, point.y, point.z * 0.45, 1.0);
     }
   `);
@@ -278,6 +315,126 @@ function createGpuMesh(gl, mesh) {
   gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, mesh.normals, gl.STATIC_DRAW);
   return { positionBuffer, normalBuffer, count: mesh.positions.length / 3 };
+}
+
+export async function mountInputPreview({ file, canvas, axisVector, onContextLost }) {
+  const gl = canvas.getContext("webgl", { alpha: false, antialias: true });
+  if (!gl) throw new Error("WebGL is unavailable on this device");
+  const buffer = await file.arrayBuffer();
+  const mesh = file.name.toLowerCase().endsWith(".obj") ? parseObj(buffer) : parseStl(buffer);
+  const bounds = boundsOf(mesh);
+  const program = createProgram(gl);
+  const locations = {
+    position: gl.getAttribLocation(program, "aPosition"),
+    normal: gl.getAttribLocation(program, "aNormal"),
+    center: gl.getUniformLocation(program, "uCenter"),
+    scale: gl.getUniformLocation(program, "uScale"),
+    aspect: gl.getUniformLocation(program, "uAspect"),
+    rotationX: gl.getUniformLocation(program, "uRotationX"),
+    rotationY: gl.getUniformLocation(program, "uRotationY"),
+    color: gl.getUniformLocation(program, "uColor"),
+    unlit: gl.getUniformLocation(program, "uUnlit")
+  };
+  const original = createGpuMesh(gl, mesh);
+  let axis = buildAxisLine(bounds, axisVector);
+  let axisMesh = createGpuMesh(gl, lineMesh(axis));
+  let startMesh = createGpuMesh(gl, lineMesh(axis.slice(0, 3)));
+  const maximumExtent = Math.max(...bounds.extent) || 1;
+  let rotationX = -0.42;
+  let rotationY = 0.68;
+  let zoom = 1;
+  let animationFrame = null;
+
+  function bindMesh(gpuMesh) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gpuMesh.positionBuffer);
+    gl.enableVertexAttribArray(locations.position);
+    gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gpuMesh.normalBuffer);
+    gl.enableVertexAttribArray(locations.normal);
+    gl.vertexAttribPointer(locations.normal, 3, gl.FLOAT, false, 0, 0);
+  }
+
+  function draw(gpuMesh, primitive, color, unlit = false) {
+    bindMesh(gpuMesh);
+    gl.uniform4fv(locations.color, color);
+    gl.uniform1f(locations.unlit, unlit ? 1 : 0);
+    gl.drawArrays(primitive, 0, gpuMesh.count);
+  }
+
+  function render() {
+    animationFrame = null;
+    const width = Math.max(1, Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2)));
+    const height = Math.max(1, Math.round(canvas.clientHeight * Math.min(devicePixelRatio, 2)));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0.145, 0.16, 0.14, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(program);
+    gl.uniform3fv(locations.center, bounds.center);
+    gl.uniform1f(locations.scale, (1.65 / maximumExtent) * zoom);
+    gl.uniform1f(locations.aspect, width / height);
+    gl.uniform1f(locations.rotationX, rotationX);
+    gl.uniform1f(locations.rotationY, rotationY);
+    gl.enable(gl.DEPTH_TEST);
+    draw(original, gl.TRIANGLES, [0.46, 0.66, 0.58, 0.96]);
+    gl.disable(gl.DEPTH_TEST);
+    draw(axisMesh, gl.LINES, [0.94, 0.76, 0.3, 0.95], true);
+    draw(startMesh, gl.POINTS, [0.94, 0.42, 0.28, 1], true);
+  }
+
+  function scheduleRender() {
+    if (animationFrame === null) animationFrame = requestAnimationFrame(render);
+  }
+
+  const events = new AbortController();
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  canvas.addEventListener("pointerdown", (event) => {
+    dragging = true;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    canvas.setPointerCapture(event.pointerId);
+  }, { signal: events.signal });
+  canvas.addEventListener("pointermove", (event) => {
+    if (!dragging) return;
+    rotationY += (event.clientX - lastX) * 0.012;
+    rotationX += (event.clientY - lastY) * 0.012;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    scheduleRender();
+  }, { signal: events.signal });
+  canvas.addEventListener("pointerup", () => { dragging = false; }, { signal: events.signal });
+  canvas.addEventListener("pointercancel", () => { dragging = false; }, { signal: events.signal });
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    zoom = Math.min(2.5, Math.max(0.55, zoom * Math.exp(-event.deltaY * 0.001)));
+    scheduleRender();
+  }, { passive: false, signal: events.signal });
+  canvas.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    onContextLost?.();
+  }, { signal: events.signal });
+  const resizeObserver = new ResizeObserver(scheduleRender);
+  resizeObserver.observe(canvas);
+  scheduleRender();
+
+  return {
+    setAxis(nextAxisVector) {
+      axis = buildAxisLine(bounds, nextAxisVector);
+      axisMesh = createGpuMesh(gl, lineMesh(axis));
+      startMesh = createGpuMesh(gl, lineMesh(axis.slice(0, 3)));
+      scheduleRender();
+    },
+    destroy() {
+      events.abort();
+      resizeObserver.disconnect();
+      if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+    }
+  };
 }
 
 function lineMesh(points) {

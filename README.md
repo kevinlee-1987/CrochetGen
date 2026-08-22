@@ -150,8 +150,8 @@ Open `http://127.0.0.1:4173`. The page supports:
 
 - triangular OBJ plus ASCII/binary STL upload up to 25 MB and 50,000 triangles;
 - target longest dimension from 50–500 mm;
-- separate horizontal and vertical gauge values;
-- explicit X/Y/Z main axis, positive/negative start end, and model source-unit declaration;
+- required measured horizontal and vertical gauge values with explicit user confirmation; no assumed defaults are submitted;
+- explicit X/Y/Z main axis, positive/negative start end, and model source-unit declaration, supported by a local upload-time direction preview;
 - optional yarn name, weight category, fiber, and hook size carried into saved results and exports;
 - a visible “needs regeneration” state with proportional round/stitch estimates after parameter edits;
 - asynchronous generation status and actionable failure messages;
@@ -163,8 +163,9 @@ Open `http://127.0.0.1:4173`. The page supports:
 - reusable local material/trial profiles with tester, yarn brand/specification/lot, hook brand, measured gauge, and stuffing level;
 - optional physical-trial feedback with tester, duration, stuffing level, structured pattern changes, actual dimensions, problematic rounds, notes, and calculated error;
 - persistent `awaiting-trial`, `physically-verified`, and `trial-failed` states;
+- a result-first decision summary that separates structural validation, geometric risk, and physical-trial evidence;
 - a local generation history that reopens prior result versions and exposes input/generator/Schema provenance;
-- manual multi-part projects that group 2–24 successful result versions, with part names and repeat quantities;
+- manual multi-part projects that group 2–24 successful result versions, with lazy model thumbnails, locked result versions, material identity, physical status, part names, and repeat quantities;
 - validated assembly plans with one base part plus ordered target-part, target-round, position, orientation, joining-method, and finishing instructions;
 - an interactive original/generated/overlay geometric preview with round guides and axial error warnings;
 - a two-dimensional MR/sc/inc/dec symbol chart synchronized with the text row and three-dimensional round guide;
