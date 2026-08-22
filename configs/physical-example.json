@@ -1,0 +1,27 @@
+{
+  "seed_axis": [0.0, 0.0, 1.0],
+  "seed_mode": "point",
+  "debug": false,
+  "verbosity_level": 0,
+  "crochetgen": {
+    "physical": {
+      "target_longest_mm": 150,
+      "stitches_per_10cm": 20,
+      "rounds_per_10cm": 22
+    },
+    "candidate_profiles": [
+      {
+        "id": "reverse-direction",
+        "overrides": {
+          "dir": "cw"
+        }
+      },
+      {
+        "id": "opposite-pole",
+        "overrides": {
+          "seed_axis": [0.0, 0.0, -1.0]
+        }
+      }
+    ]
+  }
+}

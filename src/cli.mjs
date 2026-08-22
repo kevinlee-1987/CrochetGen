@@ -5,7 +5,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { preflightStl } from "./stl-preflight.mjs";
+import {
+  preflightAxisSlices,
+  preflightStl,
+  preflightThinStructure
+} from "./stl-preflight.mjs";
 import { buildStitchReport } from "./stitch-report.mjs";
 import { buildGeometryReport } from "./geometry-report.mjs";
 
@@ -77,7 +81,102 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-async function generationPlan(configPath) {
+function requirePositiveNumber(value, name) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a finite number greater than 0`);
+  }
+  return value;
+}
+
+function physicalScalePlan(physical, inputGeometry, seedAxis) {
+  if (physical === undefined) return null;
+  if (!isPlainObject(physical)) {
+    throw new Error("crochetgen.physical must be an object");
+  }
+  const targetLongestMm = requirePositiveNumber(
+    physical.target_longest_mm,
+    "crochetgen.physical.target_longest_mm"
+  );
+  if (targetLongestMm < 50 || targetLongestMm > 500) {
+    throw new Error("crochetgen.physical.target_longest_mm must be between 50 and 500 mm");
+  }
+  const stitchesPer10cm = requirePositiveNumber(
+    physical.stitches_per_10cm,
+    "crochetgen.physical.stitches_per_10cm"
+  );
+  const roundsPer10cm = requirePositiveNumber(
+    physical.rounds_per_10cm,
+    "crochetgen.physical.rounds_per_10cm"
+  );
+  const vertices = inputGeometry.triangles.flat();
+  const minimum = [Infinity, Infinity, Infinity];
+  const maximum = [-Infinity, -Infinity, -Infinity];
+  for (const vertex of vertices) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      minimum[axis] = Math.min(minimum[axis], vertex[axis]);
+      maximum[axis] = Math.max(maximum[axis], vertex[axis]);
+    }
+  }
+  const boundingBoxModelUnits = maximum.map((value, axis) => value - minimum[axis]);
+  const longestModelUnits = Math.max(...boundingBoxModelUnits);
+  if (!(longestModelUnits > 0)) {
+    throw new Error("cannot derive physical scale from an empty model bounding box");
+  }
+  const normalizedAxis = Array.isArray(seedAxis) && seedAxis.length === 3
+    ? seedAxis.map(Number)
+    : [0, 0, 1];
+  const axisMagnitude = Math.hypot(...normalizedAxis);
+  if (!normalizedAxis.every(Number.isFinite) || !(axisMagnitude > 0)) {
+    throw new Error("seed_axis must contain three finite numbers and cannot be zero");
+  }
+  const unitAxis = normalizedAxis.map((value) => value / axisMagnitude);
+  let minimumProjection = Infinity;
+  let maximumProjection = -Infinity;
+  for (const vertex of vertices) {
+    const projection = vertex.reduce(
+      (sum, value, axis) => sum + value * unitAxis[axis],
+      0
+    );
+    minimumProjection = Math.min(minimumProjection, projection);
+    maximumProjection = Math.max(maximumProjection, projection);
+  }
+  const axisLengthModelUnits = maximumProjection - minimumProjection;
+  const mmPerModelUnit = targetLongestMm / longestModelUnits;
+  const stitchWidthMm = 100 / stitchesPer10cm;
+  const roundHeightMm = 100 / roundsPer10cm;
+  const lModelUnits = stitchWidthMm / mmPerModelUnit;
+
+  return {
+    overrides: { auto_l: false, l: lModelUnits },
+    report: {
+      schemaVersion: "0.1.0",
+      target: {
+        longestMm: targetLongestMm,
+        boundingBoxMm: boundingBoxModelUnits.map((value) => value * mmPerModelUnit),
+        axisLengthMm: axisLengthModelUnits * mmPerModelUnit
+      },
+      gauge: {
+        stitchesPer10cm,
+        roundsPer10cm,
+        stitchWidthMm,
+        roundHeightMm
+      },
+      model: {
+        boundingBoxModelUnits,
+        mmPerModelUnit
+      },
+      remesher: {
+        autoL: false,
+        lModelUnits
+      },
+      estimates: {
+        roundsAlongAxis: Math.round(axisLengthModelUnits * mmPerModelUnit / roundHeightMm)
+      }
+    }
+  };
+}
+
+async function generationPlan(configPath, inputGeometry) {
   const source = JSON.parse(await readFile(configPath, "utf8"));
   if (!isPlainObject(source)) {
     throw new Error("config JSON must contain an object");
@@ -85,6 +184,18 @@ async function generationPlan(configPath) {
   const extension = source.crochetgen;
   const baseConfig = { ...source };
   delete baseConfig.crochetgen;
+  const axisReport = preflightAxisSlices(inputGeometry, baseConfig.seed_axis);
+  const physicalPlan = physicalScalePlan(extension?.physical, inputGeometry, baseConfig.seed_axis);
+  if (physicalPlan) {
+    const thinnestSlice = preflightThinStructure(
+      axisReport,
+      physicalPlan.report.model.mmPerModelUnit,
+      physicalPlan.report.gauge.stitchWidthMm
+    );
+    physicalPlan.report.estimates.minimumEffectiveCircumferenceStitches =
+      thinnestSlice?.circumferenceStitches ?? null;
+  }
+  const physicalOverrides = physicalPlan?.overrides ?? {};
   const alternatives = extension?.candidate_profiles ?? [];
   if (!Array.isArray(alternatives)) {
     throw new Error("crochetgen.candidate_profiles must be an array");
@@ -94,7 +205,7 @@ async function generationPlan(configPath) {
   }
 
   const seenIds = new Set(["baseline"]);
-  const profiles = [{ id: "baseline", config: baseConfig }];
+  const profiles = [{ id: "baseline", config: { ...baseConfig, ...physicalOverrides } }];
   for (const profile of alternatives) {
     if (!isPlainObject(profile) || typeof profile.id !== "string"
       || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile.id)) {
@@ -107,21 +218,39 @@ async function generationPlan(configPath) {
       throw new Error(`candidate profile ${profile.id} must contain an overrides object`);
     }
     seenIds.add(profile.id);
-    profiles.push({ id: profile.id, config: { ...baseConfig, ...profile.overrides } });
+    profiles.push({
+      id: profile.id,
+      config: { ...baseConfig, ...profile.overrides, ...physicalOverrides }
+    });
   }
-  return profiles;
+  return { profiles, dimensionsReport: physicalPlan?.report ?? null };
 }
 
 function rejected(id, reason, metrics = {}) {
   return { ok: false, summary: { id, status: "rejected", reason, ...metrics } };
 }
 
-async function runAttempt({ id, config }, attemptPath, inputPath, inputGeometry, remesher, validator) {
+async function runAttempt(
+  { id, config },
+  attemptPath,
+  inputPath,
+  inputGeometry,
+  dimensionsReport,
+  remesher,
+  validator
+) {
   await mkdir(attemptPath, { recursive: true });
   const effectiveConfigPath = path.join(attemptPath, "config.effective.json");
   const patternPath = path.join(attemptPath, "pattern.json");
   const gltfPath = path.join(attemptPath, "patch.gltf");
   await writeFile(effectiveConfigPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  if (dimensionsReport) {
+    await writeFile(
+      path.join(attemptPath, "dimensions-report.json"),
+      `${JSON.stringify(dimensionsReport, null, 2)}\n`,
+      "utf8"
+    );
+  }
 
   const result = spawnSync(
     remesher.bin,
@@ -266,7 +395,7 @@ async function generate(args) {
   const workPath = await mkdtemp(path.join(outputParent, ".crochetgen-staging-"));
 
   try {
-    const profiles = await generationPlan(configPath);
+    const { profiles, dimensionsReport } = await generationPlan(configPath, inputGeometry);
     const remesher = remesherCommand();
     const validator = validatorCommand(remesher);
     const attempts = [];
@@ -277,6 +406,7 @@ async function generate(args) {
         attemptPath,
         inputPath,
         inputGeometry,
+        dimensionsReport,
         remesher,
         validator
       );
@@ -308,7 +438,8 @@ async function generate(args) {
             closedLoops: "pass",
             validator: "pass",
             stitchConservation: "pass",
-            geometryMeasurement: "pass"
+            geometryMeasurement: "pass",
+            physicalScale: dimensionsReport ? "pass" : "not_requested"
           }
         }, null, 2)}\n`,
         "utf8"

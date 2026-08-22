@@ -59,8 +59,51 @@ function torusFaces(majorSegments = 8, minorSegments = 6) {
   return faces;
 }
 
+function voxelFaces(cells) {
+  const occupied = new Set(cells.map(([x, y, z]) => `${x},${y},${z}`));
+  const directions = [
+    { offset: [-1, 0, 0], quad: ([x, y, z]) => [[x, y, z], [x, y, z + 1], [x, y + 1, z + 1], [x, y + 1, z]] },
+    { offset: [1, 0, 0], quad: ([x, y, z]) => [[x + 1, y, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x + 1, y, z + 1]] },
+    { offset: [0, -1, 0], quad: ([x, y, z]) => [[x, y, z], [x + 1, y, z], [x + 1, y, z + 1], [x, y, z + 1]] },
+    { offset: [0, 1, 0], quad: ([x, y, z]) => [[x, y + 1, z], [x, y + 1, z + 1], [x + 1, y + 1, z + 1], [x + 1, y + 1, z]] },
+    { offset: [0, 0, -1], quad: ([x, y, z]) => [[x, y, z], [x, y + 1, z], [x + 1, y + 1, z], [x + 1, y, z]] },
+    { offset: [0, 0, 1], quad: ([x, y, z]) => [[x, y, z + 1], [x + 1, y, z + 1], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]] }
+  ];
+  const faces = [];
+  for (const cell of cells) {
+    for (const { offset, quad } of directions) {
+      const neighbor = cell.map((value, axis) => value + offset[axis]);
+      if (occupied.has(neighbor.join(","))) continue;
+      const [a, b, c, d] = quad(cell);
+      faces.push([a, b, c], [a, c, d]);
+    }
+  }
+  return faces;
+}
+
 await mkdir(OUTPUT_DIR, { recursive: true });
 const tetra = tetrahedron();
+const nearDegenerateTetra = [
+  [[0, 0, 0], [1e-10, 1e-12, 0], [1, 0, 0]],
+  [[0, 0, 0], [1, 0, 0], [0, 0, 1]],
+  [[0, 0, 0], [0, 0, 1], [1e-10, 1e-12, 0]],
+  [[1, 0, 0], [1e-10, 1e-12, 0], [0, 0, 1]]
+];
+const intersectingFaces = [
+  ...tetrahedron().map((face) => face.map((vertex) => vertex.map((value) => value * 2))),
+  ...(() => {
+    const [a, b, c, d] = [
+      [0.5, 0.5, -0.5], [1.5, 0.5, 0.5], [0.5, 1.5, 0.5], [0.5, 0.5, 1.5]
+    ];
+    return [[a, c, b], [a, b, d], [a, d, c], [b, c, d]];
+  })()
+];
+const uShapeCells = [
+  [0, 0, 0], [1, 0, 0], [2, 0, 0],
+  [0, 1, 0], [2, 1, 0],
+  [0, 2, 0], [2, 2, 0]
+];
+const thinColumnCells = Array.from({ length: 5 }, (_, y) => [0, y, 0]);
 const cases = new Map([
   ["open-triangle.stl", asciiStl("open_triangle", [[[0, 0, 0], [1, 0, 0], [0, 1, 0]]])],
   ["open-box.stl", asciiStl("open_box", openBoxFaces())],
@@ -68,6 +111,8 @@ const cases = new Map([
   ["torus.stl", asciiStl("torus", torusFaces())],
   ["degenerate-collinear.stl", asciiStl("degenerate_collinear", [[[0, 0, 0], [1, 0, 0], [2, 0, 0]]])],
   ["degenerate-repeated.stl", asciiStl("degenerate_repeated", [[[0, 0, 0], [0, 0, 0], [0, 1, 0]]])],
+  ["near-degenerate.stl", asciiStl("near_degenerate", nearDegenerateTetra)],
+  ["self-intersection.stl", asciiStl("self_intersection", intersectingFaces)],
   ["non-manifold-edge.stl", asciiStl("non_manifold_edge", [
     ...tetra,
     [[0, 0, 0], [1, 0, 0], [0, -1, 0]]
@@ -76,6 +121,8 @@ const cases = new Map([
     ...tetra.slice(0, 3),
     [tetra[3][0], tetra[3][2], tetra[3][1]]
   ])],
+  ["multiple-axis-contours.stl", asciiStl("multiple_axis_contours", voxelFaces(uShapeCells))],
+  ["thin-target.stl", asciiStl("thin_target", voxelFaces(thinColumnCells))],
   ["empty.stl", "solid empty\nendsolid empty\n"]
 ]);
 

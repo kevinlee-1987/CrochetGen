@@ -1,0 +1,10 @@
+{
+  "seed_axis": [0, 1, 0],
+  "crochetgen": {
+    "physical": {
+      "target_longest_mm": 50,
+      "stitches_per_10cm": 8,
+      "rounds_per_10cm": 10
+    }
+  }
+}

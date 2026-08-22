@@ -16,7 +16,7 @@
 |---|---|
 | Remesher locked dependency build | Pass |
 | Remesher upstream unit tests | Pass: 4/4 |
-| CrochetGen CLI behavior tests | Pass: 17/17 |
+| CrochetGen CLI behavior tests | Pass: 23/23 |
 | Remesher release build | Pass |
 | Official `ellipse.stl` generation | Upstream exits successfully |
 | CrochetPARADE base validation | Pass |
@@ -27,7 +27,7 @@
 | Supported-model success in initial set | 3/3 models have at least one valid profile |
 | Exact repeated-output determinism | Pass: 18/18 combinations, two runs each |
 | Public `crochetgen generate` verification | Pass: 3/3 fixtures with promoted profile |
-| Fixed unsupported topology set | Pass: 10/10 rejected with no published candidate |
+| Fixed unsupported topology/geometry set | Pass: 14/14 rejected with expected diagnostics and no published candidate |
 | Supported-set regression after STL preflight | Pass: sphere, egg, drop |
 | PRD fixed supported-model set | Pass: 20/20 through the public CLI |
 | Full supported-set determinism | Pass: 20/20 exact Pattern hashes across two runs |
@@ -44,10 +44,10 @@
 3. A bounded six-profile scan found seam-free, single-yarn, closed-loop, validator-passing results for sphere, egg, and drop fixtures. The exact Pattern JSON was deterministic across two runs for all 18 combinations.
 4. The normalized `L=0.05`, CCW, top-seed profile passed all three fixtures in roughly 1.7–2.0 seconds per direct Remesher run. The fine `L=0.0333333333` profile also passed, but took roughly 14–24 seconds and did not improve the structural gates measured here.
 5. Seed and traversal orientation remain meaningful. The drop failed with two sewing edges under the auto-L CCW top seed but passed after reversing traversal, moving the seed to the bottom, or using the coarse/fine resolution. The egg side seed failed with four sewing edges. CrochetGen must therefore keep the hard gate and eventually select among bounded candidates rather than assuming one orientation always works.
-6. The promoted profile uses an absolute `L` in model units and is valid only for the normalized benchmark scale. Arbitrary STL inputs still need scale-aware parameter derivation before this can become the product default.
+6. The original promoted profile uses an absolute `L` in model units and remains useful only for the normalized benchmark scale. The public CLI now optionally derives `L` from a 50–500 mm target longest dimension and measured horizontal gauge, applies it to every bounded profile, and records the calculation in `dimensions-report.json`.
 7. The public CLI now supports at most seven explicitly configured fallback profiles. With the default bounded strategy, sphere and egg select `baseline`; drop rejects the baseline at two sewing edges and selects `reverse-direction` at zero sewing edges. All three publish through the same fail-closed `generate` boundary.
-8. STL preflight now rejects open edges, multiple components, non-manifold edges, exact zero-area triangles, inconsistent face winding, non-spherical Euler topology, empty files, and the 50,000-triangle limit before Remesher starts.
-9. The fixed unsupported set passes 10/10. This establishes the PRD's initial unsupported-topology fixture count, but self-intersections, near-degenerate faces, overly thin structures, and multiple contours in axis slices still need dedicated geometry checks.
+8. STL preflight now rejects open edges, multiple components, non-manifold edges, exact and near-degenerate triangles, intersecting/coplanar-overlapping surfaces, inconsistent face winding, non-spherical Euler topology, empty files, and the 50,000-triangle limit before Remesher starts.
+9. Main-axis preflight samples 21 interior slices. It rejects multiple contours before Remesher; when physical parameters are present, central effective slices must have at least four stitches of circumference. The fixed unsupported set passes 14/14 and now verifies each expected diagnostic category.
 10. The supported fixture set now contains 20 normalized shapes. All 20 pass the default bounded strategy in both runs, exceeding the PRD's 90% structural-generation threshold. Eighteen select `baseline`; drop and lemon consistently select `reverse-direction`.
 11. Every published candidate now includes `stitch-report.json`. Across the final 20-model, two-run benchmark, all 1,872 round transitions pass: current stitches have parent connections, and previous parent connections plus explicit `sk` operations equal the prior-round stitch count. Models contain 40–53 rounds with observed per-round counts from 1 to 107 stitches.
 12. CrochetPARADE uses explicit `sk` tokens in some valid closure/decrease rows. Treating every missing parent edge as an error falsely rejected egg, drop, and tall ellipsoid shapes; the report now distinguishes a declared skip from an unexplained orphan.
@@ -55,6 +55,7 @@
 14. Every candidate now includes `geometry-report.json`, using deterministic bidirectional point-to-triangle samples normalized by the input bounding-box diagonal. The final 20-model, two-run benchmark reports symmetric p95 values from 0.134% to 0.222%, a worst sampled maximum of 0.838%, and no warning axis bins.
 15. The geometry metric measures how closely the Remesher patch follows the source STL. It does not model yarn elasticity, stuffing, gauge variation, or hand tension. The 5% line is deliberately non-blocking and provisional because PRD section 17.2 still leaves the release metric and threshold open.
 16. Geometry warnings are surfaced in both `geometry-report.json` and the candidate manifest as `GEOMETRY_P95_ABOVE_RESEARCH_THRESHOLD`; a warning does not bypass or weaken structural gates.
+17. Horizontal and vertical gauge are stored separately. Horizontal gauge determines the nominal Remesher `L`; vertical gauge determines round height and the estimated axial round count. CrochetPARADE still uses one isotropic `L`, so physical trials must validate whether vertical compensation is needed.
 
 ## Benchmark artifacts
 
@@ -68,7 +69,6 @@
 
 ## Remaining Phase 0 work
 
-- Add self-intersection, near-degenerate, thin-structure, and axis-slice contour checks.
-- Derive resolution `L` from confirmed target size and gauge instead of raw STL units.
 - Complete physical crochet trials for at least three distinct shapes; automated structural validation is not a substitute for this gate.
 - Approve the release geometry metric/threshold and correlate the sampled patch error with physical crochet measurements.
+- Calibrate vertical gauge against physical results and decide whether the Remesher input needs anisotropic axial compensation.

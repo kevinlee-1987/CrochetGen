@@ -27,22 +27,25 @@ const results = [];
 try {
   for (const model of models) {
     const inputPath = path.resolve(model.path);
+    const configPath = path.resolve(model.configPath ?? CONFIG);
     const outputPath = path.join(workDir, model.id);
     const startedAt = performance.now();
     const result = spawnSync(
       process.execPath,
-      [CLI, "generate", "--input", inputPath, "--config", CONFIG, "--output", outputPath],
+      [CLI, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
       { cwd: ROOT, encoding: "utf8", timeout: 10_000, maxBuffer: 1024 * 1024 }
     );
     const outputPublished = await exists(outputPath);
     const reason = (result.stderr ?? "").trim().split(/\r?\n/)[0] || null;
-    const rejected = result.status !== 0 && !outputPublished;
+    const reasonMatched = reason?.toLowerCase().includes(model.expectedReason.toLowerCase()) ?? false;
+    const rejected = result.status !== 0 && !outputPublished && reasonMatched;
     results.push({
       id: model.id,
       expectedReason: model.expectedReason,
       rejected,
       exitCode: result.status,
       outputPublished,
+      reasonMatched,
       elapsedMs: Math.round(performance.now() - startedAt),
       reason
     });

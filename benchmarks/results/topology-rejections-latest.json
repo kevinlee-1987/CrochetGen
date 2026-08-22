@@ -1,8 +1,8 @@
 {
   "schemaVersion": "0.1.0",
-  "generatedAt": "2026-08-21T16:32:06.139Z",
-  "passed": 10,
-  "total": 10,
+  "generatedAt": "2026-08-22T02:41:29.130Z",
+  "passed": 14,
+  "total": 14,
   "results": [
     {
       "id": "open-triangle",
@@ -10,7 +10,8 @@
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 63,
+      "reasonMatched": true,
+      "elapsedMs": 60,
       "reason": "unsupported STL topology: found 3 open edges; provide a closed watertight mesh"
     },
     {
@@ -19,16 +20,18 @@
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 61,
+      "reasonMatched": true,
+      "elapsedMs": 64,
       "reason": "unsupported STL topology: found 4 open edges; provide a closed watertight mesh"
     },
     {
       "id": "two-components",
-      "expectedReason": "multiple connected components",
+      "expectedReason": "connected components",
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 66,
+      "reasonMatched": true,
+      "elapsedMs": 65,
       "reason": "unsupported STL topology: found 2 connected components; provide one closed body"
     },
     {
@@ -37,26 +40,49 @@
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 72,
+      "reasonMatched": true,
+      "elapsedMs": 68,
       "reason": "unsupported STL through-hole topology: Euler characteristic 0; expected 2 for a sphere-like body"
     },
     {
       "id": "degenerate-collinear",
-      "expectedReason": "zero-area triangle",
+      "expectedReason": "degenerate triangle",
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 65,
+      "reasonMatched": true,
+      "elapsedMs": 64,
       "reason": "unsupported STL geometry: found 1 degenerate triangle with zero area"
     },
     {
       "id": "degenerate-repeated",
-      "expectedReason": "zero-area triangle",
+      "expectedReason": "degenerate triangle",
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
+      "reasonMatched": true,
       "elapsedMs": 63,
       "reason": "unsupported STL geometry: found 1 degenerate triangle with zero area"
+    },
+    {
+      "id": "near-degenerate",
+      "expectedReason": "near-degenerate triangle",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "reasonMatched": true,
+      "elapsedMs": 60,
+      "reason": "unsupported STL geometry: found 2 near-degenerate triangles below quality 0.000001"
+    },
+    {
+      "id": "self-intersection",
+      "expectedReason": "self-intersection",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "reasonMatched": true,
+      "elapsedMs": 65,
+      "reason": "unsupported STL geometry: self-intersection between triangles 0 and 4"
     },
     {
       "id": "non-manifold-edge",
@@ -64,7 +90,8 @@
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 73,
+      "reasonMatched": true,
+      "elapsedMs": 65,
       "reason": "unsupported STL topology: found 1 non-manifold edge; each edge must belong to exactly two faces"
     },
     {
@@ -73,16 +100,38 @@
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 74,
+      "reasonMatched": true,
+      "elapsedMs": 64,
       "reason": "unsupported STL orientation: found inconsistent face winding across 3 edges"
     },
     {
-      "id": "empty",
-      "expectedReason": "invalid STL",
+      "id": "multiple-axis-contours",
+      "expectedReason": "multiple contours",
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
+      "reasonMatched": true,
       "elapsedMs": 67,
+      "reason": "unsupported STL shape: found 2 multiple contours in an axis slice at 35.7%"
+    },
+    {
+      "id": "thin-target",
+      "expectedReason": "thin structure",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "reasonMatched": true,
+      "elapsedMs": 79,
+      "reason": "unsupported physical target: thin structure is 3.2 stitches around at 11.9%; at least 4 stitches are required—enlarge the target or use a finer gauge"
+    },
+    {
+      "id": "empty",
+      "expectedReason": "invalid ASCII STL",
+      "rejected": true,
+      "exitCode": 1,
+      "outputPublished": false,
+      "reasonMatched": true,
+      "elapsedMs": 64,
       "reason": "invalid ASCII STL: expected three vertices per facet"
     },
     {
@@ -91,7 +140,8 @@
       "rejected": true,
       "exitCode": 1,
       "outputPublished": false,
-      "elapsedMs": 68,
+      "reasonMatched": true,
+      "elapsedMs": 75,
       "reason": "STL exceeds the 50000 triangle limit"
     }
   ]

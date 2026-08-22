@@ -7,7 +7,19 @@ The current deliverable is a fail-closed command-line adapter, not the final pro
 ## Current architecture
 
 ```text
-STL + Remesher config
+STL + target size + measured gauge
+        |
+        v
+Topology and crochetability preflight
+  - watertight, manifold, consistently wound sphere-like body
+  - no self-intersections or near-degenerate faces
+  - one contour per main-axis slice
+  - at least four stitches around effective thin structures
+        |
+        v
+Physical scale derivation
+  - horizontal gauge -> nominal Remesher L
+  - vertical gauge -> round-height estimate
         |
         v
 CrochetPARADE Remesher (pinned Rust CLI)
@@ -71,6 +83,7 @@ Success produces:
 - `pattern.json`
 - `stitch-report.json`
 - `geometry-report.json`
+- `dimensions-report.json` when physical parameters are provided
 - `patch.gltf` and its associated binary when emitted upstream
 - `remesher.log`
 - `validator.log`
@@ -84,13 +97,31 @@ Any failed gate returns a non-zero exit code and publishes no candidate director
 
 The optional `crochetgen.candidate_profiles` array in the config defines at most seven bounded fallback attempts. Each item has an `id` and shallow `overrides` for Remesher settings. CrochetGen tries them in order only when the baseline is rejected, records every attempt in `manifest.json`, and publishes the first fully validated candidate. `configs/phase0-default.json` currently uses the data-backed direction and opposite-pole fallbacks.
 
+For a scale-aware research run, start from `configs/physical-example.json` and provide:
+
+```json
+{
+  "crochetgen": {
+    "physical": {
+      "target_longest_mm": 150,
+      "stitches_per_10cm": 20,
+      "rounds_per_10cm": 22
+    }
+  }
+}
+```
+
+`target_longest_mm` must be between 50 and 500 mm. Both gauge values must be measured positive numbers. CrochetGen derives `stitchWidth = 100 / stitchesPer10cm`, maps it into model units, and forces `auto_l=false` with the derived `l` for every candidate profile. It writes the calculation, target bounding box, axial size, round-height estimate, and minimum effective circumference to `dimensions-report.json`.
+
+The upstream Remesher has one isotropic nominal stitch length. The horizontal gauge currently controls `L`; the vertical gauge is preserved separately and used to estimate axial round count. Physical trials are still required to determine whether anisotropic geometry compensation is needed.
+
 ## Tests
 
 ```powershell
 npm.cmd test
 ```
 
-The tests exercise the public `generate` command. They cover incomplete upstream traversal, multi-yarn results, sewing seams, open loops, validator failure, bounded profile fallback, STL topology rejection, and successful atomic publication.
+The tests exercise the public `generate` command. They cover incomplete upstream traversal, multi-yarn results, sewing seams, open loops, validator failure, bounded profile fallback, physical scale derivation, thin-target rejection, main-axis multi-contour rejection, self-intersection, near-degenerate faces, STL topology rejection, and successful atomic publication.
 
 ## Phase 0 benchmark
 
@@ -103,7 +134,7 @@ npm.cmd run benchmark:phase0
 
 Set `CROCHETGEN_BENCHMARK_REPEATS=2` to compare exact Pattern JSON hashes across repeated runs. The generated reports are written to `benchmarks/results/latest.json` and `benchmarks/results/latest.md`.
 
-The current promoted research profile is `benchmarks/profiles/05-coarse-ccw-top-x.json`. It passed all candidate gates for all three initial fixtures; it is not yet a universal default for arbitrary-scale STL files because its `L` is expressed in model units.
+The original promoted normalized research profile is `benchmarks/profiles/05-coarse-ccw-top-x.json`. Scale-aware runs should now use `crochetgen.physical`, which replaces raw `L`/`auto_l` values with a target-size and gauge-derived `L`.
 
 Run the default bounded strategy against all 20 supported fixtures twice and require exact Pattern JSON reproducibility:
 
@@ -121,7 +152,7 @@ npm.cmd run benchmark:unsupported-models
 npm.cmd run benchmark:topology
 ```
 
-This currently covers ten deterministic cases and requires all of them to exit non-zero without publishing a candidate directory.
+This currently covers fourteen deterministic cases and requires every case to exit non-zero, match its expected diagnostic category, and publish no candidate directory.
 
 ## Documents
 

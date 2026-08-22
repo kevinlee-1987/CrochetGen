@@ -113,6 +113,35 @@ function torusStl(majorSegments = 8, minorSegments = 6) {
   return lines.join("\n");
 }
 
+function voxelStl(cells) {
+  const occupied = new Set(cells.map(([x, y, z]) => `${x},${y},${z}`));
+  const directions = [
+    { offset: [-1, 0, 0], quad: ([x, y, z]) => [[x, y, z], [x, y, z + 1], [x, y + 1, z + 1], [x, y + 1, z]] },
+    { offset: [1, 0, 0], quad: ([x, y, z]) => [[x + 1, y, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x + 1, y, z + 1]] },
+    { offset: [0, -1, 0], quad: ([x, y, z]) => [[x, y, z], [x + 1, y, z], [x + 1, y, z + 1], [x, y, z + 1]] },
+    { offset: [0, 1, 0], quad: ([x, y, z]) => [[x, y + 1, z], [x, y + 1, z + 1], [x + 1, y + 1, z + 1], [x + 1, y + 1, z]] },
+    { offset: [0, 0, -1], quad: ([x, y, z]) => [[x, y, z], [x, y + 1, z], [x + 1, y + 1, z], [x + 1, y, z]] },
+    { offset: [0, 0, 1], quad: ([x, y, z]) => [[x, y, z + 1], [x + 1, y, z + 1], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]] }
+  ];
+  const lines = ["solid voxels"];
+  const facet = (vertices) => {
+    lines.push("  facet normal 0 0 0", "    outer loop");
+    for (const vertex of vertices) lines.push(`      vertex ${vertex.join(" ")}`);
+    lines.push("    endloop", "  endfacet");
+  };
+  for (const cell of cells) {
+    for (const { offset, quad } of directions) {
+      const neighbor = cell.map((value, axis) => value + offset[axis]);
+      if (occupied.has(neighbor.join(","))) continue;
+      const [a, b, c, d] = quad(cell);
+      facet([a, b, c]);
+      facet([a, c, d]);
+    }
+  }
+  lines.push("endsolid voxels", "");
+  return lines.join("\n");
+}
+
 test("generate rejects traversal warnings and publishes no result", async () => {
   const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-warning-"));
   const inputPath = path.join(workDir, "model.stl");
@@ -194,6 +223,59 @@ test("generate publishes a validated candidate atomically", async () => {
   assert.equal(geometryReport.status, "pass");
   assert.equal(geometryReport.metrics.symmetric.p95Normalized, 0);
   assert.equal(geometryReport.metrics.symmetric.maxNormalized, 0);
+});
+
+test("generate derives Remesher L from target size and measured gauge", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-physical-scale-"));
+  const inputPath = path.join(workDir, "model.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+  await writeFile(inputPath, VALID_TETRAHEDRON_STL, "utf8");
+  await writeFile(
+    configPath,
+    `${JSON.stringify({
+      seed_axis: [0, 0, 1],
+      crochetgen: {
+        physical: {
+          target_longest_mm: 200,
+          stitches_per_10cm: 20,
+          rounds_per_10cm: 25
+        }
+      }
+    }, null, 2)}\n`,
+    "utf8"
+  );
+
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+      }
+    }
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  const effectiveConfig = JSON.parse(
+    await readFile(path.join(outputPath, "config.effective.json"), "utf8")
+  );
+  assert.equal(effectiveConfig.auto_l, false);
+  assert.equal(effectiveConfig.l, 0.025);
+  const report = JSON.parse(await readFile(path.join(outputPath, "dimensions-report.json"), "utf8"));
+  assert.deepEqual(report.target.boundingBoxMm, [200, 200, 200]);
+  assert.equal(report.gauge.stitchWidthMm, 5);
+  assert.equal(report.gauge.roundHeightMm, 4);
+  assert.equal(report.remesher.lModelUnits, 0.025);
+  assert.equal(report.estimates.roundsAlongAxis, 50);
+  const manifest = JSON.parse(await readFile(path.join(outputPath, "manifest.json"), "utf8"));
+  assert.equal(manifest.checks.physicalScale, "pass");
 });
 
 test("generate rejects a pattern that requires multiple yarns", async () => {
@@ -463,6 +545,87 @@ test("generate rejects an STL containing multiple closed components", async () =
   });
 });
 
+test("generate rejects a closed body with multiple contours in an axis slice", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-multi-contour-"));
+  const inputPath = path.join(workDir, "u-shape.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+  const cells = [
+    [0, 0, 0], [1, 0, 0], [2, 0, 0],
+    [0, 1, 0], [2, 1, 0],
+    [0, 2, 0], [2, 2, 0]
+  ];
+  await writeFile(inputPath, voxelStl(cells), "utf8");
+  await writeFile(configPath, `${JSON.stringify({ seed_axis: [0, 1, 0] })}\n`, "utf8");
+
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+      }
+    }
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /multiple contours.*axis slice/i);
+  await assert.rejects(readFile(path.join(outputPath, "manifest.json"), "utf8"), {
+    code: "ENOENT"
+  });
+});
+
+test("generate rejects a physical target whose effective circumference is below four stitches", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-thin-target-"));
+  const inputPath = path.join(workDir, "thin-column.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+  const cells = Array.from({ length: 5 }, (_, y) => [0, y, 0]);
+  await writeFile(inputPath, voxelStl(cells), "utf8");
+  await writeFile(
+    configPath,
+    `${JSON.stringify({
+      seed_axis: [0, 1, 0],
+      crochetgen: {
+        physical: {
+          target_longest_mm: 50,
+          stitches_per_10cm: 8,
+          rounds_per_10cm: 10
+        }
+      }
+    })}\n`,
+    "utf8"
+  );
+
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+      }
+    }
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /thin structure.*3\.2 stitches.*at least 4/i);
+  await assert.rejects(readFile(path.join(outputPath, "manifest.json"), "utf8"), {
+    code: "ENOENT"
+  });
+});
+
 test("generate reports a non-manifold edge before secondary open edges", async () => {
   const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-non-manifold-stl-"));
   const inputPath = path.join(workDir, "non-manifold.stl");
@@ -539,6 +702,147 @@ endsolid degenerate
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /1 degenerate triangle/i);
+  await assert.rejects(readFile(path.join(outputPath, "manifest.json"), "utf8"), {
+    code: "ENOENT"
+  });
+});
+
+test("generate rejects near-degenerate STL triangles with non-zero area", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-near-degenerate-stl-"));
+  const inputPath = path.join(workDir, "near-degenerate.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+  const a = [0, 0, 0];
+  const b = [1, 0, 0];
+  const c = [1e-10, 1e-12, 0];
+  const d = [0, 0, 1];
+  await writeFile(
+    inputPath,
+    voxelStl([]).replace(
+      "solid voxels\nendsolid voxels\n",
+      `solid near_degenerate\n${[
+        [a, c, b], [a, b, d], [a, d, c], [b, c, d]
+      ].map((face) => `  facet normal 0 0 0\n    outer loop\n${face.map((vertex) => `      vertex ${vertex.join(" ")}`).join("\n")}\n    endloop\n  endfacet`).join("\n")}\nendsolid near_degenerate\n`
+    ),
+    "utf8"
+  );
+  await writeFile(configPath, "{}\n", "utf8");
+
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+      }
+    }
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /near-degenerate triangle/i);
+  await assert.rejects(readFile(path.join(outputPath, "manifest.json"), "utf8"), {
+    code: "ENOENT"
+  });
+});
+
+test("generate rejects intersecting triangle surfaces", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-self-intersection-"));
+  const inputPath = path.join(workDir, "intersecting-tetrahedra.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+  const tetraFaces = ([a, b, c, d]) => [
+    [a, c, b], [a, b, d], [a, d, c], [b, c, d]
+  ];
+  const faces = [
+    ...tetraFaces([[0, 0, 0], [2, 0, 0], [0, 2, 0], [0, 0, 2]]),
+    ...tetraFaces([[0.5, 0.5, -0.5], [1.5, 0.5, 0.5], [0.5, 1.5, 0.5], [0.5, 0.5, 1.5]])
+  ];
+  const stl = [
+    "solid self_intersection",
+    ...faces.flatMap((face) => [
+      "  facet normal 0 0 0",
+      "    outer loop",
+      ...face.map((vertex) => `      vertex ${vertex.join(" ")}`),
+      "    endloop",
+      "  endfacet"
+    ]),
+    "endsolid self_intersection",
+    ""
+  ].join("\n");
+  await writeFile(inputPath, stl, "utf8");
+  await writeFile(configPath, "{}\n", "utf8");
+
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+      }
+    }
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /self-intersection.*triangles/i);
+  await assert.rejects(readFile(path.join(outputPath, "manifest.json"), "utf8"), {
+    code: "ENOENT"
+  });
+});
+
+test("generate rejects coplanar overlapping triangle surfaces", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "crochetgen-coplanar-overlap-"));
+  const inputPath = path.join(workDir, "coplanar-overlap.stl");
+  const configPath = path.join(workDir, "config.json");
+  const outputPath = path.join(workDir, "result");
+  await writeFile(inputPath, `solid coplanar_overlap
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 2 0 0
+      vertex 0 2 0
+    endloop
+  endfacet
+  facet normal 0 0 1
+    outer loop
+      vertex 1 -0.5 0
+      vertex 1 1.5 0
+      vertex -0.5 1 0
+    endloop
+  endfacet
+endsolid coplanar_overlap
+`, "utf8");
+  await writeFile(configPath, "{}\n", "utf8");
+
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, "generate", "--input", inputPath, "--config", configPath, "--output", outputPath],
+    {
+      cwd: projectRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CROCHETGEN_REMESHER_BIN: process.execPath,
+        CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeValidRemesherPath]),
+        CROCHETGEN_VALIDATOR_BIN: process.execPath,
+        CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+      }
+    }
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /self-intersection.*triangles/i);
   await assert.rejects(readFile(path.join(outputPath, "manifest.json"), "utf8"), {
     code: "ENOENT"
   });

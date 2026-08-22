@@ -143,7 +143,7 @@
       "id": "two-components",
       "path": "benchmarks/unsupported/two-components.stl",
       "expectedSupport": "unsupported",
-      "expectedReason": "multiple connected components"
+      "expectedReason": "connected components"
     },
     {
       "id": "torus",
@@ -155,13 +155,25 @@
       "id": "degenerate-collinear",
       "path": "benchmarks/unsupported/degenerate-collinear.stl",
       "expectedSupport": "unsupported",
-      "expectedReason": "zero-area triangle"
+      "expectedReason": "degenerate triangle"
     },
     {
       "id": "degenerate-repeated",
       "path": "benchmarks/unsupported/degenerate-repeated.stl",
       "expectedSupport": "unsupported",
-      "expectedReason": "zero-area triangle"
+      "expectedReason": "degenerate triangle"
+    },
+    {
+      "id": "near-degenerate",
+      "path": "benchmarks/unsupported/near-degenerate.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "near-degenerate triangle"
+    },
+    {
+      "id": "self-intersection",
+      "path": "benchmarks/unsupported/self-intersection.stl",
+      "expectedSupport": "unsupported",
+      "expectedReason": "self-intersection"
     },
     {
       "id": "non-manifold-edge",
@@ -176,10 +188,24 @@
       "expectedReason": "inconsistent face winding"
     },
     {
+      "id": "multiple-axis-contours",
+      "path": "benchmarks/unsupported/multiple-axis-contours.stl",
+      "configPath": "benchmarks/profiles/unsupported-multi-contour.json",
+      "expectedSupport": "unsupported",
+      "expectedReason": "multiple contours"
+    },
+    {
+      "id": "thin-target",
+      "path": "benchmarks/unsupported/thin-target.stl",
+      "configPath": "benchmarks/profiles/unsupported-thin-target.json",
+      "expectedSupport": "unsupported",
+      "expectedReason": "thin structure"
+    },
+    {
       "id": "empty",
       "path": "benchmarks/unsupported/empty.stl",
       "expectedSupport": "unsupported",
-      "expectedReason": "invalid STL"
+      "expectedReason": "invalid ASCII STL"
     },
     {
       "id": "triangle-limit",
