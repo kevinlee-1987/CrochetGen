@@ -1,0 +1,340 @@
+import { randomUUID } from "node:crypto";
+import { link, lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export class CreativeProjectStoreError extends Error {
+  constructor(code, message, options = {}) {
+    super(message, options);
+    this.name = "CreativeProjectStoreError";
+    this.code = code;
+  }
+}
+
+function assertProjectId(id) {
+  if (typeof id !== "string" || !UUID_PATTERN.test(id)) {
+    throw new CreativeProjectStoreError("INVALID_PROJECT_ID", "project id must be a valid UUID");
+  }
+}
+
+function assertConversationId(id) {
+  if (typeof id !== "string" || !UUID_PATTERN.test(id)) {
+    throw new CreativeProjectStoreError("INVALID_CONVERSATION_ID", "conversation id must be a valid UUID");
+  }
+}
+
+async function atomicWriteJson(targetPath, value) {
+  const temporaryPath = path.join(path.dirname(targetPath), `.${path.basename(targetPath)}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    await rename(temporaryPath, targetPath);
+  } finally {
+    await unlink(temporaryPath).catch(() => {});
+  }
+}
+
+async function immutableWriteJson(targetPath, value) {
+  const temporaryPath = path.join(path.dirname(targetPath), `.${path.basename(targetPath)}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    await link(temporaryPath, targetPath);
+  } finally {
+    await unlink(temporaryPath).catch(() => {});
+  }
+}
+
+async function readJson(filePath) {
+  return JSON.parse(await readFile(filePath, "utf8"));
+}
+
+export function createCreativeProjectStore({ dataDir }) {
+  if (typeof dataDir !== "string" || dataDir.length === 0) {
+    throw new TypeError("dataDir is required");
+  }
+  const projectsRoot = path.join(path.resolve(dataDir), "creative-projects");
+  const writeTails = new Map();
+  const withWriteLock = async (key, operation) => {
+    const previous = writeTails.get(key) ?? Promise.resolve();
+    const current = previous.catch(() => {}).then(operation);
+    writeTails.set(key, current);
+    try {
+      return await current;
+    } finally {
+      if (writeTails.get(key) === current) writeTails.delete(key);
+    }
+  };
+  const projectPath = (id) => {
+    assertProjectId(id);
+    return path.join(projectsRoot, id);
+  };
+  const assertSafeDirectory = async (directory) => {
+    const stats = await lstat(directory);
+    if (stats.isSymbolicLink()) {
+      throw new CreativeProjectStoreError("SYMLINK_NOT_ALLOWED", "linked directories are not allowed in the creative project store");
+    }
+    if (!stats.isDirectory()) {
+      throw new CreativeProjectStoreError("INVALID_STORE_DIRECTORY", "creative project path is not a directory");
+    }
+    const [resolvedRoot, resolvedDirectory] = await Promise.all([
+      realpath(projectsRoot),
+      realpath(directory)
+    ]);
+    const relative = path.relative(resolvedRoot, resolvedDirectory);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new CreativeProjectStoreError("PATH_OUTSIDE_STORE", "creative project path resolves outside the store root");
+    }
+  };
+  const assertSafeProjectDirectory = async (projectId) => {
+    const directory = projectPath(projectId);
+    await assertSafeDirectory(directory);
+    return directory;
+  };
+  const revisionFileName = (revision) => {
+    if (!Number.isInteger(revision) || revision < 1 || revision > 999999) {
+      throw new CreativeProjectStoreError("INVALID_DESIGN_REVISION", "design revision must be an integer from 1 to 999999");
+    }
+    return `${String(revision).padStart(6, "0")}.json`;
+  };
+  const revisionPath = (projectId, revision) => path.join(
+    projectPath(projectId),
+    "design-revisions",
+    revisionFileName(revision)
+  );
+  const conversationPath = (projectId, conversationId) => {
+    assertConversationId(conversationId);
+    return path.join(projectPath(projectId), "conversations", `${conversationId}.json`);
+  };
+
+  return {
+    async createProject(project) {
+      assertProjectId(project?.id);
+      await mkdir(projectsRoot, { recursive: true });
+      const directory = projectPath(project.id);
+      try {
+        await mkdir(directory);
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          await assertSafeDirectory(directory);
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_EXISTS", "creative project already exists", { cause: error });
+        }
+        throw error;
+      }
+      await Promise.all([
+        mkdir(path.join(directory, "conversations")),
+        mkdir(path.join(directory, "design-revisions"))
+      ]);
+      await atomicWriteJson(path.join(directory, "project.json"), project);
+      return structuredClone(project);
+    },
+
+    async readProject(id) {
+      try {
+        const directory = await assertSafeProjectDirectory(id);
+        return await readJson(path.join(directory, "project.json"));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_CORRUPT", "creative project metadata is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async updateProject(project) {
+      assertProjectId(project?.id);
+      const targetPath = path.join(projectPath(project.id), "project.json");
+      return withWriteLock(targetPath, async () => {
+        await assertSafeProjectDirectory(project.id).catch((error) => {
+          if (error?.code === "ENOENT") {
+            throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+          }
+          throw error;
+        });
+        try {
+          await readFile(targetPath, "utf8");
+        } catch (error) {
+          if (error?.code === "ENOENT") {
+            throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+          }
+          throw error;
+        }
+        await atomicWriteJson(targetPath, project);
+        return structuredClone(project);
+      });
+    },
+
+    async listProjects() {
+      let entries;
+      try {
+        entries = await readdir(projectsRoot, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return { items: [], total: 0, diagnostics: [] };
+        throw error;
+      }
+      const items = [];
+      const diagnostics = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !UUID_PATTERN.test(entry.name)) continue;
+        try {
+          items.push(await this.readProject(entry.name));
+        } catch (error) {
+          diagnostics.push({ projectId: entry.name, code: error?.code ?? "CREATIVE_PROJECT_READ_FAILED" });
+        }
+      }
+      items.sort((left, right) => (
+        String(right.updatedAt).localeCompare(String(left.updatedAt)) || left.id.localeCompare(right.id)
+      ));
+      return { items, total: items.length, diagnostics };
+    },
+
+    async writeDesignRevision(projectId, designSpec) {
+      assertProjectId(projectId);
+      revisionFileName(designSpec?.revision);
+      if (designSpec?.projectId !== projectId) {
+        throw new CreativeProjectStoreError("DESIGN_PROJECT_MISMATCH", "design revision belongs to another project");
+      }
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      await assertSafeDirectory(path.join(directory, "design-revisions"));
+      const targetPath = revisionPath(projectId, designSpec?.revision);
+      try {
+        await immutableWriteJson(targetPath, designSpec);
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new CreativeProjectStoreError("DESIGN_REVISION_EXISTS", "design revision already exists", { cause: error });
+        }
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      }
+      return structuredClone(designSpec);
+    },
+
+    async readDesignRevision(projectId, revision) {
+      revisionFileName(revision);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        await assertSafeDirectory(path.join(directory, "design-revisions"));
+        return await readJson(revisionPath(projectId, revision));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("DESIGN_REVISION_NOT_FOUND", "design revision does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("DESIGN_REVISION_CORRUPT", "design revision is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listDesignRevisions(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const revisionsDirectory = path.join(directory, "design-revisions");
+        await assertSafeDirectory(revisionsDirectory);
+        entries = await readdir(revisionsDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      }
+      const revisions = entries
+        .filter((entry) => entry.isFile() && /^\d{6}\.json$/.test(entry.name))
+        .map((entry) => Number(entry.name.slice(0, 6)))
+        .sort((left, right) => left - right);
+      return Promise.all(revisions.map((revision) => this.readDesignRevision(projectId, revision)));
+    },
+
+    async createConversation(projectId, { createdAt }) {
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      await assertSafeDirectory(path.join(directory, "conversations"));
+      const conversation = {
+        schemaVersion: "2.0.0",
+        id: randomUUID(),
+        projectId,
+        messages: [],
+        createdAt,
+        updatedAt: createdAt
+      };
+      try {
+        await immutableWriteJson(conversationPath(projectId, conversation.id), conversation);
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      }
+      return structuredClone(conversation);
+    },
+
+    async readConversation(projectId, conversationId) {
+      assertConversationId(conversationId);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        await assertSafeDirectory(path.join(directory, "conversations"));
+        return await readJson(conversationPath(projectId, conversationId));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CONVERSATION_NOT_FOUND", "conversation does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("CONVERSATION_CORRUPT", "conversation is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async appendMessage(projectId, conversationId, message) {
+      assertConversationId(conversationId);
+      const targetPath = conversationPath(projectId, conversationId);
+      return withWriteLock(targetPath, async () => {
+        const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+          if (error?.code === "ENOENT") {
+            throw new CreativeProjectStoreError("CONVERSATION_NOT_FOUND", "conversation does not exist", { cause: error });
+          }
+          throw error;
+        });
+        await assertSafeDirectory(path.join(directory, "conversations"));
+        let conversation;
+        try {
+          conversation = await readJson(targetPath);
+        } catch (error) {
+          if (error?.code === "ENOENT") {
+            throw new CreativeProjectStoreError("CONVERSATION_NOT_FOUND", "conversation does not exist", { cause: error });
+          }
+          if (error instanceof SyntaxError) {
+            throw new CreativeProjectStoreError("CONVERSATION_CORRUPT", "conversation is not valid JSON", { cause: error });
+          }
+          throw error;
+        }
+        const messages = [...conversation.messages, structuredClone(message)].sort((left, right) => (
+          String(left.createdAt).localeCompare(String(right.createdAt)) || String(left.id).localeCompare(String(right.id))
+        ));
+        const updated = {
+          ...conversation,
+          messages,
+          updatedAt: String(message.createdAt).localeCompare(String(conversation.updatedAt)) > 0
+            ? message.createdAt
+            : conversation.updatedAt
+        };
+        await atomicWriteJson(targetPath, updated);
+        return structuredClone(updated);
+      });
+    }
+  };
+}
