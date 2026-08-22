@@ -129,6 +129,7 @@ function boundsOf(...meshes) {
 
 function createLayerGuides(mesh, bounds, rounds) {
   const groups = { inc: [], dec: [], neutral: [] };
+  const roundGuides = [];
   const zRange = bounds.extent[2] || Math.max(...bounds.extent);
   for (let roundIndex = 0; roundIndex < rounds.length; roundIndex += 1) {
     const z = bounds.minimum[2] + (((roundIndex + 0.5) / rounds.length) * zRange);
@@ -147,24 +148,33 @@ function createLayerGuides(mesh, bounds, rounds) {
       if (distance <= zRange / Math.max(8, rounds.length * 1.4)) radius = Math.max(radius, candidateRadius);
     }
     radius = radius || nearestRadius;
-    if (!(radius > 0)) continue;
+    if (!(radius > 0)) {
+      roundGuides.push(new Float32Array());
+      continue;
+    }
     const instruction = rounds[roundIndex].instructionZh ?? "";
     const hasIncrease = /\binc\b/.test(instruction);
     const hasDecrease = /\bdec\b/.test(instruction);
     const group = hasIncrease ? "inc" : hasDecrease ? "dec" : "neutral";
     const segments = 32;
+    const roundPoints = [];
     for (let segment = 0; segment < segments; segment += 1) {
       for (const point of [segment, segment + 1]) {
         const angle = ((point % segments) / segments) * Math.PI * 2;
-        groups[group].push(
+        roundPoints.push(
           bounds.center[0] + (Math.cos(angle) * radius),
           bounds.center[1] + (Math.sin(angle) * radius),
           z
         );
       }
     }
+    groups[group].push(...roundPoints);
+    roundGuides.push(new Float32Array(roundPoints));
   }
-  return Object.fromEntries(Object.entries(groups).map(([key, value]) => [key, new Float32Array(value)]));
+  return {
+    ...Object.fromEntries(Object.entries(groups).map(([key, value]) => [key, new Float32Array(value)])),
+    rounds: roundGuides
+  };
 }
 
 function compileShader(gl, type, source) {
@@ -275,13 +285,15 @@ export async function mountPreview({ descriptor, canvas, rounds, onContextLost }
     axis: createGpuMesh(gl, lineMesh(axis)),
     inc: createGpuMesh(gl, lineMesh(guides.inc)),
     dec: createGpuMesh(gl, lineMesh(guides.dec)),
-    neutral: createGpuMesh(gl, lineMesh(guides.neutral))
+    neutral: createGpuMesh(gl, lineMesh(guides.neutral)),
+    rounds: guides.rounds.map((points) => createGpuMesh(gl, lineMesh(points)))
   };
   const maximumExtent = Math.max(...bounds.extent) || 1;
   let mode = "overlay";
   let rotationX = -0.42;
   let rotationY = 0.68;
   let zoom = 1;
+  let selectedRound = 0;
   let animationFrame = null;
 
   function bindMesh(mesh) {
@@ -336,6 +348,7 @@ export async function mountPreview({ descriptor, canvas, rounds, onContextLost }
       draw(meshes.inc, gl.LINES, [0.96, 0.38, 0.26, 0.62], true);
       draw(meshes.dec, gl.LINES, [0.38, 0.69, 0.9, 0.62], true);
     }
+    draw(meshes.rounds[selectedRound], gl.LINES, [1, 0.84, 0.3, 1], true);
   }
 
   function scheduleRender() {
@@ -379,6 +392,11 @@ export async function mountPreview({ descriptor, canvas, rounds, onContextLost }
     setMode(nextMode) {
       if (!["original", "generated", "overlay"].includes(nextMode)) return;
       mode = nextMode;
+      scheduleRender();
+    },
+    setSelectedRound(nextRound) {
+      if (!Number.isInteger(nextRound) || nextRound < 0 || nextRound >= meshes.rounds.length) return;
+      selectedRound = nextRound;
       scheduleRender();
     },
     destroy() {

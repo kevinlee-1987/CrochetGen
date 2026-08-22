@@ -47,6 +47,12 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="geometry-summary"/);
     assert.match(html, /id="axis-error-chart"/);
     assert.match(html, /id="preview-fallback"/);
+    assert.match(html, /id="symbol-chart"/);
+    assert.match(html, /id="symbol-legend"/);
+    assert.match(html, /id="selected-round-status"/);
+    assert.match(html, /role="listbox"/);
+    assert.match(html, /US terminology/);
+    assert.match(html, /×N 表示同一符号连续重复 N 次/);
     assert.match(html, /aria-live="polite"/);
 
     const [styleResponse, scriptResponse, previewScriptResponse] = await Promise.all([

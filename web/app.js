@@ -24,6 +24,8 @@ const previewStatus = document.querySelector("#preview-status");
 const geometrySummary = document.querySelector("#geometry-summary");
 const axisErrorChart = document.querySelector("#axis-error-chart");
 const roundMarkerTrack = document.querySelector("#round-marker-track");
+const symbolChart = document.querySelector("#symbol-chart");
+const selectedRoundStatus = document.querySelector("#selected-round-status");
 const previewModeButtons = [...document.querySelectorAll("[data-preview-mode]")];
 const ACTIVE_JOB_KEY = "crochetgen.activeJobId";
 let renderedJob = null;
@@ -32,6 +34,8 @@ let selectedJobId = null;
 let previewController = null;
 let previewLoadToken = 0;
 let selectedPreviewMode = "overlay";
+let renderedPattern = null;
+let selectedRoundIndex = 0;
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -105,6 +109,90 @@ function clearPreview() {
   roundMarkerTrack.replaceChildren();
 }
 
+function setSelectedRound(index, { focusSymbol = false, revealSymbol = false, revealText = false } = {}) {
+  if (!renderedPattern || !Number.isInteger(index) || index < 0 || index >= renderedPattern.rounds.length) return;
+  selectedRoundIndex = index;
+  const round = renderedPattern.rounds[index];
+  selectedRoundStatus.textContent = `R${round.round} · ${round.instructionZh} · 圈末 ${round.endCount} 针`;
+
+  for (const option of symbolChart.querySelectorAll("[data-round-index]")) {
+    const selected = Number(option.dataset.roundIndex) === index;
+    option.setAttribute("aria-selected", String(selected));
+    option.tabIndex = selected ? 0 : -1;
+    if (selected && revealSymbol) option.scrollIntoView({ block: "nearest" });
+    if (selected && focusSymbol) option.focus({ preventScroll: true });
+  }
+  for (const row of roundList.querySelectorAll("[data-round-index]")) {
+    const selected = Number(row.dataset.roundIndex) === index;
+    row.dataset.selected = String(selected);
+    if (selected && revealText) row.scrollIntoView({ block: "nearest" });
+  }
+  for (const marker of roundMarkerTrack.querySelectorAll("[data-round-index]")) {
+    const selected = Number(marker.dataset.roundIndex) === index;
+    marker.dataset.selected = String(selected);
+  }
+  symbolChart.setAttribute("aria-activedescendant", `symbol-round-${round.round}`);
+  previewController?.setSelectedRound(index);
+}
+
+const SYMBOLS = new Map([
+  ["mr", { glyph: "○", label: "MR 魔术环" }],
+  ["sc", { glyph: "×", label: "sc 短针" }],
+  ["inc", { glyph: "∨", label: "inc 加针" }],
+  ["dec", { glyph: "∧", label: "dec 减针" }]
+]);
+
+function symbolToken(token) {
+  const definition = SYMBOLS.get(token.type) ?? { glyph: "?", label: `非标准 ${token.type}` };
+  const item = document.createElement("span");
+  item.className = `stitch-token ${token.type}`;
+  item.title = `${definition.label}${token.count > 1 ? ` × ${token.count}` : ""}`;
+  const glyph = document.createElement("b");
+  glyph.textContent = definition.glyph;
+  glyph.setAttribute("aria-hidden", "true");
+  const count = document.createElement("small");
+  count.textContent = token.type === "mr" ? `${token.count} sc` : token.count > 1 ? `×${token.count}` : "";
+  item.append(glyph, count);
+  return item;
+}
+
+function renderSymbolChart(pattern) {
+  symbolChart.replaceChildren(...pattern.rounds.map((round, index) => {
+    const option = document.createElement("button");
+    option.id = `symbol-round-${round.round}`;
+    option.type = "button";
+    option.className = "symbol-round";
+    option.dataset.roundIndex = String(index);
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-label", `R${round.round}：${round.instructionZh}，圈末 ${round.endCount} 针`);
+    const number = document.createElement("span");
+    number.className = "symbol-round-number";
+    number.textContent = `R${round.round}`;
+    const sequence = document.createElement("span");
+    sequence.className = "symbol-sequence";
+    sequence.append(...round.tokens.map(symbolToken));
+    const stitchCount = document.createElement("span");
+    stitchCount.className = "symbol-round-count";
+    stitchCount.textContent = `${round.startCount} → ${round.endCount} 针`;
+    option.append(number, sequence, stitchCount);
+    option.addEventListener("click", () => setSelectedRound(index, { revealText: true }));
+    option.addEventListener("keydown", (event) => {
+      const destinations = {
+        ArrowDown: Math.min(pattern.rounds.length - 1, index + 1),
+        ArrowRight: Math.min(pattern.rounds.length - 1, index + 1),
+        ArrowUp: Math.max(0, index - 1),
+        ArrowLeft: Math.max(0, index - 1),
+        Home: 0,
+        End: pattern.rounds.length - 1
+      };
+      if (!(event.key in destinations)) return;
+      event.preventDefault();
+      setSelectedRound(destinations[event.key], { focusSymbol: true, revealText: true });
+    });
+    return option;
+  }));
+}
+
 function renderGeometrySummary(descriptor, pattern) {
   const { symmetric, axis } = descriptor.geometry;
   geometrySummary.replaceChildren(
@@ -129,8 +217,9 @@ function renderGeometrySummary(descriptor, pattern) {
     return bar;
   }));
 
-  roundMarkerTrack.replaceChildren(...pattern.rounds.map((round) => {
+  roundMarkerTrack.replaceChildren(...pattern.rounds.map((round, index) => {
     const marker = document.createElement("span");
+    marker.dataset.roundIndex = String(index);
     const hasIncrease = /\binc\b|加针/i.test(round.instructionZh);
     const hasDecrease = /\bdec\b|减针/i.test(round.instructionZh);
     const kind = hasIncrease && hasDecrease ? "both" : hasIncrease ? "inc" : hasDecrease ? "dec" : "neutral";
@@ -140,6 +229,7 @@ function renderGeometrySummary(descriptor, pattern) {
     marker.setAttribute("aria-label", marker.title);
     return marker;
   }));
+  setSelectedRound(selectedRoundIndex);
 }
 
 function showPreviewFallback(message) {
@@ -177,6 +267,7 @@ async function renderPreview(job, pattern) {
       return;
     }
     setPreviewMode(selectedPreviewMode);
+    previewController.setSelectedRound(selectedRoundIndex);
     const warningCount = descriptor.geometry.axis.warningBins.length;
     previewStatus.textContent = warningCount > 0
       ? `${warningCount} 个主轴区间超过研究警戒线；拖动旋转、滚轮缩放`
@@ -346,6 +437,8 @@ async function openHistoryJob(id) {
 
 function renderPattern(job, pattern) {
   renderedJob = job;
+  renderedPattern = pattern;
+  selectedRoundIndex = 0;
   selectedJobId = job.id;
   renderedRoundCount = pattern.rounds.length;
   emptyResult.hidden = true;
@@ -360,8 +453,17 @@ function renderPattern(job, pattern) {
   normalizationNote.textContent = pattern.warnings.length > 0
     ? `系统执行了 ${pattern.warnings.length} 项有记录的规范化处理。请先完成单件试钩，再确认尺寸与形状。`
     : "图纸没有触发自动规范化警告；仍需通过实物试钩确认尺寸与形状。";
-  roundList.replaceChildren(...pattern.rounds.map((round) => {
+  renderSymbolChart(pattern);
+  roundList.replaceChildren(...pattern.rounds.map((round, index) => {
     const row = document.createElement("tr");
+    row.dataset.roundIndex = String(index);
+    row.tabIndex = 0;
+    row.addEventListener("click", () => setSelectedRound(index, { revealSymbol: true }));
+    row.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      setSelectedRound(index, { revealSymbol: true });
+    });
     for (const value of [`R${round.round}`, round.instructionZh, round.endCount]) {
       const cell = document.createElement("td");
       cell.textContent = value;
@@ -369,6 +471,7 @@ function renderPattern(job, pattern) {
     }
     return row;
   }));
+  setSelectedRound(0);
   const labels = {
     "pattern-zh.md": "中文图纸",
     "crochetgen-pattern.json": "Pattern JSON",

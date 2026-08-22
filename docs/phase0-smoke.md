@@ -40,7 +40,7 @@
 | Human-pattern arithmetic validation | Pass: every round consumes and produces the declared stitch counts |
 | Local Web API/UI tests | Pass: upload, async success/failure, allow-listed downloads, restart recovery |
 | Real Web HTTP smoke test | Pass: 50 mm sphere, 15 rounds, maximum 31 stitches |
-| Browser desktop/narrow-screen QA | Pass: empty, success, failure, refresh-recovery states; no horizontal overflow |
+| Browser desktop/narrow-screen QA | Pass: empty, success, failure, refresh-recovery and synchronized symbol-chart states; no horizontal overflow |
 | Lighthouse snapshot | 100 accessibility, 100 best practices, 100 SEO, 100 agentic browsing |
 
 ## Findings

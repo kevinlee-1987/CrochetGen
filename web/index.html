@@ -125,6 +125,22 @@
           </section>
           <div id="pattern-summary" class="summary-grid"></div>
           <div id="normalization-note" class="normalization-note"></div>
+          <section class="symbol-section" aria-labelledby="symbol-title">
+            <div class="symbol-heading">
+              <div>
+                <h3 id="symbol-title">二维符号图</h3>
+                <span id="selected-round-status" aria-live="polite">选择一圈，联动查看文字和三维位置</span>
+              </div>
+              <div id="symbol-legend" class="symbol-legend" aria-label="钩针符号图例">
+                <span><b>○</b> MR 魔术环</span>
+                <span><b>×</b> sc 短针</span>
+                <span><b>∨</b> inc 加针</span>
+                <span><b>∧</b> dec 减针</span>
+              </div>
+            </div>
+            <div id="symbol-chart" class="symbol-chart" role="listbox" aria-label="逐圈二维钩针符号图"></div>
+            <p class="symbol-note">采用 US terminology。符号按 Pattern JSON 顺序展开；×N 表示同一符号连续重复 N 次，FO 断线收尾见文字图纸末尾。</p>
+          </section>
           <div class="table-wrap">
             <table>
               <thead><tr><th>圈</th><th>指令</th><th>圈末针数</th></tr></thead>
