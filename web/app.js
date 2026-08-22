@@ -41,6 +41,10 @@ const symbolChart = document.querySelector("#symbol-chart");
 const selectedRoundStatus = document.querySelector("#selected-round-status");
 const parameterChangeStatus = document.querySelector("#parameter-change-status");
 const axisDirection = document.querySelector("#axis-direction");
+const trialProfileSelect = document.querySelector("#trial-profile-select");
+const saveTrialProfileButton = document.querySelector("#save-trial-profile");
+const trialProfileStatus = document.querySelector("#trial-profile-status");
+const modificationFields = document.querySelector("#modification-fields");
 const previewModeButtons = [...document.querySelectorAll("[data-preview-mode]")];
 const ACTIVE_JOB_KEY = "crochetgen.activeJobId";
 let renderedJob = null;
@@ -52,6 +56,8 @@ let selectedPreviewMode = "overlay";
 let renderedPattern = null;
 let renderedPreviewDescriptor = null;
 let selectedRoundIndex = 0;
+let trialProfiles = [];
+let selectedProfileDirty = false;
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -89,6 +95,96 @@ function syncFormParameters(parameters) {
     }
   }
 }
+
+function setTrialProfileStatus(message, isError = false) {
+  trialProfileStatus.textContent = message;
+  trialProfileStatus.classList.toggle("error", isError);
+}
+
+function trialProfilePayload() {
+  const data = new FormData(form);
+  const numeric = (name) => data.get(name) === "" ? null : Number(data.get(name));
+  return {
+    name: String(data.get("profileName") ?? "").trim(),
+    testerName: String(data.get("testerName") ?? "").trim(),
+    yarnBrand: String(data.get("yarnBrand") ?? "").trim(),
+    yarnName: String(data.get("yarnName") ?? "").trim(),
+    yarnWeight: String(data.get("yarnWeight") ?? ""),
+    fiber: String(data.get("fiber") ?? "").trim(),
+    yarnSpecification: String(data.get("yarnSpecification") ?? "").trim(),
+    yarnLot: String(data.get("yarnLot") ?? "").trim(),
+    hookBrand: String(data.get("hookBrand") ?? "").trim(),
+    hookSizeMm: numeric("hookSizeMm"),
+    stitchesPer10cm: numeric("stitchesPer10cm"),
+    roundsPer10cm: numeric("roundsPer10cm"),
+    stuffingLevel: String(data.get("stuffingLevel") ?? "standard")
+  };
+}
+
+function applyTrialProfile(profile) {
+  const mapping = {
+    profileName: profile.name,
+    testerName: profile.testerName,
+    yarnBrand: profile.yarnBrand,
+    yarnName: profile.yarnName,
+    yarnWeight: profile.yarnWeight,
+    fiber: profile.fiber,
+    yarnSpecification: profile.yarnSpecification,
+    yarnLot: profile.yarnLot,
+    hookBrand: profile.hookBrand,
+    hookSizeMm: profile.hookSizeMm,
+    stitchesPer10cm: profile.stitchesPer10cm,
+    roundsPer10cm: profile.roundsPer10cm,
+    stuffingLevel: profile.stuffingLevel
+  };
+  for (const [name, value] of Object.entries(mapping)) {
+    if (form.elements[name]) form.elements[name].value = value ?? "";
+  }
+}
+
+async function loadTrialProfiles(selectedId = "") {
+  const response = await responseJson(await fetch("/api/trial-profiles", { cache: "no-store" }));
+  trialProfiles = response.items;
+  trialProfileSelect.replaceChildren(new Option("不使用预设", ""), ...trialProfiles.map((profile) => (
+    new Option(`${profile.name} · v${profile.revision}`, profile.id)
+  )));
+  trialProfileSelect.value = selectedId;
+  saveTrialProfileButton.textContent = selectedId ? "更新当前预设" : "保存为新预设";
+}
+
+trialProfileSelect.addEventListener("change", () => {
+  const profile = trialProfiles.find(({ id }) => id === trialProfileSelect.value);
+  selectedProfileDirty = false;
+  saveTrialProfileButton.textContent = profile ? "更新当前预设" : "保存为新预设";
+  if (!profile) {
+    setTrialProfileStatus("当前未绑定预设；仍可直接使用页面中的实测参数生成。");
+    return;
+  }
+  applyTrialProfile(profile);
+  setTrialProfileStatus(`已载入 ${profile.name} · v${profile.revision}；生成任务会保存此版本的完整快照。`);
+  markParametersDirty();
+});
+
+saveTrialProfileButton.addEventListener("click", async () => {
+  saveTrialProfileButton.disabled = true;
+  const selectedId = trialProfileSelect.value;
+  try {
+    const profile = await responseJson(await fetch(selectedId
+      ? `/api/trial-profiles/${selectedId}`
+      : "/api/trial-profiles", {
+      method: selectedId ? "PUT" : "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(trialProfilePayload())
+    }));
+    await loadTrialProfiles(profile.id);
+    selectedProfileDirty = false;
+    setTrialProfileStatus(`${profile.name} 已保存为 v${profile.revision}，并将用于下一次生成。`);
+  } catch (error) {
+    setTrialProfileStatus(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    saveTrialProfileButton.disabled = false;
+  }
+});
 
 function markParametersDirty() {
   if (!renderedJob || !renderedPattern) return;
@@ -452,8 +548,12 @@ function setFeedbackMessage(message, isError = false) {
 
 function syncMeasurementRequirements() {
   const completed = feedbackForm.elements.outcome.value === "completed";
+  const patternModified = feedbackForm.elements.patternModified.checked;
   feedbackForm.elements.actualWidthMm.required = completed;
   feedbackForm.elements.actualHeightMm.required = completed;
+  modificationFields.hidden = !patternModified;
+  feedbackForm.elements.modificationRound.required = patternModified;
+  feedbackForm.elements.modificationNote.required = patternModified;
 }
 
 function parseProblematicRounds(value) {
@@ -476,8 +576,14 @@ function formatError(value, signed = true) {
 
 function renderFeedback(feedback) {
   feedbackForm.elements.outcome.value = feedback.outcome;
+  feedbackForm.elements.testerName.value = feedback.testerName ?? feedback.trialProfile?.testerName ?? renderedJob?.trialProfile?.testerName ?? "";
+  feedbackForm.elements.stuffingLevel.value = feedback.stuffingLevel ?? feedback.trialProfile?.stuffingLevel ?? renderedJob?.trialProfile?.stuffingLevel ?? "standard";
+  feedbackForm.elements.durationMinutes.value = feedback.durationMinutes ?? "";
   feedbackForm.elements.actualWidthMm.value = feedback.actual.widthMm ?? "";
   feedbackForm.elements.actualHeightMm.value = feedback.actual.heightMm ?? "";
+  feedbackForm.elements.patternModified.checked = feedback.patternModified ?? false;
+  feedbackForm.elements.modificationRound.value = feedback.modifications?.[0]?.round ?? "";
+  feedbackForm.elements.modificationNote.value = feedback.modifications?.[0]?.note ?? "";
   feedbackForm.elements.problematicRounds.value = feedback.problematicRounds.join(", ");
   feedbackForm.elements.notes.value = feedback.notes;
   syncMeasurementRequirements();
@@ -493,6 +599,8 @@ async function restoreFeedback(job) {
   const response = await fetch(`/api/jobs/${job.id}/feedback`, { cache: "no-store" });
   if (response.status === 204) {
     feedbackForm.reset();
+    feedbackForm.elements.testerName.value = job.trialProfile?.testerName ?? "";
+    feedbackForm.elements.stuffingLevel.value = job.trialProfile?.stuffingLevel ?? "standard";
     syncMeasurementRequirements();
     feedbackSummary.hidden = true;
     setFeedbackMessage("完成实物后再填写；暂不填写不会影响图纸下载。");
@@ -609,8 +717,16 @@ function renderPattern(job, pattern) {
   selectedRoundIndex = 0;
   selectedJobId = job.id;
   renderedRoundCount = pattern.rounds.length;
+  selectedProfileDirty = false;
+  feedbackForm.elements.modificationRound.max = String(renderedRoundCount);
   renderModelSummary(job);
   syncFormParameters(job.parameters);
+  if (job.trialProfile) {
+    applyTrialProfile(job.trialProfile);
+    trialProfileSelect.value = "";
+    saveTrialProfileButton.textContent = "保存为新预设";
+    setTrialProfileStatus(`当前结果使用 ${job.trialProfile.name} · v${job.trialProfile.profileRevision} 的锁定快照。`);
+  }
   parameterChangeStatus.classList.remove("dirty");
   parameterChangeStatus.textContent = `当前图纸参数已同步 · ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)} · STL 原始单位 ${job.parameters.sourceUnit ?? "未记录"}`;
   axisDirection.lastChild.textContent = ` ${formatDirection(job.parameters.mainAxis, job.parameters.startSide)}`;
@@ -691,10 +807,16 @@ async function renderCompletedJob(job) {
 }
 
 feedbackForm.addEventListener("change", (event) => {
-  if (event.target.name === "outcome") syncMeasurementRequirements();
+  if (["outcome", "patternModified"].includes(event.target.name)) syncMeasurementRequirements();
 });
 
-form.addEventListener("input", markParametersDirty);
+form.addEventListener("input", (event) => {
+  if (trialProfileSelect.value && event.target !== trialProfileSelect) {
+    selectedProfileDirty = true;
+    setTrialProfileStatus("当前值已偏离所选预设；请先更新预设，或选择“不使用预设”后再生成。", true);
+  }
+  markParametersDirty();
+});
 
 pdfExportButton.addEventListener("click", async () => {
   if (!renderedJob || !renderedPattern) return;
@@ -728,10 +850,20 @@ feedbackForm.addEventListener("submit", async (event) => {
     const data = new FormData(feedbackForm);
     const width = data.get("actualWidthMm");
     const height = data.get("actualHeightMm");
+    const patternModified = data.get("patternModified") === "on";
+    const modificationRound = data.get("modificationRound");
+    const modificationNote = String(data.get("modificationNote") ?? "").trim();
     const payload = {
       outcome: data.get("outcome"),
       actualWidthMm: width === "" ? undefined : Number(width),
       actualHeightMm: height === "" ? undefined : Number(height),
+      testerName: String(data.get("testerName") ?? ""),
+      stuffingLevel: String(data.get("stuffingLevel") ?? "standard"),
+      durationMinutes: Number(data.get("durationMinutes")),
+      patternModified,
+      modifications: patternModified
+        ? [{ round: Number(modificationRound), note: modificationNote }]
+        : [],
       problematicRounds: parseProblematicRounds(String(data.get("problematicRounds") ?? "")),
       notes: String(data.get("notes") ?? "")
     };
@@ -759,6 +891,7 @@ form.addEventListener("submit", async (event) => {
   failureResult.hidden = true;
   emptyResult.hidden = false;
   try {
+    if (selectedProfileDirty) throw new Error("所选预设已被页面改动，请先更新预设或改为不使用预设。");
     const file = modelInput.files[0];
     if (!file) throw new Error("请先选择 STL 文件。");
     if (file.size > 25 * 1024 * 1024) throw new Error("STL 文件不能超过 25 MB。");
@@ -810,4 +943,8 @@ for (const button of previewModeButtons) {
   button.addEventListener("click", () => setPreviewMode(button.dataset.previewMode));
 }
 void refreshHistory();
+void loadTrialProfiles().catch((error) => setTrialProfileStatus(
+  `无法读取预设：${error instanceof Error ? error.message : String(error)}`,
+  true
+));
 void restoreLastJob();

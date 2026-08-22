@@ -89,6 +89,11 @@ try {
       outcome: "completed",
       actualWidthMm: 50,
       actualHeightMm: 50,
+      testerName: "automated-smoke",
+      stuffingLevel: "standard",
+      durationMinutes: 1,
+      patternModified: false,
+      modifications: [],
       problematicRounds: [],
       notes: "Synthetic measurements for the automated HTTP smoke test; not a physical trial."
     })

@@ -101,10 +101,32 @@
           </fieldset>
 
           <fieldset>
-            <legend>材料与工具 <small>选填</small></legend>
+            <legend>材料、工具与试钩预设</legend>
+            <div class="profile-toolbar">
+              <label>
+                <span>载入已有预设</span>
+                <select id="trial-profile-select" name="trialProfileId">
+                  <option value="">不使用预设</option>
+                </select>
+              </label>
+              <button id="save-trial-profile" type="button">保存为新预设</button>
+            </div>
+            <div id="trial-profile-status" class="profile-status" aria-live="polite">预设会保存老师、线材、钩针、实测 gauge 和填充松紧；生成后任务会锁定一份快照。</div>
             <div class="parameter-grid material-grid">
               <label>
-                <span>毛线品牌 / 名称</span>
+                <span>预设名称</span>
+                <input id="trial-profile-name" name="profileName" type="text" maxlength="80" placeholder="例如 王老师棉线标准配方">
+              </label>
+              <label>
+                <span>试钩老师</span>
+                <input id="tester-name" name="testerName" type="text" maxlength="80" placeholder="例如 王老师">
+              </label>
+              <label>
+                <span>毛线品牌</span>
+                <input id="yarn-brand" name="yarnBrand" type="text" maxlength="120" placeholder="例如 Scheepjes">
+              </label>
+              <label>
+                <span>毛线名称</span>
                 <input name="yarnName" type="text" maxlength="120" placeholder="例如 Cotton 8/4">
               </label>
               <label>
@@ -126,10 +148,31 @@
                 <input name="fiber" type="text" maxlength="120" placeholder="例如 100% 棉">
               </label>
               <label>
+                <span>规格</span>
+                <input id="yarn-specification" name="yarnSpecification" type="text" maxlength="120" placeholder="例如 50 g / 170 m">
+              </label>
+              <label>
+                <span>缸号 / 批次</span>
+                <input id="yarn-lot" name="yarnLot" type="text" maxlength="80" placeholder="例如 A-2026">
+              </label>
+              <label>
+                <span>钩针品牌</span>
+                <input id="hook-brand" name="hookBrand" type="text" maxlength="120" placeholder="例如 Tulip">
+              </label>
+              <label>
                 <span>钩针尺寸</span>
                 <span class="input-unit"><input name="hookSizeMm" type="number" min="0.1" max="30" step="0.1" placeholder="2.5"><b>mm</b></span>
               </label>
+              <label>
+                <span>填充松紧</span>
+                <select id="stuffing-level" name="stuffingLevel">
+                  <option value="standard" selected>标准</option>
+                  <option value="light">偏松</option>
+                  <option value="firm">偏紧</option>
+                </select>
+              </label>
             </div>
+            <p class="field-help">重量分类、品牌和推荐针号只用于追溯；算法仍以同一老师、同一材料组合实测的 gauge 为准。</p>
           </fieldset>
 
           <div id="parameter-change-status" class="parameter-change-status" aria-live="polite">生成图纸后，修改参数会显示重新生成提示和针数估算。</div>
@@ -264,12 +307,42 @@
               </fieldset>
               <div class="feedback-grid">
                 <label>
+                  <span>试钩老师</span>
+                  <input name="testerName" type="text" maxlength="80" required>
+                </label>
+                <label>
+                  <span>填充松紧</span>
+                  <select name="stuffingLevel" required>
+                    <option value="standard" selected>标准</option>
+                    <option value="light">偏松</option>
+                    <option value="firm">偏紧</option>
+                  </select>
+                </label>
+                <label>
+                  <span>试钩耗时</span>
+                  <span class="input-unit"><input name="durationMinutes" type="number" min="1" max="1440" step="1" required><b>分钟</b></span>
+                </label>
+                <label>
                   <span>实物宽度</span>
                   <span class="input-unit"><input name="actualWidthMm" type="number" min="0.1" max="2000" step="0.1" required><b>mm</b></span>
                 </label>
                 <label>
                   <span>实物高度</span>
                   <span class="input-unit"><input name="actualHeightMm" type="number" min="0.1" max="2000" step="0.1" required><b>mm</b></span>
+                </label>
+              </div>
+              <label class="feedback-check">
+                <input name="patternModified" type="checkbox">
+                <span>试钩时修改了原图纸</span>
+              </label>
+              <div id="modification-fields" class="feedback-grid" hidden>
+                <label>
+                  <span>修改圈数</span>
+                  <input name="modificationRound" type="number" min="1" step="1">
+                </label>
+                <label>
+                  <span>修改内容</span>
+                  <input name="modificationNote" type="text" maxlength="500" placeholder="例如 R8 少钩 2 针">
                 </label>
               </div>
               <label class="feedback-field">

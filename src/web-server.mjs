@@ -22,6 +22,7 @@ const packageMetadata = JSON.parse(await readFile(path.join(projectRoot, "packag
 const MAX_MODEL_BYTES = 25 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = MAX_MODEL_BYTES + (64 * 1024);
 const MAX_FEEDBACK_BYTES = 16 * 1024;
+const MAX_PROFILE_BYTES = 16 * 1024;
 const GENERATOR_VERSION = packageMetadata.version;
 const JOB_ID_PATTERN = /^[0-9a-f-]{36}$/;
 const DOWNLOADS = new Map([
@@ -62,6 +63,7 @@ function publicJob(job) {
     updatedAt: job.updatedAt,
     error: job.error,
     modelSummary: job.modelSummary ?? null,
+    trialProfile: job.trialProfile ?? null,
     provenance: job.provenance ?? null,
     physicalStatus: job.status === "succeeded"
       ? (job.physicalStatus ?? "awaiting-trial")
@@ -168,6 +170,7 @@ async function projectExport(job) {
       ...job.parameters,
       mainAxisVector: preview.geometry.axis.vector
     },
+    trialProfile: job.trialProfile ?? null,
     pattern,
     rounds: pattern.rounds.map((round, index) => ({
       ...round,
@@ -302,10 +305,10 @@ async function validationReport(job) {
   };
 }
 
-async function parseJsonBody(request) {
+async function parseJsonBody(request, { label = "feedback", maximumBytes = MAX_FEEDBACK_BYTES } = {}) {
   const contentLength = Number(request.headers["content-length"] ?? 0);
-  if (contentLength > MAX_FEEDBACK_BYTES) {
-    const error = new Error("feedback must not exceed 16 KB");
+  if (contentLength > maximumBytes) {
+    const error = new Error(`${label} must not exceed ${Math.floor(maximumBytes / 1024)} KB`);
     error.statusCode = 413;
     throw error;
   }
@@ -313,8 +316,8 @@ async function parseJsonBody(request) {
   let total = 0;
   for await (const chunk of request) {
     total += chunk.length;
-    if (total > MAX_FEEDBACK_BYTES) {
-      const error = new Error("feedback must not exceed 16 KB");
+    if (total > maximumBytes) {
+      const error = new Error(`${label} must not exceed ${Math.floor(maximumBytes / 1024)} KB`);
       error.statusCode = 413;
       throw error;
     }
@@ -323,10 +326,132 @@ async function parseJsonBody(request) {
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
-    const error = new Error("feedback must be valid JSON");
+    const error = new Error(`${label} must be valid JSON`);
     error.statusCode = 400;
     throw error;
   }
+}
+
+function profileText(input, name, { required = false, maximumLength = 120 } = {}) {
+  const raw = input[name];
+  if (raw === undefined || raw === null || raw === "") {
+    if (!required) return null;
+    const error = new Error(`${name} is required`);
+    error.statusCode = 400;
+    throw error;
+  }
+  if (typeof raw !== "string" || raw.trim().length === 0 || raw.trim().length > maximumLength) {
+    const error = new Error(`${name} must be a non-empty string of at most ${maximumLength} characters`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return raw.trim();
+}
+
+function profileNumber(input, name, { minimum, maximum }) {
+  const value = input[name];
+  if (typeof value !== "number" || !Number.isFinite(value) || value < minimum || value > maximum) {
+    const error = new Error(`${name} must be a number between ${minimum} and ${maximum}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return value;
+}
+
+function trialProfileFields(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    const error = new Error("trial profile must be a JSON object");
+    error.statusCode = 400;
+    throw error;
+  }
+  const stuffingLevel = profileText(input, "stuffingLevel", { required: true, maximumLength: 20 });
+  if (!["light", "standard", "firm"].includes(stuffingLevel)) {
+    const error = new Error("stuffingLevel must be light, standard, or firm");
+    error.statusCode = 400;
+    throw error;
+  }
+  return {
+    name: profileText(input, "name", { required: true, maximumLength: 80 }),
+    testerName: profileText(input, "testerName", { required: true, maximumLength: 80 }),
+    yarnBrand: profileText(input, "yarnBrand"),
+    yarnName: profileText(input, "yarnName", { required: true }),
+    yarnWeight: profileText(input, "yarnWeight", { maximumLength: 40 }),
+    fiber: profileText(input, "fiber"),
+    yarnSpecification: profileText(input, "yarnSpecification"),
+    yarnLot: profileText(input, "yarnLot", { maximumLength: 80 }),
+    hookBrand: profileText(input, "hookBrand"),
+    hookSizeMm: profileNumber(input, "hookSizeMm", { minimum: 0.1, maximum: 30 }),
+    stitchesPer10cm: profileNumber(input, "stitchesPer10cm", { minimum: 1, maximum: 1000 }),
+    roundsPer10cm: profileNumber(input, "roundsPer10cm", { minimum: 1, maximum: 1000 }),
+    stuffingLevel
+  };
+}
+
+async function listTrialProfiles(dataDir) {
+  const profileDir = path.join(path.resolve(dataDir), "trial-profiles");
+  let entries;
+  try {
+    entries = await readdir(profileDir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return { items: [], total: 0 };
+    throw error;
+  }
+  const items = await Promise.all(entries
+    .filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.json$/.test(entry.name))
+    .map((entry) => readFile(path.join(profileDir, entry.name), "utf8").then(JSON.parse)));
+  items.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  return { items, total: items.length };
+}
+
+async function createTrialProfile(dataDir, input) {
+  const now = new Date().toISOString();
+  const profile = {
+    schemaVersion: "1.0.0",
+    id: randomUUID(),
+    revision: 1,
+    ...trialProfileFields(input),
+    createdAt: now,
+    updatedAt: now
+  };
+  const profileDir = path.join(path.resolve(dataDir), "trial-profiles");
+  await mkdir(profileDir, { recursive: true });
+  await writeFile(
+    path.join(profileDir, `${profile.id}.json`),
+    `${JSON.stringify(profile, null, 2)}\n`,
+    "utf8"
+  );
+  return profile;
+}
+
+async function readTrialProfile(dataDir, id) {
+  try {
+    return JSON.parse(await readFile(
+      path.join(path.resolve(dataDir), "trial-profiles", `${id}.json`),
+      "utf8"
+    ));
+  } catch (error) {
+    if (error?.code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+async function updateTrialProfile(dataDir, id, input) {
+  const current = await readTrialProfile(dataDir, id);
+  if (!current) return null;
+  const updated = {
+    schemaVersion: "1.0.0",
+    id,
+    revision: current.revision + 1,
+    ...trialProfileFields(input),
+    createdAt: current.createdAt,
+    updatedAt: new Date().toISOString()
+  };
+  await writeFile(
+    path.join(path.resolve(dataDir), "trial-profiles", `${id}.json`),
+    `${JSON.stringify(updated, null, 2)}\n`,
+    "utf8"
+  );
+  return updated;
 }
 
 function requireFeedbackMeasurement(value, name, required) {
@@ -372,6 +497,28 @@ async function saveFeedback(job, input) {
   const completed = input.outcome === "completed";
   const actualWidthMm = requireFeedbackMeasurement(input.actualWidthMm, "actualWidthMm", completed);
   const actualHeightMm = requireFeedbackMeasurement(input.actualHeightMm, "actualHeightMm", completed);
+  const testerName = profileText(input, "testerName", { required: true, maximumLength: 80 });
+  const stuffingLevel = profileText(input, "stuffingLevel", { required: true, maximumLength: 20 });
+  if (!["light", "standard", "firm"].includes(stuffingLevel)) {
+    const error = new Error("stuffingLevel must be light, standard, or firm");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (
+    typeof input.durationMinutes !== "number"
+    || !Number.isInteger(input.durationMinutes)
+    || input.durationMinutes < 1
+    || input.durationMinutes > 1440
+  ) {
+    const error = new Error("durationMinutes must be an integer from 1 to 1440");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (typeof input.patternModified !== "boolean") {
+    const error = new Error("patternModified must be a boolean");
+    error.statusCode = 400;
+    throw error;
+  }
   const notes = input.notes === undefined ? "" : input.notes;
   if (typeof notes !== "string" || notes.length > 2000) {
     const error = new Error("notes must be a string of at most 2000 characters");
@@ -396,6 +543,37 @@ async function saveFeedback(job, input) {
     error.statusCode = 400;
     throw error;
   }
+  const modifications = input.modifications ?? [];
+  if (!Array.isArray(modifications) || modifications.length > lastRound) {
+    const error = new Error(`modifications must be an array with at most ${lastRound} entries`);
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedModifications = modifications.map((modification) => {
+    if (!modification || typeof modification !== "object" || Array.isArray(modification)) {
+      const error = new Error("each modifications entry must contain a round and note");
+      error.statusCode = 400;
+      throw error;
+    }
+    const round = modification.round;
+    const note = typeof modification.note === "string" ? modification.note.trim() : "";
+    if (!Number.isInteger(round) || round < 1 || round > lastRound || !note || note.length > 500) {
+      const error = new Error(`each modifications entry must have a round from 1 to ${lastRound} and a note of at most 500 characters`);
+      error.statusCode = 400;
+      throw error;
+    }
+    return { round, note };
+  });
+  if (new Set(normalizedModifications.map(({ round }) => round)).size !== normalizedModifications.length) {
+    const error = new Error("modifications must not repeat a round");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (input.patternModified !== (normalizedModifications.length > 0)) {
+    const error = new Error("modifications must be provided exactly when patternModified is true");
+    error.statusCode = 400;
+    throw error;
+  }
 
   const boundingBox = dimensionsReport.target?.boundingBoxMm;
   const targetWidthMm = Math.max(boundingBox?.[0] ?? 0, boundingBox?.[1] ?? 0);
@@ -412,7 +590,7 @@ async function saveFeedback(job, input) {
   const previous = await readFeedback(job);
   const revision = (previous?.revision ?? 0) + 1;
   const feedback = {
-    schemaVersion: "0.1.0",
+    schemaVersion: "1.0.0",
     jobId: job.id,
     resultFingerprint: createHash("sha256").update(patternBytes).digest("hex"),
     revision,
@@ -422,8 +600,14 @@ async function saveFeedback(job, input) {
     target: { widthMm: targetWidthMm, heightMm: targetHeightMm },
     actual: { widthMm: actualWidthMm, heightMm: actualHeightMm },
     errorPercent: { width: widthError, height: heightError, meanAbsolute },
+    testerName,
+    stuffingLevel,
+    durationMinutes: input.durationMinutes,
+    patternModified: input.patternModified,
+    modifications: normalizedModifications.sort((left, right) => left.round - right.round),
     problematicRounds: [...problematicRounds].sort((left, right) => left - right),
-    notes: notes.trim()
+    notes: notes.trim(),
+    trialProfile: job.trialProfile ?? null
   };
   const revisionDir = path.join(job.jobDir, "feedback-revisions");
   await mkdir(revisionDir, { recursive: true });
@@ -505,8 +689,13 @@ async function parseUpload(request) {
     error.statusCode = model.size > MAX_MODEL_BYTES ? 413 : 400;
     throw error;
   }
+  const trialProfileId = String(form.get("trialProfileId") ?? "").trim();
+  if (trialProfileId && !JOB_ID_PATTERN.test(trialProfileId)) {
+    throw new Error("trialProfileId must be a valid profile ID");
+  }
   return {
     model,
+    trialProfileId: trialProfileId || null,
     parameters: {
       targetLongestMm: requireNumber(form, "targetLongestMm", { minimum: 50, maximum: 500 }),
       stitchesPer10cm: requireNumber(form, "stitchesPer10cm", { minimum: 1, maximum: 1000 }),
@@ -773,6 +962,45 @@ function runGeneration(job, generationEnv) {
 }
 
 async function createJob({ dataDir, jobs, generationEnv, upload }) {
+  let trialProfile = null;
+  if (upload.trialProfileId) {
+    const selected = await readTrialProfile(dataDir, upload.trialProfileId);
+    if (!selected) {
+      const error = new Error("selected trial profile was not found");
+      error.statusCode = 400;
+      throw error;
+    }
+    const profileParameters = {
+      yarnName: selected.yarnName,
+      yarnWeight: selected.yarnWeight,
+      fiber: selected.fiber,
+      hookSizeMm: selected.hookSizeMm,
+      stitchesPer10cm: selected.stitchesPer10cm,
+      roundsPer10cm: selected.roundsPer10cm
+    };
+    if (Object.entries(profileParameters).some(([name, value]) => upload.parameters[name] !== value)) {
+      const error = new Error("selected trial profile parameters changed; reselect or update the profile before generation");
+      error.statusCode = 409;
+      throw error;
+    }
+    trialProfile = {
+      profileId: selected.id,
+      profileRevision: selected.revision,
+      name: selected.name,
+      testerName: selected.testerName,
+      yarnBrand: selected.yarnBrand,
+      yarnName: selected.yarnName,
+      yarnWeight: selected.yarnWeight,
+      fiber: selected.fiber,
+      yarnSpecification: selected.yarnSpecification,
+      yarnLot: selected.yarnLot,
+      hookBrand: selected.hookBrand,
+      hookSizeMm: selected.hookSizeMm,
+      stitchesPer10cm: selected.stitchesPer10cm,
+      roundsPer10cm: selected.roundsPer10cm,
+      stuffingLevel: selected.stuffingLevel
+    };
+  }
   const modelBytes = Buffer.from(await upload.model.arrayBuffer());
   let modelSummary;
   try {
@@ -812,6 +1040,7 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
     fileName: upload.model.name,
     parameters: upload.parameters,
     modelSummary,
+    trialProfile,
     createdAt: now,
     updatedAt: now,
     error: null,
@@ -918,6 +1147,44 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
       }
       if (request.method === "GET" && url.pathname === "/parameters.js") {
         send(response, 200, await readFile(parametersScriptPath, "utf8"), "text/javascript");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/trial-profiles") {
+        sendJson(response, 200, await listTrialProfiles(dataDir));
+        return;
+      }
+      if (request.method === "POST" && url.pathname === "/api/trial-profiles") {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "trial profile",
+            maximumBytes: MAX_PROFILE_BYTES
+          });
+          sendJson(response, 201, await createTrialProfile(dataDir, input));
+        } catch (error) {
+          sendJson(response, error.statusCode ?? 500, {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+        return;
+      }
+      const trialProfileMatch = url.pathname.match(/^\/api\/trial-profiles\/([0-9a-f-]{36})$/);
+      if (request.method === "PUT" && trialProfileMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "trial profile",
+            maximumBytes: MAX_PROFILE_BYTES
+          });
+          const profile = await updateTrialProfile(dataDir, trialProfileMatch[1], input);
+          if (!profile) {
+            sendJson(response, 404, { error: "trial profile not found" });
+            return;
+          }
+          sendJson(response, 200, profile);
+        } catch (error) {
+          sendJson(response, error.statusCode ?? 500, {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/jobs") {

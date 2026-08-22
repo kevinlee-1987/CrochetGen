@@ -109,6 +109,19 @@ export function buildPdfDocumentModel({ job, pattern, preview }) {
   const yarn = [job.parameters?.yarnName, job.parameters?.yarnWeight, job.parameters?.fiber]
     .filter(Boolean)
     .join(" · ");
+  const trialProfile = job.trialProfile;
+  const stuffingLabels = { light: "偏松", standard: "标准", firm: "偏紧" };
+  const yarnDetails = trialProfile
+    ? [
+        trialProfile.yarnBrand,
+        trialProfile.yarnSpecification,
+        trialProfile.yarnLot ? `批次 ${trialProfile.yarnLot}` : ""
+      ].filter(Boolean).join(" · ")
+    : "";
+  const hookDetails = trialProfile
+    ? [trialProfile.hookBrand, trialProfile.hookSizeMm ? `${trialProfile.hookSizeMm} mm` : ""]
+        .filter(Boolean).join(" · ")
+    : "";
   return {
     fileName: `crochetgen-${job.id.slice(0, 8)}-v1.pdf`,
     title: "CrochetGen 可执行钩针图纸",
@@ -127,6 +140,11 @@ export function buildPdfDocumentModel({ job, pattern, preview }) {
       sourceUnit: job.parameters?.sourceUnit ?? "未记录",
       yarn: yarn || "未填写（当前研究版）",
       hook: job.parameters?.hookSizeMm ? `${job.parameters.hookSizeMm} mm` : "未填写（当前研究版）",
+      trialProfile: trialProfile ? `${trialProfile.name} · v${trialProfile.profileRevision}` : "未使用预设",
+      testerName: trialProfile?.testerName ?? "未填写（当前研究版）",
+      yarnDetails: yarnDetails || "未填写（当前研究版）",
+      hookDetails: hookDetails || "未填写（当前研究版）",
+      stuffingLevel: stuffingLabels[trialProfile?.stuffingLevel] ?? "未填写（当前研究版）",
       geometryP95Percent: geometry?.symmetric?.p95Percent ?? null,
       geometryMaxPercent: geometry?.symmetric?.maxPercent ?? null,
       warningThresholdPercent: geometry?.axis?.warningThresholdPercent ?? null,
@@ -246,6 +264,14 @@ function drawCover(model, pageNumber, pageCount) {
   y = Math.max(
     drawLabelValue(context, "材料", metadata.yarn, PAGE_MARGIN, y, columnWidth),
     drawLabelValue(context, "钩针", metadata.hook, 650, y, columnWidth)
+  ) + 34;
+  y = Math.max(
+    drawLabelValue(context, "试钩预设 / 老师", `${metadata.trialProfile} · ${metadata.testerName}`, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "填充松紧", metadata.stuffingLevel, 650, y, columnWidth)
+  ) + 34;
+  y = Math.max(
+    drawLabelValue(context, "线材追溯", metadata.yarnDetails, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "钩针追溯", metadata.hookDetails, 650, y, columnWidth)
   ) + 34;
   const geometry = metadata.geometryP95Percent === null
     ? "暂无几何误差"

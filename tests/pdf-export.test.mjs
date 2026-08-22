@@ -37,6 +37,23 @@ test("PDF document model is traceable to the current job, pattern, and geometry"
         fiber: "100% cotton",
         hookSizeMm: 2.5
       },
+      trialProfile: {
+        profileId: "87654321-abcd-4000-8000-123456789abc",
+        profileRevision: 2,
+        name: "王老师棉线标准配方",
+        testerName: "王老师",
+        yarnBrand: "Example Yarn",
+        yarnName: "Cotton 8/4",
+        yarnWeight: "fine",
+        fiber: "100% cotton",
+        yarnSpecification: "50 g / 170 m",
+        yarnLot: "A-2026",
+        hookBrand: "Tulip",
+        hookSizeMm: 2.5,
+        stitchesPer10cm: 20,
+        roundsPer10cm: 22,
+        stuffingLevel: "standard"
+      },
       provenance: {
         generatorVersion: "0.1.0",
         patternSchemaVersion: "1.0.0",
@@ -66,6 +83,11 @@ test("PDF document model is traceable to the current job, pattern, and geometry"
   assert.equal(model.metadata.sourceUnit, "cm");
   assert.equal(model.metadata.yarn, "Cotton 8/4 · fine · 100% cotton");
   assert.equal(model.metadata.hook, "2.5 mm");
+  assert.equal(model.metadata.trialProfile, "王老师棉线标准配方 · v2");
+  assert.equal(model.metadata.testerName, "王老师");
+  assert.equal(model.metadata.yarnDetails, "Example Yarn · 50 g / 170 m · 批次 A-2026");
+  assert.equal(model.metadata.hookDetails, "Tulip · 2.5 mm");
+  assert.equal(model.metadata.stuffingLevel, "标准");
   assert.equal(model.rounds[0].symbols, "○ 6 sc");
   assert.match(model.disclaimer, /实物试钩/);
 });

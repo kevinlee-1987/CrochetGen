@@ -9,7 +9,7 @@ GET /api/jobs/<job-id>/feedback
 PUT /api/jobs/<job-id>/feedback
 ```
 
-`GET` returns 404 when no trial has been recorded. `PUT` returns 201 for the first record and 200 for a revision. Feedback is accepted only after the generation job succeeds.
+`GET` returns 204 when no trial has been recorded. `PUT` returns 201 for the first record and 200 for a revision. Feedback is accepted only after the generation job succeeds.
 
 Example request:
 
@@ -18,12 +18,17 @@ Example request:
   "outcome": "completed",
   "actualWidthMm": 46,
   "actualHeightMm": 54,
+  "testerName": "王老师",
+  "stuffingLevel": "standard",
+  "durationMinutes": 90,
+  "patternModified": true,
+  "modifications": [{ "round": 8, "note": "少钩 2 针后继续收口。" }],
   "problematicRounds": [4, 8],
   "notes": "The widest section is slightly flatter than expected."
 }
 ```
 
-`outcome` is `completed` or `blocked`. Width and height are required for a completed trial and optional for a blocked trial. Measurements must be greater than zero and no more than 2000 mm. Problematic rounds must be unique integers that exist in the generated pattern. Notes are limited to 2000 characters, and the complete request is limited to 16 KB.
+`outcome` is `completed` or `blocked`. Width and height are required for a completed trial and optional for a blocked trial. Every record requires a tester, stuffing level (`light`, `standard`, or `firm`), integer duration from 1 to 1440 minutes, and an explicit `patternModified` boolean. When the pattern was modified, `modifications` must contain unique valid round numbers and non-empty notes; otherwise it must be empty. Measurements must be greater than zero and no more than 2000 mm. Problematic rounds must be unique integers that exist in the generated pattern. Notes are limited to 2000 characters, and the complete request is limited to 16 KB.
 
 ## Derived result
 
@@ -33,7 +38,8 @@ The server records:
 - the target and actual width and height;
 - signed width and height error percentages;
 - mean absolute size error percentage;
-- problematic rounds, notes, revision, and submission time;
+- tester, stuffing level, elapsed time, structured pattern changes, problematic rounds, notes, revision, and submission time;
+- the immutable material/trial-profile snapshot selected when this result was generated;
 - `physically-verified` for an explicitly completed trial or `trial-failed` for a blocked trial.
 
 For the current main-axis workflow, target width is the larger X/Y value in `dimensions-report.json`; target height is the configured main-axis length. This is a known constraint until arbitrary measurement axes are added.

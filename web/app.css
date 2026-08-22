@@ -172,6 +172,13 @@ legend { margin-bottom: 12px; font-size: 13px; font-weight: 720; }
 .parameter-grid select:focus { border-color: var(--coral); box-shadow: 0 0 0 3px rgba(215, 101, 76, 0.12); }
 .parameter-grid select { padding: 0 9px; }
 .material-grid { grid-template-columns: repeat(2, 1fr); }
+.profile-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; margin-bottom: 12px; }
+.profile-toolbar label { display: grid; gap: 7px; color: var(--muted); font-size: 12px; }
+.profile-toolbar select { width: 100%; height: 46px; padding: 0 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--white); }
+.profile-toolbar button { min-height: 46px; padding: 0 14px; border: 1px solid var(--coral); border-radius: 10px; color: var(--coral-dark); background: rgba(215,101,76,0.08); font-weight: 700; cursor: pointer; }
+.profile-toolbar button:disabled { opacity: 0.58; cursor: wait; }
+.profile-status { margin: 0 0 12px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.profile-status.error { color: #8c2f25; }
 .field-help { margin: 9px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .parameter-change-status { margin: 14px 0 0; padding: 9px 12px; border-radius: 9px; color: var(--muted); background: rgba(32, 35, 31, 0.055); font-size: 11px; line-height: 1.45; }
 .parameter-change-status.dirty { color: #974532; background: rgba(215, 101, 76, 0.1); }
@@ -335,7 +342,7 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .feedback-grid label, .feedback-field { display: grid; gap: 7px; color: #bfc1ba; font-size: 12px; }
 .feedback-field { margin-top: 12px; }
 .feedback-field small { color: #8f938b; font-weight: 400; }
-.feedback-grid input, .feedback-field input, .feedback-field textarea {
+.feedback-grid input, .feedback-grid select, .feedback-field input, .feedback-field textarea {
   width: 100%;
   border: 1px solid rgba(255,255,255,0.17);
   border-radius: 10px;
@@ -343,9 +350,11 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
   background: rgba(255,255,255,0.06);
   outline: none;
 }
-.feedback-grid input, .feedback-field input { height: 44px; padding: 0 12px; }
+.feedback-grid input, .feedback-grid select, .feedback-field input { height: 44px; padding: 0 12px; }
 .feedback-field textarea { resize: vertical; min-height: 80px; padding: 11px 12px; line-height: 1.5; }
-.feedback-grid input:focus, .feedback-field input:focus, .feedback-field textarea:focus { border-color: #dba291; box-shadow: 0 0 0 3px rgba(215,101,76,0.13); }
+.feedback-grid input:focus, .feedback-grid select:focus, .feedback-field input:focus, .feedback-field textarea:focus { border-color: #dba291; box-shadow: 0 0 0 3px rgba(215,101,76,0.13); }
+.feedback-check { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: #d8d9d3; font-size: 12px; cursor: pointer; }
+.feedback-check input { accent-color: var(--coral); }
 .feedback-section .input-unit b { color: #aeb1a9; }
 .feedback-action { width: 100%; min-height: 44px; margin-top: 14px; border: 1px solid rgba(219,162,145,0.7); border-radius: 10px; color: var(--white); background: rgba(215,101,76,0.18); font-weight: 700; cursor: pointer; }
 .feedback-action:hover { background: rgba(215,101,76,0.3); }
@@ -385,6 +394,7 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
   .build-badge { display: none; }
   .page-shell { width: min(100% - 24px, 1380px); }
   .parameter-grid { grid-template-columns: 1fr; }
+  .profile-toolbar { grid-template-columns: 1fr; }
   .panel { padding: 22px 18px; border-radius: 18px; }
   .summary-grid { grid-template-columns: 1fr; }
   .validation-heading { flex-direction: column; }

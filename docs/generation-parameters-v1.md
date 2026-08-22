@@ -26,12 +26,17 @@ The two measured gauge fields remain mandatory:
 
 The page explicitly asks for a single-crochet swatch made with the intended yarn, hook, and technique. Yarn weight never substitutes for measured gauge.
 
-Optional provenance fields are:
+Reusable local trial profiles record:
 
-- yarn brand/name;
+- profile name and tester;
+- yarn brand and name;
 - yarn weight category;
 - fiber/material;
-- hook size in millimetres (0.1–30 mm).
+- yarn specification and lot/batch;
+- hook brand and size in millimetres (0.1–30 mm);
+- light, standard, or firm stuffing.
+
+Profiles are stored locally through `GET/POST /api/trial-profiles` and `PUT /api/trial-profiles/<uuid>`. Updating a profile creates a new revision. Every generated job stores the complete selected profile and revision as an immutable snapshot, so later preset edits cannot rewrite an earlier result. If the selected preset changes while a form still contains its old values, generation fails with a conflict instead of silently combining revisions.
 
 These values are descriptive in v1: they are persisted with the job and carried into the result page, project JSON, and A4 PDF, but they do not change the geometry algorithm independently of measured gauge.
 

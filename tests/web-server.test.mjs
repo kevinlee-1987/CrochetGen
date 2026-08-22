@@ -52,8 +52,24 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /name="yarnWeight"/);
     assert.match(html, /name="fiber"/);
     assert.match(html, /name="hookSizeMm"/);
+    assert.match(html, /id="trial-profile-select"/);
+    assert.match(html, /id="trial-profile-name"/);
+    assert.match(html, /id="tester-name"/);
+    assert.match(html, /id="yarn-brand"/);
+    assert.match(html, /id="yarn-specification"/);
+    assert.match(html, /id="yarn-lot"/);
+    assert.match(html, /id="hook-brand"/);
+    assert.match(html, /id="stuffing-level"/);
+    assert.match(html, /id="save-trial-profile"/);
+    assert.match(html, /id="trial-profile-status"/);
     assert.match(html, /id="parameter-change-status"/);
     assert.match(html, /id="physical-feedback-form"/);
+    assert.match(html, /name="testerName"/);
+    assert.match(html, /name="stuffingLevel"/);
+    assert.match(html, /name="durationMinutes"/);
+    assert.match(html, /name="patternModified"/);
+    assert.match(html, /name="modificationRound"/);
+    assert.match(html, /name="modificationNote"/);
     assert.match(html, /id="feedback-summary"/);
     assert.match(html, /id="job-history"/);
     assert.match(html, /id="history-list"/);
@@ -103,6 +119,198 @@ test("local web app serves the upload workflow", async () => {
   }
 });
 
+test("user creates and lists a reusable trial profile", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-profiles-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const emptyResponse = await fetch(`${baseUrl}/api/trial-profiles`);
+    assert.equal(emptyResponse.status, 200);
+    assert.deepEqual(await emptyResponse.json(), { items: [], total: 0 });
+
+    const createResponse = await fetch(`${baseUrl}/api/trial-profiles`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "王老师棉线标准配方",
+        testerName: "王老师",
+        yarnBrand: "Example Yarn",
+        yarnName: "Cotton 8/4",
+        yarnWeight: "fine",
+        fiber: "100% 棉",
+        yarnSpecification: "50 g / 170 m",
+        yarnLot: "A-2026",
+        hookBrand: "Tulip",
+        hookSizeMm: 2.5,
+        stitchesPer10cm: 20,
+        roundsPer10cm: 22,
+        stuffingLevel: "standard"
+      })
+    });
+    const createText = await createResponse.text();
+    assert.equal(createResponse.status, 201, createText);
+    const profile = JSON.parse(createText);
+    assert.match(profile.id, /^[0-9a-f-]{36}$/);
+    assert.equal(profile.revision, 1);
+    assert.equal(profile.name, "王老师棉线标准配方");
+    assert.equal(profile.hookSizeMm, 2.5);
+    assert.equal(profile.stuffingLevel, "standard");
+    assert.match(profile.createdAt, /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(profile.updatedAt, profile.createdAt);
+
+    const listResponse = await fetch(`${baseUrl}/api/trial-profiles`);
+    assert.equal(listResponse.status, 200);
+    const list = await listResponse.json();
+    assert.equal(list.total, 1);
+    assert.deepEqual(list.items, [profile]);
+  } finally {
+    await close(server);
+  }
+});
+
+test("user updates a reusable trial profile as a new revision", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-profile-update-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const originalInput = {
+      name: "标准棉线配方",
+      testerName: "王老师",
+      yarnBrand: "Example Yarn",
+      yarnName: "Cotton 8/4",
+      yarnWeight: "fine",
+      fiber: "100% 棉",
+      yarnSpecification: "50 g / 170 m",
+      yarnLot: null,
+      hookBrand: "Tulip",
+      hookSizeMm: 2.5,
+      stitchesPer10cm: 20,
+      roundsPer10cm: 22,
+      stuffingLevel: "standard"
+    };
+    const created = await (await fetch(`${baseUrl}/api/trial-profiles`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(originalInput)
+    })).json();
+    const updateResponse = await fetch(`${baseUrl}/api/trial-profiles/${created.id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...originalInput,
+        name: "标准棉线配方 v2",
+        yarnLot: "LOT-02",
+        hookSizeMm: 3,
+        stitchesPer10cm: 18
+      })
+    });
+    const updateText = await updateResponse.text();
+    assert.equal(updateResponse.status, 200, updateText);
+    const updated = JSON.parse(updateText);
+    assert.equal(updated.id, created.id);
+    assert.equal(updated.revision, 2);
+    assert.equal(updated.createdAt, created.createdAt);
+    assert.notEqual(updated.updatedAt, null);
+    assert.equal(updated.name, "标准棉线配方 v2");
+    assert.equal(updated.yarnLot, "LOT-02");
+    assert.equal(updated.hookSizeMm, 3);
+    assert.equal(updated.stitchesPer10cm, 18);
+
+    const list = await (await fetch(`${baseUrl}/api/trial-profiles`)).json();
+    assert.deepEqual(list.items, [updated]);
+  } finally {
+    await close(server);
+  }
+});
+
+test("generation job keeps an immutable snapshot of the selected trial profile", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-profile-snapshot-"));
+  const generationEnv = {
+    ...process.env,
+    CROCHETGEN_REMESHER_BIN: process.execPath,
+    CROCHETGEN_REMESHER_PREFIX_ARGS: JSON.stringify([fakeRemesherPath]),
+    CROCHETGEN_VALIDATOR_BIN: process.execPath,
+    CROCHETGEN_VALIDATOR_PREFIX_ARGS: JSON.stringify([fakeValidatorPath])
+  };
+  const server = createCrochetGenServer({ dataDir, generationEnv });
+  const baseUrl = await listen(server);
+  try {
+    const profileInput = {
+      name: "王老师棉线标准配方",
+      testerName: "王老师",
+      yarnBrand: "Example Yarn",
+      yarnName: "Cotton 8/4",
+      yarnWeight: "fine",
+      fiber: "100% 棉",
+      yarnSpecification: "50 g / 170 m",
+      yarnLot: "A-2026",
+      hookBrand: "Tulip",
+      hookSizeMm: 2.5,
+      stitchesPer10cm: 20,
+      roundsPer10cm: 22,
+      stuffingLevel: "standard"
+    };
+    const profile = await (await fetch(`${baseUrl}/api/trial-profiles`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(profileInput)
+    })).json();
+    const form = new FormData();
+    form.append(
+      "model",
+      new Blob([await readFile(path.join(projectRoot, "benchmarks", "models", "sphere.stl"))]),
+      "sphere.stl"
+    );
+    form.append("targetLongestMm", "50");
+    form.append("stitchesPer10cm", "20");
+    form.append("roundsPer10cm", "22");
+    form.append("mainAxis", "z");
+    form.append("startSide", "positive");
+    form.append("sourceUnit", "mm");
+    form.append("yarnName", "Cotton 8/4");
+    form.append("yarnWeight", "fine");
+    form.append("fiber", "100% 棉");
+    form.append("hookSizeMm", "2.5");
+    form.append("trialProfileId", profile.id);
+    const createResponse = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
+    const createText = await createResponse.text();
+    assert.equal(createResponse.status, 202, createText);
+    const job = JSON.parse(createText);
+    assert.deepEqual(job.trialProfile, {
+      profileId: profile.id,
+      profileRevision: 1,
+      name: "王老师棉线标准配方",
+      testerName: "王老师",
+      yarnBrand: "Example Yarn",
+      yarnName: "Cotton 8/4",
+      yarnWeight: "fine",
+      fiber: "100% 棉",
+      yarnSpecification: "50 g / 170 m",
+      yarnLot: "A-2026",
+      hookBrand: "Tulip",
+      hookSizeMm: 2.5,
+      stitchesPer10cm: 20,
+      roundsPer10cm: 22,
+      stuffingLevel: "standard"
+    });
+
+    await fetch(`${baseUrl}/api/trial-profiles/${profile.id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...profileInput, hookSizeMm: 3 })
+    });
+    const preserved = await responseJson(`${baseUrl}/api/jobs/${job.id}`);
+    assert.equal(preserved.trialProfile.profileRevision, 1);
+    assert.equal(preserved.trialProfile.hookSizeMm, 2.5);
+
+    const staleProfileResponse = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
+    assert.equal(staleProfileResponse.status, 409);
+    assert.match((await staleProfileResponse.json()).error, /profile.*parameters.*changed/i);
+  } finally {
+    await close(server);
+  }
+});
+
 test("user uploads an STL and receives a completed pattern job", async () => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-job-"));
   const generationEnv = {
@@ -115,6 +323,25 @@ test("user uploads an STL and receives a completed pattern job", async () => {
   let server = createCrochetGenServer({ dataDir, generationEnv });
   let baseUrl = await listen(server);
   try {
+    const trialProfile = await (await fetch(`${baseUrl}/api/trial-profiles`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "王老师棉线标准配方",
+        testerName: "王老师",
+        yarnBrand: "Example Yarn",
+        yarnName: "Cotton 8/4",
+        yarnWeight: "fine",
+        fiber: "Cotton",
+        yarnSpecification: "50 g / 170 m",
+        yarnLot: "A-2026",
+        hookBrand: "Tulip",
+        hookSizeMm: 2.5,
+        stitchesPer10cm: 20,
+        roundsPer10cm: 22,
+        stuffingLevel: "standard"
+      })
+    })).json();
     const form = new FormData();
     form.append(
       "model",
@@ -131,6 +358,7 @@ test("user uploads an STL and receives a completed pattern job", async () => {
     form.append("yarnWeight", "fine");
     form.append("fiber", "Cotton");
     form.append("hookSizeMm", "2.5");
+    form.append("trialProfileId", trialProfile.id);
 
     const createdResponse = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
     const createdBody = await createdResponse.text();
@@ -161,6 +389,10 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       fiber: "Cotton",
       hookSizeMm: 2.5
     });
+    assert.equal(job.trialProfile.profileId, trialProfile.id);
+    assert.equal(job.trialProfile.profileRevision, 1);
+    assert.equal(job.trialProfile.testerName, "王老师");
+    assert.equal(job.trialProfile.stuffingLevel, "standard");
     assert.deepEqual(job.modelSummary, {
       format: "ascii-stl",
       fileSizeBytes: 165421,
@@ -271,6 +503,7 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       hookSizeMm: 2.5,
       mainAxisVector: [-1, 0, 0]
     });
+    assert.deepEqual(projectExport.trialProfile, job.trialProfile);
     assert.equal(projectExport.pattern.terminology, "US");
     assert.equal(projectExport.pattern.rounds.length, 1);
     assert.equal(projectExport.rounds.length, projectExport.pattern.rounds.length);
@@ -332,11 +565,34 @@ test("user uploads an STL and receives a completed pattern job", async () => {
         outcome: "completed",
         actualWidthMm: 50,
         actualHeightMm: 50,
+        testerName: "王老师",
+        stuffingLevel: "standard",
+        durationMinutes: 90,
+        patternModified: false,
+        modifications: [],
         problematicRounds: [2]
       })
     });
     assert.equal(invalidFeedbackResponse.status, 400);
     assert.match((await invalidFeedbackResponse.json()).error, /1 to 1/);
+
+    const invalidModificationResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        outcome: "completed",
+        actualWidthMm: 50,
+        actualHeightMm: 50,
+        testerName: "王老师",
+        stuffingLevel: "standard",
+        durationMinutes: 90,
+        patternModified: true,
+        modifications: [],
+        problematicRounds: []
+      })
+    });
+    assert.equal(invalidModificationResponse.status, 400);
+    assert.match((await invalidModificationResponse.json()).error, /modifications/i);
 
     const feedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`, {
       method: "PUT",
@@ -345,6 +601,11 @@ test("user uploads an STL and receives a completed pattern job", async () => {
         outcome: "completed",
         actualWidthMm: 46,
         actualHeightMm: 54,
+        testerName: "王老师",
+        stuffingLevel: "standard",
+        durationMinutes: 90,
+        patternModified: true,
+        modifications: [{ round: 1, note: "收口前减少了填充量。" }],
         problematicRounds: [1],
         notes: "The widest section is slightly flatter than the preview."
       })
@@ -363,6 +624,12 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       meanAbsolute: 8
     });
     assert.deepEqual(feedback.problematicRounds, [1]);
+    assert.equal(feedback.testerName, "王老师");
+    assert.equal(feedback.stuffingLevel, "standard");
+    assert.equal(feedback.durationMinutes, 90);
+    assert.equal(feedback.patternModified, true);
+    assert.deepEqual(feedback.modifications, [{ round: 1, note: "收口前减少了填充量。" }]);
+    assert.deepEqual(feedback.trialProfile, job.trialProfile);
 
     const savedFeedbackResponse = await fetch(`${baseUrl}/api/jobs/${created.id}/feedback`);
     assert.equal(savedFeedbackResponse.status, 200);
@@ -375,6 +642,11 @@ test("user uploads an STL and receives a completed pattern job", async () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         outcome: "blocked",
+        testerName: "王老师",
+        stuffingLevel: "firm",
+        durationMinutes: 35,
+        patternModified: false,
+        modifications: [],
         problematicRounds: [1],
         notes: "Revised after finding a blocking issue during finishing."
       })

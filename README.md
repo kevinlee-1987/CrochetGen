@@ -157,7 +157,8 @@ Open `http://127.0.0.1:4173`. The page supports:
 - a four-section validation report that separates blocking errors, research warnings, and informational evidence;
 - a safe diagnostic JSON download for failed topology or generation jobs, without model contents or raw logs;
 - downloads for Chinese Markdown, Pattern JSON, validation report, and manifest;
-- optional physical-trial feedback with actual dimensions, problematic rounds, notes, and calculated error;
+- reusable local material/trial profiles with tester, yarn brand/specification/lot, hook brand, measured gauge, and stuffing level;
+- optional physical-trial feedback with tester, duration, stuffing level, structured pattern changes, actual dimensions, problematic rounds, notes, and calculated error;
 - persistent `awaiting-trial`, `physically-verified`, and `trial-failed` states;
 - a local generation history that reopens prior result versions and exposes input/generator/Schema provenance;
 - an interactive original/generated/overlay geometric preview with round guides and axial error warnings;
@@ -168,7 +169,7 @@ Open `http://127.0.0.1:4173`. The page supports:
 
 Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed result files are downloadable; uploaded models, generated configs, logs, and arbitrary paths are not exposed through the HTTP API. The server binds to `127.0.0.1` by default. Do not set `CROCHETGEN_HOST` to a public interface without adding authentication, authorization, retention controls, and production-grade process isolation.
 
-Physical feedback is optional and remains local. The latest record is stored as `feedback.json`; immutable revisions are retained under `feedback-revisions/` and bound to the generated Pattern JSON SHA-256 fingerprint. A successful automated generation remains `awaiting-trial` until the user explicitly submits a trial outcome. See [Physical-trial feedback v1](docs/physical-trial-feedback-v1.md).
+Physical feedback is optional and remains local. The latest record is stored as `feedback.json`; immutable revisions are retained under `feedback-revisions/` and bound to the generated Pattern JSON SHA-256 fingerprint. Reusable profiles are stored locally, while each generated job keeps an immutable profile snapshot so later preset edits do not rewrite old results. A successful automated generation remains `awaiting-trial` until the user explicitly submits a trial outcome. See [Generation parameters v1](docs/generation-parameters-v1.md) and [Physical-trial feedback v1](docs/physical-trial-feedback-v1.md).
 
 `GET /api/jobs` returns the newest 50 local generation attempts. Every upload creates a new UUID result version rather than overwriting an earlier job. History items include the uploaded STL SHA-256, generator version, Pattern Schema version, parameters, and generation/physical state. See [Local job history v1](docs/local-job-history-v1.md).
 
