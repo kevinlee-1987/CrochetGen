@@ -9,6 +9,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inspectStlBuffer } from "./stl-preflight.mjs";
 import { normalizeObjBuffer } from "./obj-import.mjs";
+import { createCreativeProjectStore } from "./creative-project-store.mjs";
+import { createCreativeProjectService } from "./creative-project-service.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -25,6 +27,7 @@ const MAX_MULTIPART_BYTES = MAX_MODEL_BYTES + (64 * 1024);
 const MAX_FEEDBACK_BYTES = 16 * 1024;
 const MAX_PROFILE_BYTES = 16 * 1024;
 const MAX_PROJECT_BYTES = 64 * 1024;
+const MAX_CREATIVE_PROJECT_BYTES = 64 * 1024;
 const GENERATOR_VERSION = packageMetadata.version;
 const JOB_ID_PATTERN = /^[0-9a-f-]{36}$/;
 const ASSEMBLY_ORIENTATIONS = new Set(["forward", "backward", "upward", "downward", "outward", "custom"]);
@@ -55,6 +58,30 @@ function send(response, status, body, contentType) {
 
 function sendJson(response, status, value) {
   send(response, status, `${JSON.stringify(value)}\n`, "application/json");
+}
+
+function sendCreativeProjectError(response, error, requestId) {
+  const storeStatusCodes = {
+    CREATIVE_PROJECT_NOT_FOUND: 404,
+    CONVERSATION_NOT_FOUND: 404,
+    DESIGN_REVISION_NOT_FOUND: 404,
+    INVALID_PROJECT_ID: 400
+  };
+  const code = error?.code
+    ?? (error?.statusCode === 413 ? "REQUEST_TOO_LARGE" : null)
+    ?? (error?.statusCode === 400 ? "INVALID_JSON" : "INTERNAL_ERROR");
+  const standardMessages = {
+    INVALID_JSON: "请求内容不是有效的 JSON。",
+    REQUEST_TOO_LARGE: "请求内容超过允许的大小。",
+    INTERNAL_ERROR: "服务器暂时无法处理此请求。"
+  };
+  sendJson(response, error?.statusCode ?? storeStatusCodes[code] ?? 500, {
+    code,
+    message: standardMessages[code] ?? (error instanceof Error ? error.message : String(error)),
+    fieldErrors: error?.fieldErrors ?? [],
+    requestId,
+    ...(error?.currentRevision !== undefined ? { currentRevision: error.currentRevision } : {})
+  });
 }
 
 function publicJob(job) {
@@ -312,6 +339,7 @@ async function validationReport(job) {
 async function parseJsonBody(request, { label = "feedback", maximumBytes = MAX_FEEDBACK_BYTES } = {}) {
   const contentLength = Number(request.headers["content-length"] ?? 0);
   if (contentLength > maximumBytes) {
+    request.resume();
     const error = new Error(`${label} must not exceed ${Math.floor(maximumBytes / 1024)} KB`);
     error.statusCode = 413;
     throw error;
@@ -1404,9 +1432,13 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
     throw new Error("dataDir is required");
   }
   const jobs = new Map();
+  const creativeProjectService = createCreativeProjectService({
+    store: createCreativeProjectStore({ dataDir })
+  });
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
+      const requestId = randomUUID();
       if (request.method === "GET" && url.pathname === "/") {
         send(response, 200, await readFile(indexPath, "utf8"), "text/html");
         return;
@@ -1471,6 +1503,120 @@ export function createCrochetGenServer({ dataDir, generationEnv = process.env })
       }
       if (request.method === "GET" && url.pathname === "/api/jobs") {
         sendJson(response, 200, await listJobs(jobs, dataDir));
+        return;
+      }
+      if (url.pathname === "/api/creative-projects" && ["GET", "POST"].includes(request.method ?? "")) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await creativeProjectService.listProjects());
+          } else {
+            const input = await parseJsonBody(request, {
+              label: "creative project",
+              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+            });
+            sendJson(response, 201, await creativeProjectService.createProject(input));
+          }
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      const creativeArchiveMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/archive$/);
+      if (request.method === "POST" && creativeArchiveMatch) {
+        try {
+          sendJson(response, 200, await creativeProjectService.archiveProject(creativeArchiveMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      const creativeDesignSpecMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/design-spec$/);
+      if (request.method === "PUT" && creativeDesignSpecMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "design spec",
+            maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+          });
+          sendJson(response, 201, await creativeProjectService.saveDesignSpec(creativeDesignSpecMatch[1], input));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      const creativeConfirmMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions\/([1-9][0-9]{0,5})\/confirm$/
+      );
+      if (request.method === "POST" && creativeConfirmMatch) {
+        try {
+          sendJson(
+            response,
+            200,
+            await creativeProjectService.confirmDesignRevision(creativeConfirmMatch[1], Number(creativeConfirmMatch[2]))
+          );
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      const creativeRevisionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions\/([1-9][0-9]{0,5})$/
+      );
+      if (request.method === "GET" && creativeRevisionMatch) {
+        try {
+          sendJson(
+            response,
+            200,
+            await creativeProjectService.getDesignRevision(creativeRevisionMatch[1], Number(creativeRevisionMatch[2]))
+          );
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      const creativeRevisionsMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions$/
+      );
+      if (request.method === "GET" && creativeRevisionsMatch) {
+        try {
+          sendJson(response, 200, await creativeProjectService.listDesignRevisions(creativeRevisionsMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      const creativeMessagesMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/messages$/);
+      if (request.method === "GET" && creativeMessagesMatch) {
+        try {
+          sendJson(response, 200, await creativeProjectService.getMessages(creativeMessagesMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      const creativeProjectMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})$/);
+      if (["GET", "PATCH"].includes(request.method ?? "") && creativeProjectMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await creativeProjectService.getProject(creativeProjectMatch[1]));
+          } else {
+            const input = await parseJsonBody(request, {
+              label: "creative project update",
+              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+            });
+            sendJson(response, 200, await creativeProjectService.updateProject(creativeProjectMatch[1], input));
+          }
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+      if (url.pathname.startsWith("/api/creative-projects/")) {
+        sendJson(response, 404, {
+          code: "CREATIVE_PROJECT_NOT_FOUND",
+          message: "创意项目或请求的项目资源不存在。",
+          fieldErrors: [],
+          requestId
+        });
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/projects") {
