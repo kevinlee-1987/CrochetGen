@@ -20,6 +20,7 @@ const scriptPath = path.join(projectRoot, "web", "app.js");
 const previewScriptPath = path.join(projectRoot, "web", "preview.js");
 const pdfExportScriptPath = path.join(projectRoot, "web", "pdf-export.js");
 const parametersScriptPath = path.join(projectRoot, "web", "parameters.js");
+const creativeWorkspaceScriptPath = path.join(projectRoot, "web", "creative-workspace.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
 const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
 const packageMetadata = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
@@ -1469,6 +1470,10 @@ export function createCrochetGenServer({
       }
       if (request.method === "GET" && url.pathname === "/parameters.js") {
         send(response, 200, await readFile(parametersScriptPath, "utf8"), "text/javascript");
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/creative-workspace.js") {
+        send(response, 200, await readFile(creativeWorkspaceScriptPath, "utf8"), "text/javascript");
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/trial-profiles") {

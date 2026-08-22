@@ -16,6 +16,9 @@
       <span>CrochetGen</span>
     </a>
     <nav class="workspace-nav" aria-label="工作区导航">
+      <a href="#creative-workspace" data-creative-workspace="creative">创意</a>
+      <a href="#creative-workspace" data-creative-workspace="design">设计</a>
+      <a href="#creative-workspace" data-creative-workspace="parts">部件</a>
       <a href="#part-generation">生成部件</a>
       <a href="#result-panel">查看图纸</a>
       <a href="#multi-part-projects">玩偶项目</a>
@@ -29,6 +32,70 @@
       <p class="eyebrow">3D MODEL → CROCHET PATTERN</p>
       <h1 id="page-title">把简单造型，变成<br><em>能够验证</em>的钩织初稿。</h1>
       <p class="lede">上传封闭的单主体 OBJ 或 STL，输入实际钩织密度。系统会先拒绝不适合连续螺旋短针的模型，再生成逐圈图纸。</p>
+      <div class="intro-actions">
+        <a id="start-from-idea" class="intro-action intro-action-primary" href="#creative-workspace" data-creative-workspace="creative">从创意开始</a>
+        <a id="start-from-model" class="intro-action" href="#part-generation">导入已有模型</a>
+      </div>
+    </section>
+
+    <section id="creative-workspace" class="history-panel creative-panel" aria-labelledby="creative-title" data-workspace="creative">
+      <div class="history-heading">
+        <div>
+          <span class="step">创意</span>
+          <div>
+            <h2 id="creative-title">创意项目工作台</h2>
+            <p>从一句想法开始，逐步补全结构化设计规格；本机离线运行，不调用公网 AI。</p>
+          </div>
+        </div>
+        <button id="refresh-creative-projects" type="button">刷新项目</button>
+      </div>
+
+      <div id="creative-status-bar" class="creative-status-bar" data-state="idle" aria-live="polite">
+        <div class="creative-status-item">
+          <span class="creative-status-label">项目</span>
+          <strong id="creative-status-name">未选择项目</strong>
+        </div>
+        <div class="creative-status-item">
+          <span class="creative-status-label">保存状态</span>
+          <strong id="creative-status-save">—</strong>
+        </div>
+        <div class="creative-status-item">
+          <span class="creative-status-label">活动设计修订</span>
+          <strong id="creative-status-revision">尚无设计修订</strong>
+        </div>
+        <div class="creative-status-item">
+          <span class="creative-status-label">推荐下一步</span>
+          <strong id="creative-status-next">先创建一个创意项目。</strong>
+        </div>
+      </div>
+
+      <div class="creative-workspace-tabs" role="tablist" aria-label="创意工作区">
+        <button id="creative-tab-creative" class="creative-tab" type="button" role="tab" data-creative-workspace="creative" aria-controls="creative-panel-creative" aria-selected="true">创意</button>
+        <button id="creative-tab-design" class="creative-tab" type="button" role="tab" data-creative-workspace="design" aria-controls="creative-panel-design" aria-selected="false">设计</button>
+        <button id="creative-tab-parts" class="creative-tab" type="button" role="tab" data-creative-workspace="parts" aria-controls="creative-panel-parts" aria-selected="false">部件</button>
+      </div>
+
+      <div id="creative-panel-creative" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-creative" tabindex="-1">
+        <form id="creative-project-form" class="creative-project-form">
+          <label for="creative-project-name">项目名称</label>
+          <input id="creative-project-name" name="creativeProjectName" type="text" maxlength="100" autocomplete="off" placeholder="例如：坐姿小狐狸">
+          <label for="creative-project-idea">初始创意</label>
+          <textarea id="creative-project-idea" name="creativeProjectIdea" rows="3" maxlength="5000" placeholder="描述造型、姿态、配色和大致尺寸；名称与创意至少填一项。"></textarea>
+          <button id="creative-project-submit" type="submit">创建创意项目</button>
+        </form>
+        <p id="creative-project-status" class="project-status" aria-live="polite"></p>
+        <div id="creative-project-list" class="creative-project-list" data-state="loading" aria-live="polite">
+          <p class="history-empty">正在读取创意项目…</p>
+        </div>
+      </div>
+
+      <div id="creative-panel-design" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-design" tabindex="-1" hidden>
+        <p class="history-empty">设计规格编辑将在 A-08 提供；当前可在状态条查看活动修订与推荐下一步。</p>
+      </div>
+
+      <div id="creative-panel-parts" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-parts" tabindex="-1" hidden>
+        <p class="history-empty">部件与颜色编辑将在 A-09 提供；确认设计后可在这里规划部件。</p>
+      </div>
     </section>
 
     <div class="workspace">
@@ -468,5 +535,6 @@
   </main>
 
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/creative-workspace.js"></script>
 </body>
 </html>

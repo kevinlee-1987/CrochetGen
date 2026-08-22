@@ -122,13 +122,49 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="pdf-export-status"/);
     assert.match(html, /aria-live="polite"/);
 
-    const [styleResponse, scriptResponse, previewScriptResponse, pdfScriptResponse, parametersScriptResponse] = await Promise.all([
+    assert.match(html, /id="start-from-idea"/);
+    assert.match(html, /id="start-from-model"/);
+    assert.match(html, /id="creative-workspace"/);
+    assert.match(html, /id="creative-status-bar"/);
+    for (const field of ["name", "save", "revision", "next"]) {
+      assert.match(html, new RegExp(`id="creative-status-${field}"`));
+    }
+    assert.match(html, /role="tablist"/);
+    for (const workspace of ["creative", "design", "parts"]) {
+      assert.match(html, new RegExp(`id="creative-tab-${workspace}"[^>]*data-creative-workspace="${workspace}"`));
+      assert.match(html, new RegExp(`id="creative-panel-${workspace}"[^>]*role="tabpanel"`));
+    }
+    assert.match(html, /id="creative-panel-design"[^>]*hidden/);
+    assert.match(html, /id="creative-panel-parts"[^>]*hidden/);
+    assert.match(html, /<label for="creative-project-name">/);
+    assert.match(html, /<label for="creative-project-idea">/);
+    assert.match(html, /id="creative-project-submit"/);
+    assert.match(html, /id="creative-project-list"/);
+    assert.match(html, /id="refresh-creative-projects"/);
+    assert.match(html, /<script type="module" src="\/creative-workspace\.js"><\/script>/);
+    assert.doesNotMatch(html, /id="creative-panel-creative"[^>]*hidden/);
+
+    const [
+      styleResponse,
+      scriptResponse,
+      previewScriptResponse,
+      pdfScriptResponse,
+      parametersScriptResponse,
+      creativeWorkspaceScriptResponse
+    ] = await Promise.all([
       fetch(`${baseUrl}/app.css`),
       fetch(`${baseUrl}/app.js`),
       fetch(`${baseUrl}/preview.js`),
       fetch(`${baseUrl}/pdf-export.js`),
-      fetch(`${baseUrl}/parameters.js`)
+      fetch(`${baseUrl}/parameters.js`),
+      fetch(`${baseUrl}/creative-workspace.js`)
     ]);
+    assert.equal(creativeWorkspaceScriptResponse.status, 200);
+    assert.match(creativeWorkspaceScriptResponse.headers.get("content-type"), /^text\/javascript/);
+    const creativeWorkspaceScript = await creativeWorkspaceScriptResponse.text();
+    assert.match(creativeWorkspaceScript, /crochetgen\.activeCreativeProjectId/);
+    assert.match(creativeWorkspaceScript, /\/api\/creative-projects/);
+    assert.match(creativeWorkspaceScript, /mountCreativeWorkspace/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);
