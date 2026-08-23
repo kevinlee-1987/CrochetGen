@@ -207,6 +207,12 @@ Run the Phase A creative loop end to end, including a mid-run server restart, wi
 npm.cmd run smoke:creative
 ```
 
+Run the Phase B concept-to-part-task loop end to end, also including a mid-run server restart, with:
+
+```powershell
+npm.cmd run smoke:concept
+```
+
 `stitch-report.json` derives round counts and parent/child coverage from the CrochetPARADE validator's base graph. Explicit `sk` instructions count as consumed previous-round stitches; they do not excuse a current-round stitch without a parent connection.
 
 `geometry-report.json` records deterministic sampled symmetric point-to-triangle distances normalized by the input bounding-box diagonal. It also reports 20 axial bins. The current 5% line is a non-blocking Phase 0 research warning, not an approved release threshold and not a physical yarn simulation.
@@ -261,11 +267,15 @@ The exporter uses the validator-approved round-count profile, replaces the Croch
 npm.cmd test
 npm.cmd run smoke:web
 npm.cmd run smoke:creative
+npm.cmd run smoke:concept
 ```
 
 `smoke:web` drives the Phase 0 upload-to-pattern flow end to end. `smoke:creative` drives the Phase A
 creative loop end to end, including a mid-run server restart that proves projects, conversations and
-design revisions survive on disk.
+design revisions survive on disk. `smoke:concept` drives the Phase B loop — concept image upload and
+offline generation, part-plan editing and confirmation, batched part tasks, manual model binding, and
+invalidation after a design edit — and restarts the server to prove concept binaries, part plans and
+part tasks all survive on disk. See [Phase B acceptance](docs/phase-b-acceptance.md).
 
 The tests exercise the public `generate` command. They cover incomplete upstream traversal, multi-yarn results, sewing seams, open loops, validator failure, bounded profile fallback, physical scale derivation, human-pattern export and arithmetic, thin-target rejection, main-axis multi-contour rejection, self-intersection, near-degenerate faces, STL topology rejection, and successful atomic publication.
 

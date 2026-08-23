@@ -10,6 +10,7 @@
     "start": "node src/web-server.mjs",
     "smoke:web": "node scripts/smoke-web.mjs",
     "smoke:creative": "node scripts/smoke-creative-workflow.mjs",
+    "smoke:concept": "node scripts/smoke-concept-workflow.mjs",
     "test": "node --test",
     "benchmark:models": "node scripts/generate-benchmark-models.mjs",
     "benchmark:phase0": "node scripts/run-phase0-benchmark.mjs",

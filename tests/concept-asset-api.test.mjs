@@ -325,3 +325,19 @@ test("concept asset routes never leak stacks, paths or environment variables", a
     }
   });
 });
+
+test("binary downloads are not labelled with a text charset", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { projectId } = await makeConfirmedProject(baseUrl);
+    const created = await json(await fetch(`${baseUrl}/api/creative-projects/${projectId}/concept-assets`, {
+      method: "POST",
+      body: uploadForm(PNG)
+    }));
+    const download = await fetch(
+      `${baseUrl}/api/creative-projects/${projectId}/concept-assets/${created.body.id}/image`
+    );
+    // charset 只对文本有意义。给 PNG 挂 charset 会让严格的客户端把二进制当文本解码。
+    assert.equal(download.headers.get("content-type"), "image/png");
+    assert.equal(download.headers.get("x-content-type-options"), "nosniff");
+  });
+});

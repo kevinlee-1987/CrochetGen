@@ -52,9 +52,13 @@ const PREVIEW_ASSETS = new Map([
   ["patch.bin", { contentType: "application/octet-stream", location: (job) => path.join(job.resultPath, "patch.bin") }]
 ]);
 
+// charset 只对文本类型有意义。给 PNG、STL 这类二进制挂 charset 是错的，
+// 严格的客户端会据此尝试按文本解码。
+const TEXT_CONTENT_TYPE = /^text\/|^application\/(json|javascript|xml)|\+json$|\+xml$/;
+
 function send(response, status, body, contentType) {
   response.writeHead(status, {
-    "content-type": `${contentType}; charset=utf-8`,
+    "content-type": TEXT_CONTENT_TYPE.test(contentType) ? `${contentType}; charset=utf-8` : contentType,
     "cache-control": "no-store",
     "content-security-policy": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "referrer-policy": "no-referrer",
