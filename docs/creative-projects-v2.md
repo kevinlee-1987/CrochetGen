@@ -222,6 +222,27 @@ Contract notes for a real Phase B provider:
 Validation helpers live in `src/creative-provider.mjs`
 (`validateCreativeProviderRequest`, `validateCreativeProviderResult`).
 
+## Comparing revisions
+
+The design workspace can compare any two stored revisions. The comparison is entirely read-only: it
+issues two `GET .../design-revisions/<n>` requests and diffs them in the browser, so it never changes
+`activeDesignRevision`, project status or any stored file.
+
+Changes are grouped into 基本信息 / 总尺寸 / 风格标签 / 调色板 / 部件 and every entry carries an
+explicit 新增 / 删除 / 修改 text label, so the result is readable without relying on colour.
+
+Two rules keep the output honest:
+
+- **Parts and palette entries are matched by `id`, never by index or name.** Renaming a part is
+  therefore reported as a single "名称" modification, not as one part disappearing and another
+  appearing, and it never shows up as a quantity change.
+- **Values that differ only in spelling are not changes.** `#C96832` and `#c96832` are the same
+  colour, so they are ignored — the fixture provider emits upper-case hex while the palette editor
+  normalises to lower-case, and surfacing that would bury the real edits.
+
+Free text such as `promptSummary` is reported as changed with its before and after values; there is
+no character-level diff.
+
 ## Recovery
 
 - All state is on disk; restarting the server restores projects, conversations and revisions

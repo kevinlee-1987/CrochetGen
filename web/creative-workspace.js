@@ -629,6 +629,166 @@ export function buildRevisionHistoryView(items = [], { activeRevision = null, co
   };
 }
 
+const DIFF_KIND_LABELS = { added: "新增", removed: "删除", changed: "修改" };
+
+const DIFFICULTY_LABELS = {
+  unspecified: "未指定",
+  beginner: "入门",
+  intermediate: "进阶",
+  advanced: "高阶"
+};
+
+const BASIC_FIELDS = [
+  { path: "name", label: "项目名称" },
+  { path: "promptSummary", label: "创意摘要" },
+  { path: "pose", label: "姿态" },
+  { path: "difficulty", label: "难度", format: (value) => DIFFICULTY_LABELS[value] ?? String(value) }
+];
+
+const PART_FIELD_LABELS = [
+  { path: "name", label: "名称" },
+  { path: "quantity", label: "数量", format: (value) => `×${value}` },
+  { path: "targetDimensionsMm.x", label: "X 尺寸" },
+  { path: "targetDimensionsMm.y", label: "Y 尺寸" },
+  { path: "targetDimensionsMm.z", label: "Z 尺寸" },
+  { path: "mainAxis", label: "主轴", format: (value) => String(value).toUpperCase() },
+  { path: "startSide", label: "起针端", format: (value) => (value === "positive" ? "正向端" : "负向端") },
+  { path: "paletteId", label: "主色" },
+  { path: "construction", label: "类型", format: (value) => (value === "crochet" ? "钩织部件" : "非钩织辅料") }
+];
+
+function readPath(source, path) {
+  return path.split(".").reduce((value, key) => (value == null ? undefined : value[key]), source);
+}
+
+function formatValue(value, format) {
+  if (value === null || value === undefined || value === "") return "未填写";
+  return format ? format(value) : String(value);
+}
+
+function compareField(before, after, { path, label, format, normalize, emptyLabel = "未填写" }) {
+  if (before === after) return null;
+  // 只有写法不同、语义相同的值（例如 #C96832 与 #c96832）不算改动。
+  if (normalize && before != null && after != null && normalize(before) === normalize(after)) return null;
+  const missingBefore = before === null || before === undefined || before === "";
+  const missingAfter = after === null || after === undefined || after === "";
+  if (missingBefore && missingAfter) return null;
+  const kind = missingBefore ? "added" : missingAfter ? "removed" : "changed";
+  return {
+    path,
+    label,
+    kind,
+    kindLabel: DIFF_KIND_LABELS[kind],
+    before: missingBefore ? emptyLabel : formatValue(before, format),
+    after: missingAfter ? emptyLabel : formatValue(after, format)
+  };
+}
+
+// 部件和颜色一律按 id 匹配，所以改名只会显示为“名称已修改”，
+// 不会被误判成删除一个部件再新增另一个，也不会牵连数量。
+function diffKeyedCollection(before, after, { collectionKey, fields, describe }) {
+  const entries = [];
+  const beforeMap = new Map((before ?? []).map((item) => [item.id, item]));
+  const afterMap = new Map((after ?? []).map((item) => [item.id, item]));
+
+  for (const [id, item] of afterMap) {
+    if (beforeMap.has(id)) continue;
+    entries.push({
+      path: `${collectionKey}.${id}`,
+      label: item.name ?? item.label ?? id,
+      kind: "added",
+      kindLabel: DIFF_KIND_LABELS.added,
+      before: "不存在",
+      after: describe(item)
+    });
+  }
+  for (const [id, item] of beforeMap) {
+    if (afterMap.has(id)) continue;
+    entries.push({
+      path: `${collectionKey}.${id}`,
+      label: item.name ?? item.label ?? id,
+      kind: "removed",
+      kindLabel: DIFF_KIND_LABELS.removed,
+      before: describe(item),
+      after: "不存在"
+    });
+  }
+  for (const [id, afterItem] of afterMap) {
+    const beforeItem = beforeMap.get(id);
+    if (!beforeItem) continue;
+    const displayName = afterItem.name ?? afterItem.label ?? id;
+    for (const field of fields) {
+      const change = compareField(
+        readPath(beforeItem, field.path),
+        readPath(afterItem, field.path),
+        { ...field, path: `${collectionKey}.${id}.${field.path}`, label: `${displayName} · ${field.label}`, emptyLabel: "未指定" }
+      );
+      if (change) entries.push(change);
+    }
+  }
+  return entries;
+}
+
+export function diffDesignRevisions(before, after) {
+  const groups = [];
+
+  const basics = [];
+  for (const field of BASIC_FIELDS) {
+    const change = compareField(before?.[field.path], after?.[field.path], field);
+    if (change) basics.push(change);
+  }
+  groups.push({ key: "basics", label: "基本信息", entries: basics });
+
+  const dimensions = [];
+  for (const [key, label] of [["height", "高度"], ["width", "宽度"], ["depth", "深度"]]) {
+    const change = compareField(
+      before?.targetDimensionsMm?.[key],
+      after?.targetDimensionsMm?.[key],
+      { path: `targetDimensionsMm.${key}`, label: `总尺寸 · ${label}` }
+    );
+    if (change) dimensions.push(change);
+  }
+  groups.push({ key: "dimensions", label: "总尺寸", entries: dimensions });
+
+  const beforeStyle = new Set(before?.style ?? []);
+  const afterStyle = new Set(after?.style ?? []);
+  const style = [];
+  for (const tag of afterStyle) {
+    if (beforeStyle.has(tag)) continue;
+    style.push({ path: `style.${tag}`, label: tag, kind: "added", kindLabel: DIFF_KIND_LABELS.added, before: "不存在", after: tag });
+  }
+  for (const tag of beforeStyle) {
+    if (afterStyle.has(tag)) continue;
+    style.push({ path: `style.${tag}`, label: tag, kind: "removed", kindLabel: DIFF_KIND_LABELS.removed, before: tag, after: "不存在" });
+  }
+  groups.push({ key: "style", label: "风格标签", entries: style });
+
+  groups.push({
+    key: "palette",
+    label: "调色板",
+    entries: diffKeyedCollection(before?.palette, after?.palette, {
+      collectionKey: "palette",
+      fields: [
+        { path: "label", label: "名称" },
+        { path: "hex", label: "色值", normalize: (value) => normalizeHex(value) ?? String(value).toLowerCase() }
+      ],
+      describe: (color) => `${color.label}（${color.hex}）`
+    })
+  });
+
+  groups.push({
+    key: "parts",
+    label: "部件",
+    entries: diffKeyedCollection(before?.parts, after?.parts, {
+      collectionKey: "parts",
+      fields: PART_FIELD_LABELS,
+      describe: (part) => `×${part.quantity}`
+    })
+  });
+
+  return { groups, hasChanges: groups.some((group) => group.entries.length > 0) };
+}
+
 export function formatSavedAt(designSpec) {
   return `已保存为修订 ${designSpec.revision} · ${designSpec.createdAt}`;
 }
@@ -725,6 +885,11 @@ export function mountCreativeWorkspace(root = document) {
   const revisionDraftFrom = root.querySelector("#revision-draft-from");
   const revisionBackToActive = root.querySelector("#revision-back-to-active");
   const revisionStatus = root.querySelector("#revision-status");
+  const revisionCompare = root.querySelector("#revision-compare");
+  const revisionCompareFrom = root.querySelector("#revision-compare-from");
+  const revisionCompareTo = root.querySelector("#revision-compare-to");
+  const revisionCompareRun = root.querySelector("#revision-compare-run");
+  const revisionCompareResult = root.querySelector("#revision-compare-result");
   const partsEmpty = root.querySelector("#parts-empty");
   const partsEditor = root.querySelector("#parts-editor");
   const paletteList = root.querySelector("#palette-list");
@@ -1398,6 +1563,7 @@ export function mountCreativeWorkspace(root = document) {
     if (revisionList) {
       revisionList.replaceChildren(...view.rows.map((row) => buildRevisionRow(row)));
     }
+    renderCompareControls();
   }
 
   function buildRevisionRow(row) {
@@ -1438,6 +1604,110 @@ export function mountCreativeWorkspace(root = document) {
 
     item.append(heading, name, times, open);
     return item;
+  }
+
+  function renderCompareControls() {
+    if (!revisionCompare) return;
+    revisionCompare.hidden = revisionItems.length < 2;
+    if (revisionCompare.hidden) return;
+    const ordered = [...revisionItems].sort((left, right) => right.revision - left.revision);
+    for (const [select, defaultRevision] of [
+      [revisionCompareFrom, ordered[1]?.revision],
+      [revisionCompareTo, ordered[0]?.revision]
+    ]) {
+      if (!select) continue;
+      const previous = select.value;
+      select.replaceChildren(...ordered.map((item) => {
+        const option = document.createElement("option");
+        option.value = String(item.revision);
+        option.textContent = `修订 ${item.revision}（${item.status === "confirmed" ? "已确认" : "草稿"}）`;
+        return option;
+      }));
+      const stillValid = ordered.some((item) => String(item.revision) === previous);
+      select.value = stillValid ? previous : String(defaultRevision);
+    }
+  }
+
+  // 完全只读：仅 GET 两个修订并在本地比较，不写入任何状态。
+  async function compareRevisions() {
+    if (!activeProject || !revisionCompareResult) return;
+    const from = Number(revisionCompareFrom?.value);
+    const to = Number(revisionCompareTo?.value);
+    if (!Number.isInteger(from) || !Number.isInteger(to)) return;
+    if (from === to) {
+      revisionCompareResult.replaceChildren(emptyLine("请选择两个不同的修订。"));
+      return;
+    }
+    revisionCompareResult.replaceChildren(emptyLine(`正在比较修订 ${from} 和修订 ${to}…`));
+    try {
+      const [left, right] = await Promise.all(
+        [from, to].map(async (revision) => creativeJson(await fetchRevisionResponse(revision)))
+      );
+      renderDiff(diffDesignRevisions(left, right), from, to);
+    } catch (error) {
+      revisionCompareResult.replaceChildren(emptyLine(`无法比较：${messageOf(error)}`, true));
+    }
+  }
+
+  function fetchRevisionResponse(revision) {
+    return fetch(
+      `/api/creative-projects/${activeProject.id}/design-revisions/${revision}`,
+      { cache: "no-store" }
+    );
+  }
+
+  function emptyLine(text, isError = false) {
+    const paragraph = document.createElement("p");
+    paragraph.className = isError ? "design-field-error" : "history-empty";
+    paragraph.textContent = text;
+    return paragraph;
+  }
+
+  function renderDiff(diff, from, to) {
+    if (!diff.hasChanges) {
+      revisionCompareResult.replaceChildren(emptyLine(`修订 ${from} 和修订 ${to} 的设计字段完全相同。`));
+      return;
+    }
+    const heading = document.createElement("p");
+    heading.className = "revision-compare-heading";
+    const total = diff.groups.reduce((sum, group) => sum + group.entries.length, 0);
+    heading.textContent = `修订 ${from} → 修订 ${to}，共 ${total} 处改动。`;
+
+    const nodes = [heading];
+    for (const group of diff.groups) {
+      if (!group.entries.length) continue;
+      const section = document.createElement("div");
+      section.className = "diff-group";
+      const title = document.createElement("h5");
+      title.className = "diff-group-title";
+      title.textContent = `${group.label}（${group.entries.length}）`;
+      section.append(title);
+      for (const entry of group.entries) section.append(buildDiffRow(entry));
+      nodes.push(section);
+    }
+    revisionCompareResult.replaceChildren(...nodes);
+  }
+
+  function buildDiffRow(entry) {
+    const row = document.createElement("div");
+    row.className = "diff-row";
+    row.dataset.kind = entry.kind;
+
+    // 文字标签是主要信息，颜色只是辅助。
+    const kind = document.createElement("span");
+    kind.className = "diff-kind";
+    kind.textContent = entry.kindLabel;
+
+    const label = document.createElement("span");
+    label.className = "diff-label";
+    label.textContent = entry.label;
+
+    const change = document.createElement("span");
+    change.className = "diff-change";
+    change.textContent = `${entry.before} → ${entry.after}`;
+
+    row.append(kind, label, change);
+    return row;
   }
 
   async function loadRevisionHistory() {
@@ -1994,6 +2264,7 @@ export function mountCreativeWorkspace(root = document) {
 
   messageInput?.addEventListener("input", updateMessageCount);
 
+  revisionCompareRun?.addEventListener("click", () => void compareRevisions());
   revisionDraftFrom?.addEventListener("click", () => void createDraftFromViewedRevision());
   revisionBackToActive?.addEventListener("click", () => {
     void openRevision(activeProject?.activeDesignRevision);

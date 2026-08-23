@@ -162,6 +162,11 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="revision-viewing-notice"[^>]*role="status"/);
     assert.match(html, /id="revision-draft-from"/);
     assert.match(html, /id="revision-back-to-active"/);
+    assert.match(html, /id="revision-compare"/);
+    assert.match(html, /<label for="revision-compare-from">/);
+    assert.match(html, /<label for="revision-compare-to">/);
+    assert.match(html, /id="revision-compare-run"/);
+    assert.match(html, /id="revision-compare-result"[^>]*role="status"/);
     // Phase A 尚未产出模型或图纸，界面不得出现已通过或已验证的表述。
     assert.doesNotMatch(html, /模型已通过|图解已验证|图纸已验证/);
 
@@ -235,6 +240,7 @@ test("local web app serves the upload workflow", async () => {
     assert.match(creativeWorkspaceScript, /\/design-revisions/);
     assert.match(creativeWorkspaceScript, /buildRevisionHistoryView/);
     assert.match(creativeWorkspaceScript, /DOWNSTREAM_STAGES/);
+    assert.match(creativeWorkspaceScript, /diffDesignRevisions/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);

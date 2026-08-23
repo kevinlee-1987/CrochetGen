@@ -135,6 +135,23 @@
           </div>
           <ol id="revision-list" class="revision-list"></ol>
           <p id="revision-status" class="project-status" role="status" aria-live="polite"></p>
+
+          <section id="revision-compare" class="revision-compare" aria-labelledby="revision-compare-title">
+            <h4 id="revision-compare-title">比较两个修订</h4>
+            <p class="revision-compare-note">只读比较，不会改变项目状态或活动修订。</p>
+            <div class="revision-compare-controls">
+              <div class="part-field">
+                <label for="revision-compare-from">起始修订</label>
+                <select id="revision-compare-from"></select>
+              </div>
+              <div class="part-field">
+                <label for="revision-compare-to">对比修订</label>
+                <select id="revision-compare-to"></select>
+              </div>
+              <button id="revision-compare-run" type="button">比较</button>
+            </div>
+            <div id="revision-compare-result" class="revision-compare-result" role="status" aria-live="polite"></div>
+          </section>
         </section>
 
         <div id="design-editor" class="design-editor" hidden>

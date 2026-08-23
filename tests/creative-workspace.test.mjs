@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  diffDesignRevisions,
   DOWNSTREAM_STAGES,
   buildProjectOverview,
   buildRevisionHistoryView,
@@ -659,4 +660,174 @@ test("revision history marks which revision is active, confirmed and being viewe
   assert.equal(onActive.viewingNotice, null);
 
   assert.deepEqual(buildRevisionHistoryView([], {}).rows, []);
+});
+
+function entriesOf(diff, groupKey) {
+  return diff.groups.find((group) => group.key === groupKey)?.entries ?? [];
+}
+
+test("comparing a revision with itself reports no changes", () => {
+  const diff = diffDesignRevisions(designSpec(), designSpec());
+  assert.equal(diff.hasChanges, false);
+  assert.deepEqual(diff.groups.flatMap((group) => group.entries), []);
+});
+
+test("every change carries a Chinese label so it is not distinguished by colour alone", () => {
+  const diff = diffDesignRevisions(
+    designSpec(),
+    designSpec({ pose: "站姿", style: ["大头"], parts: [] })
+  );
+  const all = diff.groups.flatMap((group) => group.entries);
+  assert.ok(all.length > 0);
+  for (const entry of all) {
+    assert.ok(["added", "removed", "changed"].includes(entry.kind));
+    assert.ok(["新增", "删除", "修改"].includes(entry.kindLabel));
+    assert.ok(entry.label.length > 0);
+  }
+});
+
+test("dimension and scalar changes report both the old and the new value", () => {
+  const diff = diffDesignRevisions(
+    designSpec(),
+    designSpec({ targetDimensionsMm: { height: 260, width: 150, depth: null }, pose: "站姿", difficulty: "advanced" })
+  );
+
+  const dimensions = entriesOf(diff, "dimensions");
+  assert.deepEqual(dimensions.map((entry) => entry.path), [
+    "targetDimensionsMm.height",
+    "targetDimensionsMm.depth"
+  ]);
+  assert.equal(dimensions[0].before, "220");
+  assert.equal(dimensions[0].after, "260");
+  assert.equal(dimensions[1].kindLabel, "删除");
+  assert.equal(dimensions[1].after, "未填写");
+
+  const basics = entriesOf(diff, "basics");
+  assert.ok(basics.some((entry) => entry.path === "pose" && entry.before === "坐姿" && entry.after === "站姿"));
+  assert.ok(basics.some((entry) => entry.path === "difficulty" && entry.after === "高阶"));
+});
+
+test("free text is reported as changed without a character-level diff", () => {
+  const diff = diffDesignRevisions(designSpec(), designSpec({ promptSummary: "改成灰色的站姿小狐狸。" }));
+  const entry = entriesOf(diff, "basics").find((item) => item.path === "promptSummary");
+  assert.equal(entry.kind, "changed");
+  assert.equal(entry.before, "橙色坐姿小狐狸，大头短肢。");
+  assert.equal(entry.after, "改成灰色的站姿小狐狸。");
+  assert.equal(entry.wordLevel, undefined, "自由文本不做逐字 diff");
+});
+
+test("style tags are compared as a set of added and removed labels", () => {
+  const diff = diffDesignRevisions(designSpec(), designSpec({ style: ["大头", "长尾"] }));
+  const style = entriesOf(diff, "style");
+  assert.deepEqual(
+    style.map((entry) => `${entry.kindLabel}:${entry.label}`).sort(),
+    ["删除:短肢", "新增:长尾"]
+  );
+});
+
+test("palette entries are matched by id so a renamed colour is a modification", () => {
+  const diff = diffDesignRevisions(
+    designSpec(),
+    designSpec({ palette: [{ id: "orange", label: "深橙", hex: "#b85a28" }] })
+  );
+  const palette = entriesOf(diff, "palette");
+  assert.deepEqual(palette.map((entry) => entry.path), ["palette.orange.label", "palette.orange.hex"]);
+  assert.ok(palette.every((entry) => entry.kind === "changed"));
+  assert.equal(palette[0].before, "主体橙");
+  assert.equal(palette[0].after, "深橙");
+});
+
+test("renaming a part is a name change, not a different part and not a quantity change", () => {
+  const renamed = designSpec({
+    parts: [{ ...designSpec().parts[0], name: "大头" }]
+  });
+  const diff = diffDesignRevisions(designSpec(), renamed);
+  const parts = entriesOf(diff, "parts");
+
+  assert.deepEqual(parts.map((entry) => entry.path), ["parts.head.name"]);
+  assert.equal(parts[0].kind, "changed");
+  assert.equal(parts[0].before, "头部");
+  assert.equal(parts[0].after, "大头");
+  assert.equal(parts.filter((entry) => entry.kind === "added").length, 0);
+  assert.equal(parts.filter((entry) => entry.kind === "removed").length, 0);
+  assert.equal(parts.filter((entry) => entry.path.endsWith(".quantity")).length, 0);
+});
+
+test("added and removed parts are reported once each with their own name", () => {
+  const base = designSpec();
+  const withArm = designSpec({
+    parts: [
+      base.parts[0],
+      {
+        id: "arm",
+        name: "手臂",
+        quantity: 2,
+        targetDimensionsMm: { x: 30, y: 70, z: 30 },
+        mainAxis: "y",
+        startSide: "negative",
+        paletteId: "orange",
+        construction: "crochet"
+      }
+    ]
+  });
+
+  const added = entriesOf(diffDesignRevisions(base, withArm), "parts");
+  assert.deepEqual(added.map((entry) => [entry.kindLabel, entry.label, entry.after]), [["新增", "手臂", "×2"]]);
+
+  const removed = entriesOf(diffDesignRevisions(withArm, base), "parts");
+  assert.deepEqual(removed.map((entry) => [entry.kindLabel, entry.label]), [["删除", "手臂"]]);
+});
+
+test("part field changes are labelled with the part name and the field name", () => {
+  const changed = designSpec({
+    parts: [{
+      ...designSpec().parts[0],
+      quantity: 2,
+      targetDimensionsMm: { x: 100, y: 86, z: 88 },
+      mainAxis: "z",
+      paletteId: null
+    }]
+  });
+  const parts = entriesOf(diffDesignRevisions(designSpec(), changed), "parts");
+  const paths = parts.map((entry) => entry.path);
+
+  assert.ok(paths.includes("parts.head.quantity"));
+  assert.ok(paths.includes("parts.head.targetDimensionsMm.x"));
+  assert.ok(paths.includes("parts.head.mainAxis"));
+  assert.ok(paths.includes("parts.head.paletteId"));
+  assert.ok(parts.every((entry) => entry.label.startsWith("头部 · ")));
+
+  const quantity = parts.find((entry) => entry.path === "parts.head.quantity");
+  assert.equal(quantity.before, "×1");
+  assert.equal(quantity.after, "×2");
+
+  const color = parts.find((entry) => entry.path === "parts.head.paletteId");
+  assert.equal(color.after, "未指定");
+});
+
+test("comparing works in both directions and never mutates its inputs", () => {
+  const left = designSpec();
+  const right = designSpec({ pose: "站姿" });
+  const leftCopy = structuredClone(left);
+  const rightCopy = structuredClone(right);
+
+  const forward = diffDesignRevisions(left, right);
+  const backward = diffDesignRevisions(right, left);
+
+  assert.equal(forward.hasChanges, true);
+  assert.equal(backward.hasChanges, true);
+  assert.equal(entriesOf(forward, "basics")[0].after, "站姿");
+  assert.equal(entriesOf(backward, "basics")[0].after, "坐姿");
+  assert.deepEqual(left, leftCopy);
+  assert.deepEqual(right, rightCopy);
+});
+
+test("a colour that only differs in letter case is not reported as a change", () => {
+  const upper = designSpec({ palette: [{ id: "orange", label: "主体橙", hex: "#C96832" }] });
+  const lower = designSpec({ palette: [{ id: "orange", label: "主体橙", hex: "#c96832" }] });
+  assert.equal(diffDesignRevisions(upper, lower).hasChanges, false);
+
+  const real = designSpec({ palette: [{ id: "orange", label: "主体橙", hex: "#b85a28" }] });
+  const changed = entriesOf(diffDesignRevisions(upper, real), "palette");
+  assert.deepEqual(changed.map((entry) => entry.path), ["palette.orange.hex"]);
 });
