@@ -15,6 +15,7 @@ export class PartTaskServiceError extends Error {
 export function createPartTaskService({
   store,
   partPlanService,
+  lookupJob = null,
   now = () => new Date().toISOString(),
   idFactory = randomUUID
 }) {
@@ -122,6 +123,55 @@ export function createPartTaskService({
           created += 1;
         }
         return { partPlanRevision: plan.revision, provider, created, items: tasks };
+      });
+    },
+
+    /**
+     * 手工上传兜底：把部件任务绑定到既有 OBJ/STL 流程产出的 job。
+     * Phase B 不调用任何 3D 生成服务，这是唯一真正产出模型的路径。
+     */
+    async bindModel(projectId, taskId, { modelJobId }) {
+      return withProjectWriteLock(projectId, async () => {
+        await requireWritableProject(projectId);
+        if (typeof lookupJob !== "function") {
+          throw new PartTaskServiceError("MANUAL_UPLOAD_UNAVAILABLE", "当前无法读取本机生成结果。", {
+            statusCode: 503
+          });
+        }
+        if (typeof modelJobId !== "string" || !/^[0-9a-f-]{36}$/i.test(modelJobId)) {
+          throw new PartTaskServiceError("INVALID_PROJECT_INPUT", "请提供一个本机生成结果 ID。", {
+            fieldErrors: [{ path: "modelJobId", message: "modelJobId 必须是合法的结果 ID。" }]
+          });
+        }
+        const current = await store.readPartTask(projectId, taskId);
+        if (!canTransition(current.status, "succeeded")) {
+          throw new PartTaskServiceError(
+            "INVALID_TASK_TRANSITION",
+            `部件任务处于「${current.status}」，不能直接绑定模型。`,
+            { statusCode: 409 }
+          );
+        }
+
+        const job = await lookupJob(modelJobId);
+        if (!job) {
+          throw new PartTaskServiceError("MODEL_JOB_NOT_FOUND", "找不到该本机生成结果。", { statusCode: 404 });
+        }
+        // 只有成功的结果才有可用的模型产物；失败或仍在运行的一律拒绝。
+        if (job.status !== "succeeded") {
+          throw new PartTaskServiceError(
+            "MODEL_JOB_NOT_SUCCEEDED",
+            `只能绑定已成功的生成结果，该结果当前为「${job.status}」。`,
+            { statusCode: 409 }
+          );
+        }
+
+        return persist(projectId, {
+          ...current,
+          status: "succeeded",
+          modelJobId,
+          error: null,
+          updatedAt: now()
+        });
       });
     },
 

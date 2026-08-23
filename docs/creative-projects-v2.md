@@ -295,6 +295,21 @@ draft ──> awaiting-confirmation ──> queued ──> running ──> succe
 **Cost.** `{ currency, amount, estimated }` is validated but is always `{ null, 0, false }` in
 Phase B.
 
+### Manual upload fallback
+
+`POST /api/creative-projects/<id>/part-tasks/<taskId>/model` with `{ modelJobId }` binds a part task
+to a result produced by the **existing** OBJ/STL generation flow. In Phase B this is the only path
+that actually yields a model — no 3D service is called.
+
+- The task must already be `queued` or `running`; binding from `draft` returns
+  `409 INVALID_TASK_TRANSITION`, so the confirmation step cannot be skipped this way either.
+- The referenced job must exist (`404 MODEL_JOB_NOT_FOUND`) **and** have status `succeeded`
+  (`409 MODEL_JOB_NOT_SUCCEEDED`). A failed or still-running job has no usable artifact to bind.
+- A refused binding leaves the task exactly as it was — status and `modelJobId` are untouched.
+- Binding sets the task to `succeeded`. Because `succeeded` is terminal, unbinding is deliberately
+  not a status edit: the result stays until a new plan revision produces a new task.
+- One local result may back several part tasks; nothing about a job is consumed by binding it.
+
 ## Conversation and idempotency
 
 `POST .../messages` persists the user message **before** calling the provider, then normalises and

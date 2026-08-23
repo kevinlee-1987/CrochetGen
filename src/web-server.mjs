@@ -1506,7 +1506,8 @@ export function createCrochetGenServer({
   });
   const partTaskService = createPartTaskService({
     store: creativeProjectStore,
-    partPlanService
+    partPlanService,
+    lookupJob: (jobId) => resolveJob(jobs, dataDir, jobId)
   });
   const conceptAssetService = createConceptAssetService({
     store: conceptAssetStore,
@@ -1727,6 +1728,26 @@ export function createCrochetGenServer({
       if (request.method === "GET" && conceptAssetMatch) {
         try {
           sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partTaskModelMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/model$/
+      );
+      if (request.method === "POST" && partTaskModelMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "part task model",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 200, await partTaskService.bindModel(
+            partTaskModelMatch[1],
+            partTaskModelMatch[2],
+            { modelJobId: input?.modelJobId }
+          ));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }
