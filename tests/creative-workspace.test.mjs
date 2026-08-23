@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DOWNSTREAM_STAGES,
+  buildProjectOverview,
+  buildRevisionHistoryView,
+  describeDownstreamStage,
+  describeTrustState,
   DESIGN_FIELD_SOURCES,
   MAX_PALETTE_ENTRIES,
   MAX_PARTS,
@@ -560,4 +565,98 @@ test("hex colours are normalised to lower-case #RRGGBB and shorthand is expanded
   assert.equal(normalizeHex("  #C96832  "), "#c96832");
   assert.equal(normalizeHex("红色"), null);
   assert.equal(normalizeHex(""), null);
+});
+
+test("downstream stages are labelled honestly and never claim work that has not happened", () => {
+  assert.deepEqual(DOWNSTREAM_STAGES.map((stage) => stage.key), [
+    "concept",
+    "partPlan",
+    "models",
+    "patterns",
+    "assembly",
+    "bom"
+  ]);
+
+  const labels = ["not-started", "in-progress", "ready", "stale"]
+    .map((state) => describeDownstreamStage("models", state).statusLabel);
+  assert.equal(new Set(labels).size, 4);
+
+  // Phase A 还没有生成任何模型或图纸，措辞不能暗示已经通过或已验证。
+  const forbidden = /已通过|已验证|已完成|已生成/;
+  for (const stage of DOWNSTREAM_STAGES) {
+    for (const state of ["not-started", "in-progress", "ready", "stale"]) {
+      const described = describeDownstreamStage(stage.key, state);
+      assert.ok(described.stageLabel.length > 0);
+      assert.doesNotMatch(described.statusLabel, forbidden, `${stage.key}/${state} 措辞越界`);
+    }
+  }
+
+  assert.equal(describeDownstreamStage("models", "not-started").statusLabel, "未开始");
+  assert.equal(describeDownstreamStage("models", "stale").statusLabel, "已过期");
+  assert.equal(describeDownstreamStage("models", "unknown-state").statusLabel, "未知");
+});
+
+test("trust state distinguishes draft, confirmed and needs-reconfirmation", () => {
+  const draft = describeTrustState(project({ activeDesignRevision: 2, confirmedDesignRevision: null }));
+  const confirmed = describeTrustState(project({ activeDesignRevision: 3, confirmedDesignRevision: 3 }));
+  const stale = describeTrustState(project({ activeDesignRevision: 4, confirmedDesignRevision: 3 }));
+  const none = describeTrustState(project());
+
+  assert.equal(draft.key, "draft");
+  assert.equal(confirmed.key, "confirmed");
+  assert.equal(stale.key, "needs-reconfirmation");
+  assert.equal(none.key, "none");
+  assert.equal(new Set([draft.label, confirmed.label, stale.label, none.label]).size, 4);
+  assert.match(stale.detail, /修订 3/, "需要重新确认时应指出旧确认版本仍可查看");
+});
+
+test("the project overview reports status, next step, confirmed and draft versions", () => {
+  const overview = buildProjectOverview(project({
+    status: "designing",
+    activeDesignRevision: 4,
+    confirmedDesignRevision: 3
+  }));
+  assert.equal(overview.statusLabel, "设计中");
+  assert.equal(overview.draftLabel, "修订 4");
+  assert.equal(overview.confirmedLabel, "修订 3");
+  assert.equal(overview.trust.key, "needs-reconfirmation");
+  assert.ok(overview.nextStep.label.length > 0);
+
+  const fresh = buildProjectOverview(project());
+  assert.equal(fresh.draftLabel, "尚无草稿");
+  assert.equal(fresh.confirmedLabel, "尚未确认");
+
+  assert.equal(buildProjectOverview(null).statusLabel, "未选择项目");
+});
+
+test("revision history marks which revision is active, confirmed and being viewed", () => {
+  const items = [
+    { revision: 1, status: "draft", name: "小狐狸", createdAt: "2026-08-23T10:00:00.000Z", confirmedAt: null },
+    { revision: 2, status: "confirmed", name: "小狐狸", createdAt: "2026-08-23T11:00:00.000Z", confirmedAt: "2026-08-23T11:00:00.000Z" },
+    { revision: 3, status: "draft", name: "小狐狸", createdAt: "2026-08-23T12:00:00.000Z", confirmedAt: null }
+  ];
+  const view = buildRevisionHistoryView(items, { activeRevision: 3, confirmedRevision: 2, viewingRevision: 1 });
+
+  assert.equal(view.rows.length, 3);
+  assert.deepEqual(view.rows.map((row) => row.revision), [3, 2, 1], "最新修订排在最前");
+
+  const [latest, confirmed, oldest] = view.rows;
+  assert.equal(latest.isActive, true);
+  assert.equal(latest.isConfirmed, false);
+  assert.equal(confirmed.isConfirmed, true);
+  assert.equal(oldest.isViewing, true);
+  assert.equal(oldest.isActive, false);
+
+  assert.ok(latest.badges.includes("活动修订"));
+  assert.ok(confirmed.badges.includes("已确认"));
+  assert.ok(oldest.badges.includes("正在查看"));
+
+  assert.equal(view.viewingHistory, true);
+  assert.match(view.viewingNotice, /只读/);
+
+  const onActive = buildRevisionHistoryView(items, { activeRevision: 3, confirmedRevision: 2, viewingRevision: 3 });
+  assert.equal(onActive.viewingHistory, false);
+  assert.equal(onActive.viewingNotice, null);
+
+  assert.deepEqual(buildRevisionHistoryView([], {}).rows, []);
 });

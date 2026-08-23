@@ -566,6 +566,36 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .creative-message-controls button:hover { background: var(--coral-dark); }
 .creative-message-controls button:disabled { opacity: 0.58; cursor: wait; }
 
+.project-overview { margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--white); }
+.project-overview h3 { margin: 0 0 10px; font-size: 14px; }
+.project-overview h4 { margin: 14px 0 8px; font-family: inherit; font-size: 10px; font-weight: 720; letter-spacing: 0.1em; color: var(--muted); text-transform: uppercase; }
+.project-overview-grid { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 5px 10px; margin: 0; }
+.project-overview-grid dt { color: var(--muted); font-size: 10px; font-weight: 720; }
+.project-overview-grid dd { margin: 0; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.downstream-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.downstream-item { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.downstream-stage { font-size: 11px; }
+.downstream-status { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; font-weight: 720; white-space: nowrap; }
+.downstream-item[data-state="stale"] { border-color: rgba(173, 69, 47, 0.45); }
+.downstream-item[data-state="stale"] .downstream-status { color: var(--coral-dark); }
+.downstream-item[data-state="ready"] { border-color: rgba(63, 122, 82, 0.45); }
+.downstream-item[data-state="ready"] .downstream-status { color: #2f6640; }
+
+.revision-history { margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--white); }
+.revision-viewing-notice { margin: 0 0 10px; padding: 9px 11px; border: 1px solid var(--coral); border-radius: 9px; background: rgba(173, 69, 47, 0.06); color: var(--coral-dark); font-size: 11px; line-height: 1.55; }
+.revision-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.revision-row { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.revision-row[data-viewing="true"] { border-color: var(--coral); }
+.revision-row-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; }
+.revision-row-heading strong { font-size: 12px; }
+.revision-badge { padding: 2px 8px; border-radius: 999px; background: var(--paper-deep); color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 9px; font-weight: 720; }
+.revision-badge[data-badge="已确认"] { background: rgba(63, 122, 82, 0.16); color: #2f6640; }
+.revision-badge[data-badge="活动修订"] { background: rgba(101, 116, 91, 0.18); color: #4b5744; }
+.revision-badge[data-badge="正在查看"] { background: rgba(173, 69, 47, 0.14); color: var(--coral-dark); }
+.revision-name, .revision-times { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.revision-open { justify-self: start; min-height: 40px; margin-top: 3px; padding: 0 12px; border: 1px solid var(--moss); border-radius: 9px; color: var(--moss); background: var(--white); font-size: 11px; font-weight: 720; cursor: pointer; }
+.revision-open:hover { color: var(--white); background: var(--moss); }
+
 .design-editor { display: grid; gap: 14px; }
 .design-confirm-state { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
 .design-confirm-state[data-confirmed="true"] { border-color: #3f7a52; background: rgba(63, 122, 82, 0.08); }
@@ -728,6 +758,9 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
   .part-grid { grid-template-columns: 1fr; }
   .part-actions { flex-direction: column; }
   .part-actions button { width: 100%; }
+  .project-overview-grid { grid-template-columns: 1fr; gap: 1px; }
+  .project-overview-grid dd { margin-bottom: 7px; }
+  .downstream-item { align-items: flex-start; flex-direction: column; gap: 3px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -151,6 +151,20 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="creative-message-status"[^>]*role="status"/);
     assert.match(html, /本地研究模拟器/);
 
+    assert.match(html, /id="project-overview"[^>]*hidden/);
+    for (const field of ["status", "trust", "confirmed", "draft", "next"]) {
+      assert.match(html, new RegExp(`id="overview-${field}"`));
+    }
+    assert.match(html, /id="downstream-list"/);
+    assert.match(html, /id="revision-history"[^>]*hidden/);
+    assert.match(html, /id="revision-list"/);
+    assert.match(html, /id="revision-count"/);
+    assert.match(html, /id="revision-viewing-notice"[^>]*role="status"/);
+    assert.match(html, /id="revision-draft-from"/);
+    assert.match(html, /id="revision-back-to-active"/);
+    // Phase A 尚未产出模型或图纸，界面不得出现已通过或已验证的表述。
+    assert.doesNotMatch(html, /模型已通过|图解已验证|图纸已验证/);
+
     assert.match(html, /id="design-editor"[^>]*hidden/);
     assert.match(html, /id="design-confirm-state"[^>]*data-confirmed="false"/);
     assert.match(html, /id="design-confirm-mark"/);
@@ -218,6 +232,9 @@ test("local web app serves the upload workflow", async () => {
     assert.match(creativeWorkspaceScript, /PART_TEMPLATES/);
     assert.match(creativeWorkspaceScript, /planPaletteRemoval/);
     assert.match(creativeWorkspaceScript, /validatePartsAndPalette/);
+    assert.match(creativeWorkspaceScript, /\/design-revisions/);
+    assert.match(creativeWorkspaceScript, /buildRevisionHistoryView/);
+    assert.match(creativeWorkspaceScript, /DOWNSTREAM_STAGES/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);

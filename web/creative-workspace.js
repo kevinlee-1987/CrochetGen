@@ -530,6 +530,105 @@ export function describeConfirmState(designSpec) {
   };
 }
 
+export const DOWNSTREAM_STAGES = [
+  { key: "concept", label: "创意与设计" },
+  { key: "partPlan", label: "部件方案" },
+  { key: "models", label: "三维模型" },
+  { key: "patterns", label: "钩织图纸" },
+  { key: "assembly", label: "装配说明" },
+  { key: "bom", label: "线材 BOM" }
+];
+
+// Phase A 之后的阶段都还没有产出，措辞只描述"是否开始"和"是否需要重做"，
+// 不使用"已通过""已验证"这类会让用户误以为结果已经可信的表述。
+const DOWNSTREAM_STATUS_LABELS = {
+  "not-started": "未开始",
+  "in-progress": "进行中",
+  "ready": "可继续",
+  "stale": "已过期"
+};
+
+export function describeDownstreamStage(stageKey, state) {
+  const stage = DOWNSTREAM_STAGES.find((entry) => entry.key === stageKey);
+  return {
+    key: stageKey,
+    stageLabel: stage?.label ?? stageKey,
+    state,
+    statusLabel: DOWNSTREAM_STATUS_LABELS[state] ?? "未知"
+  };
+}
+
+export function describeTrustState(project) {
+  const active = project?.activeDesignRevision ?? null;
+  const confirmed = project?.confirmedDesignRevision ?? null;
+  if (active === null) {
+    return { key: "none", label: "尚无设计", detail: "还没有任何设计修订。" };
+  }
+  if (confirmed === null) {
+    return { key: "draft", label: "草稿", detail: `修订 ${active} 尚未确认。` };
+  }
+  if (confirmed === active) {
+    return { key: "confirmed", label: "已确认", detail: `修订 ${active} 已确认并锁定。` };
+  }
+  return {
+    key: "needs-reconfirmation",
+    label: "需要重新确认",
+    detail: `修订 ${active} 是新草稿；已确认的修订 ${confirmed} 仍可查看。`
+  };
+}
+
+export function buildProjectOverview(project) {
+  if (!project) {
+    return {
+      statusLabel: "未选择项目",
+      trust: describeTrustState(null),
+      nextStep: recommendNextStep(null),
+      confirmedLabel: "尚未确认",
+      draftLabel: "尚无草稿",
+      downstream: DOWNSTREAM_STAGES.map((stage) => describeDownstreamStage(stage.key, "not-started"))
+    };
+  }
+  return {
+    statusLabel: describeProjectStatus(project.status).label,
+    trust: describeTrustState(project),
+    nextStep: recommendNextStep(project),
+    confirmedLabel: project.confirmedDesignRevision === null
+      ? "尚未确认"
+      : `修订 ${project.confirmedDesignRevision}`,
+    draftLabel: project.activeDesignRevision === null
+      ? "尚无草稿"
+      : `修订 ${project.activeDesignRevision}`,
+    downstream: DOWNSTREAM_STAGES.map((stage) => describeDownstreamStage(
+      stage.key,
+      project.downstreamState?.[stage.key] ?? "not-started"
+    ))
+  };
+}
+
+export function buildRevisionHistoryView(items = [], { activeRevision = null, confirmedRevision = null, viewingRevision = null } = {}) {
+  const rows = [...items]
+    .sort((left, right) => right.revision - left.revision)
+    .map((item) => {
+      const isActive = item.revision === activeRevision;
+      const isConfirmed = item.revision === confirmedRevision;
+      const isViewing = item.revision === viewingRevision;
+      const badges = [];
+      if (isActive) badges.push("活动修订");
+      if (isConfirmed) badges.push("已确认");
+      if (!isConfirmed && item.status === "draft") badges.push("草稿");
+      if (isViewing && !isActive) badges.push("正在查看");
+      return { ...item, isActive, isConfirmed, isViewing, badges };
+    });
+  const viewingHistory = viewingRevision !== null && viewingRevision !== activeRevision;
+  return {
+    rows,
+    viewingHistory,
+    viewingNotice: viewingHistory
+      ? `正在只读查看修订 ${viewingRevision}；活动修订仍是 ${activeRevision}，查看不会改变它。`
+      : null
+  };
+}
+
 export function formatSavedAt(designSpec) {
   return `已保存为修订 ${designSpec.revision} · ${designSpec.createdAt}`;
 }
@@ -611,6 +710,21 @@ export function mountCreativeWorkspace(root = document) {
   const designConfirmMark = root.querySelector("#design-confirm-mark");
   const designConfirmLabel = root.querySelector("#design-confirm-label");
   const designConfirmDetail = root.querySelector("#design-confirm-detail");
+  const projectOverview = root.querySelector("#project-overview");
+  const overviewStatus = root.querySelector("#overview-status");
+  const overviewTrust = root.querySelector("#overview-trust");
+  const overviewConfirmed = root.querySelector("#overview-confirmed");
+  const overviewDraft = root.querySelector("#overview-draft");
+  const overviewNext = root.querySelector("#overview-next");
+  const downstreamList = root.querySelector("#downstream-list");
+  const revisionHistory = root.querySelector("#revision-history");
+  const revisionList = root.querySelector("#revision-list");
+  const revisionCount = root.querySelector("#revision-count");
+  const revisionViewingNotice = root.querySelector("#revision-viewing-notice");
+  const revisionViewingActions = root.querySelector("#revision-viewing-actions");
+  const revisionDraftFrom = root.querySelector("#revision-draft-from");
+  const revisionBackToActive = root.querySelector("#revision-back-to-active");
+  const revisionStatus = root.querySelector("#revision-status");
   const partsEmpty = root.querySelector("#parts-empty");
   const partsEditor = root.querySelector("#parts-editor");
   const paletteList = root.querySelector("#palette-list");
@@ -645,6 +759,9 @@ export function mountCreativeWorkspace(root = document) {
   let draftParts = [];
   let draftPalette = [];
   let partsSaving = false;
+  let revisionItems = [];
+  let viewingRevision = null;
+  let viewedSpec = null;
 
   function setProjectStatus(message, isError = false) {
     if (!projectStatus) return;
@@ -1030,12 +1147,15 @@ export function mountCreativeWorkspace(root = document) {
 
   function renderDesignEditor() {
     if (!designEditor) return;
-    const spec = activeProject?.activeDesign ?? null;
+    const activeSpec = activeProject?.activeDesign ?? null;
+    // 查看历史修订时表单显示历史内容且整体只读，活动修订不受影响。
+    const viewingHistory = viewedSpec !== null && viewedSpec.revision !== activeProject?.activeDesignRevision;
+    const spec = viewingHistory ? viewedSpec : activeSpec;
     designBaseSpec = spec;
     draftParts = structuredClone(spec?.parts ?? []);
     draftPalette = structuredClone(spec?.palette ?? []);
     const hasProject = Boolean(activeProject);
-    const isArchived = activeProject?.status === "archived";
+    const isArchived = activeProject?.status === "archived" || viewingHistory;
     if (designEmpty) {
       designEmpty.hidden = hasProject && Boolean(spec);
       designEmpty.textContent = hasProject
@@ -1069,10 +1189,12 @@ export function mountCreativeWorkspace(root = document) {
     hideConfirmPreview();
     clearDesignErrors();
     renderPartsEditor();
+    renderProjectOverview();
+    renderRevisionHistory();
   }
 
   function syncDesignActionState() {
-    const isArchived = activeProject?.status === "archived";
+    const isArchived = partsReadOnly();
     if (designSave) designSave.disabled = !activeProject || isArchived || designSaving;
     if (designConfirm) designConfirm.disabled = !designBaseSpec || isArchived || designSaving;
   }
@@ -1224,6 +1346,172 @@ export function mountCreativeWorkspace(root = document) {
     }
   }
 
+  function setRevisionStatus(message, isError = false) {
+    if (!revisionStatus) return;
+    revisionStatus.textContent = message;
+    revisionStatus.classList.toggle("error", isError);
+  }
+
+  function renderProjectOverview() {
+    if (!projectOverview) return;
+    projectOverview.hidden = !activeProject;
+    if (!activeProject) return;
+    const overview = buildProjectOverview(activeProject);
+    if (overviewStatus) overviewStatus.textContent = overview.statusLabel;
+    if (overviewTrust) overviewTrust.textContent = `${overview.trust.label} · ${overview.trust.detail}`;
+    if (overviewConfirmed) overviewConfirmed.textContent = overview.confirmedLabel;
+    if (overviewDraft) overviewDraft.textContent = overview.draftLabel;
+    if (overviewNext) overviewNext.textContent = overview.nextStep.label;
+    if (downstreamList) {
+      downstreamList.replaceChildren(...overview.downstream.map((stage) => {
+        const item = document.createElement("li");
+        item.className = "downstream-item";
+        item.dataset.state = stage.state;
+        const name = document.createElement("span");
+        name.className = "downstream-stage";
+        name.textContent = stage.stageLabel;
+        const status = document.createElement("span");
+        status.className = "downstream-status";
+        status.textContent = stage.statusLabel;
+        item.append(name, status);
+        return item;
+      }));
+    }
+  }
+
+  function renderRevisionHistory() {
+    if (!revisionHistory) return;
+    revisionHistory.hidden = !activeProject || !revisionItems.length;
+    if (revisionHistory.hidden) return;
+    const view = buildRevisionHistoryView(revisionItems, {
+      activeRevision: activeProject.activeDesignRevision,
+      confirmedRevision: activeProject.confirmedDesignRevision,
+      viewingRevision
+    });
+    if (revisionCount) revisionCount.textContent = `${view.rows.length} 版`;
+    if (revisionViewingNotice) {
+      revisionViewingNotice.hidden = !view.viewingHistory;
+      revisionViewingNotice.textContent = view.viewingNotice ?? "";
+    }
+    if (revisionViewingActions) revisionViewingActions.hidden = !view.viewingHistory;
+    if (revisionDraftFrom) revisionDraftFrom.disabled = activeProject.status === "archived";
+    if (revisionList) {
+      revisionList.replaceChildren(...view.rows.map((row) => buildRevisionRow(row)));
+    }
+  }
+
+  function buildRevisionRow(row) {
+    const item = document.createElement("li");
+    item.className = "revision-row";
+    item.dataset.revision = String(row.revision);
+    if (row.isViewing) item.dataset.viewing = "true";
+
+    const heading = document.createElement("div");
+    heading.className = "revision-row-heading";
+    const number = document.createElement("strong");
+    number.textContent = `修订 ${row.revision}`;
+    heading.append(number);
+    for (const badge of row.badges) {
+      const chip = document.createElement("span");
+      chip.className = "revision-badge";
+      chip.dataset.badge = badge;
+      chip.textContent = badge;
+      heading.append(chip);
+    }
+
+    const name = document.createElement("p");
+    name.className = "revision-name";
+    name.textContent = row.name;
+
+    const times = document.createElement("p");
+    times.className = "revision-times";
+    times.textContent = row.confirmedAt
+      ? `创建 ${row.createdAt} · 确认 ${row.confirmedAt}`
+      : `创建 ${row.createdAt}`;
+
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "revision-open";
+    open.textContent = row.isActive ? "查看活动修订" : "只读查看";
+    open.setAttribute("aria-label", `${open.textContent}：修订 ${row.revision}`);
+    open.addEventListener("click", () => void openRevision(row.revision));
+
+    item.append(heading, name, times, open);
+    return item;
+  }
+
+  async function loadRevisionHistory() {
+    if (!activeProject) {
+      revisionItems = [];
+      renderRevisionHistory();
+      return;
+    }
+    try {
+      const body = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/design-revisions`,
+        { cache: "no-store" }
+      ));
+      revisionItems = body.items ?? [];
+    } catch (error) {
+      revisionItems = [];
+      setRevisionStatus(`无法读取修订历史：${messageOf(error)}`, true);
+    }
+    renderRevisionHistory();
+  }
+
+  // 只读查看历史修订：读取内容填入表单，但绝不改变 activeDesignRevision。
+  async function openRevision(revision) {
+    if (!activeProject) return;
+    if (revision === activeProject.activeDesignRevision) {
+      viewingRevision = null;
+      viewedSpec = null;
+      renderDesignEditor();
+      setRevisionStatus("已回到活动修订，可以继续编辑。");
+      return;
+    }
+    setRevisionStatus(`正在读取修订 ${revision}…`);
+    try {
+      const spec = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/design-revisions/${revision}`,
+        { cache: "no-store" }
+      ));
+      viewingRevision = revision;
+      viewedSpec = spec;
+      renderDesignEditor();
+      setRevisionStatus(`正在只读查看修订 ${revision}，活动修订仍是 ${activeProject.activeDesignRevision}。`);
+    } catch (error) {
+      setRevisionStatus(`无法读取修订 ${revision}：${messageOf(error)}`, true);
+    }
+  }
+
+  // 以历史修订为基础创建新草稿：内容取自历史，baseRevision 仍是当前活动修订，
+  // 因此产生新的修订号，历史文件不会被覆盖。
+  async function createDraftFromViewedRevision() {
+    if (!activeProject || !viewedSpec) return;
+    const sourceRevision = viewedSpec.revision;
+    setRevisionStatus(`正在以修订 ${sourceRevision} 为基础创建新草稿…`);
+    try {
+      const payload = buildDesignSpecPayload(buildDesignFormState(viewedSpec), viewedSpec);
+      const saved = await creativeJson(await creativeFetch(`/api/creative-projects/${activeProject.id}/design-spec`, {
+        method: "PUT",
+        cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          baseRevision: activeProject.activeDesignRevision ?? null,
+          designSpec: payload
+        })
+      }));
+      viewingRevision = null;
+      viewedSpec = null;
+      await selectProject(activeProject.id);
+      setWorkspace("design", { persist: false });
+      setRevisionStatus(`已基于修订 ${sourceRevision} 创建新的修订 ${saved.revision}，修订 ${sourceRevision} 仍然保留。`);
+    } catch (error) {
+      const recovery = describeRecovery(error);
+      setRevisionStatus(`${messageOf(error)} ${recovery.advice}`, true);
+    }
+  }
+
   function setPartsStatus(message, isError = false) {
     if (!partsStatus) return;
     partsStatus.textContent = message;
@@ -1231,7 +1519,8 @@ export function mountCreativeWorkspace(root = document) {
   }
 
   function partsReadOnly() {
-    return !activeProject || activeProject.status === "archived";
+    if (!activeProject || activeProject.status === "archived") return true;
+    return viewedSpec !== null && viewedSpec.revision !== activeProject.activeDesignRevision;
   }
 
   function labelledField(labelText, control, id) {
@@ -1600,9 +1889,12 @@ export function mountCreativeWorkspace(root = document) {
       writeStoredProjectId(project.id);
       setWorkspace(project.activeWorkspace, { persist: persistWorkspace });
       setSaveState(project.status === "archived" ? "已归档（只读）" : "已保存");
+      viewingRevision = null;
+      viewedSpec = null;
       renderStatusBar();
       renderProjectList();
       renderDesignEditor();
+      await loadRevisionHistory();
       await loadMessages();
       return project;
     } catch (error) {
@@ -1701,6 +1993,11 @@ export function mountCreativeWorkspace(root = document) {
   });
 
   messageInput?.addEventListener("input", updateMessageCount);
+
+  revisionDraftFrom?.addEventListener("click", () => void createDraftFromViewedRevision());
+  revisionBackToActive?.addEventListener("click", () => {
+    void openRevision(activeProject?.activeDesignRevision);
+  });
 
   partsSave?.addEventListener("click", () => void savePartsAndPalette());
   paletteAdd?.addEventListener("click", () => {

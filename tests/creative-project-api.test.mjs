@@ -519,3 +519,90 @@ test("the initial idea can be turned into a suggestion without duplicating the u
     await close(server);
   }
 });
+
+test("downstream state tracks the concept stage and never claims later stages happened", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-creative-api-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  const laterStages = ["partPlan", "models", "patterns", "assembly", "bom"];
+  try {
+    const project = await createProject(baseUrl, { name: "下游状态" });
+    assert.equal(project.downstreamState.concept, "not-started");
+
+    const readProject = async () => (await json(await fetch(`${baseUrl}/api/creative-projects/${project.id}`))).body;
+    const saveSpec = (baseRevision, designSpec) => fetch(`${baseUrl}/api/creative-projects/${project.id}/design-spec`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ baseRevision, designSpec })
+    });
+
+    const completeSpec = {
+      name: "坐姿小狐狸",
+      promptSummary: "橙色坐姿小狐狸。",
+      targetDimensionsMm: { height: 220, width: 150, depth: 135 },
+      style: ["大头"],
+      pose: "坐姿",
+      difficulty: "beginner",
+      palette: [{ id: "orange", label: "主体橙", hex: "#c96832" }],
+      parts: [{
+        id: "head",
+        name: "头部",
+        quantity: 1,
+        targetDimensionsMm: { x: 92, y: 86, z: 88 },
+        mainAxis: "y",
+        startSide: "negative",
+        paletteId: "orange",
+        construction: "crochet"
+      }],
+      accessories: [],
+      fieldSources: {
+        name: "user-entered",
+        promptSummary: "user-entered",
+        targetDimensionsMm: "user-entered",
+        style: "user-entered",
+        pose: "user-entered",
+        difficulty: "user-entered",
+        palette: "user-entered",
+        parts: "user-entered",
+        accessories: "user-entered"
+      }
+    };
+
+    const draftResponse = await saveSpec(null, completeSpec);
+    const draft = await json(draftResponse);
+    assert.equal(draftResponse.status, 201, draft.text);
+    const afterDraft = await readProject();
+    assert.equal(afterDraft.downstreamState.concept, "in-progress");
+
+    const confirmResponse = await fetch(
+      `${baseUrl}/api/creative-projects/${project.id}/design-revisions/${draft.body.revision}/confirm`,
+      { method: "POST" }
+    );
+    const confirmed = await json(confirmResponse);
+    assert.equal(confirmResponse.status, 200, confirmed.text);
+    const afterConfirm = await readProject();
+    assert.equal(afterConfirm.downstreamState.concept, "ready");
+    assert.equal(afterConfirm.confirmedDesignRevision, confirmed.body.revision);
+
+    const editResponse = await saveSpec(confirmed.body.revision, { ...completeSpec, pose: "站姿" });
+    const edited = await json(editResponse);
+    assert.equal(editResponse.status, 201, edited.text);
+    const afterEdit = await readProject();
+    assert.equal(afterEdit.downstreamState.concept, "stale", "编辑已确认设计后概念阶段应标记为已过期");
+    assert.equal(afterEdit.confirmedDesignRevision, confirmed.body.revision, "旧确认版本仍然保留");
+
+    for (const stage of laterStages) {
+      assert.equal(
+        afterEdit.downstreamState[stage],
+        "not-started",
+        `${stage} 在 Phase A 从未产出，不能声称已完成或已过期`
+      );
+    }
+
+    const history = await json(await fetch(`${baseUrl}/api/creative-projects/${project.id}/design-revisions`));
+    assert.equal(history.body.items.length, 3);
+    assert.deepEqual(history.body.items.map((item) => item.status), ["draft", "confirmed", "draft"]);
+  } finally {
+    await close(server);
+  }
+});

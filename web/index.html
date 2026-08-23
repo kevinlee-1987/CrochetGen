@@ -110,6 +110,33 @@
 
       <div id="creative-panel-design" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-design" tabindex="-1" hidden>
         <div id="design-empty" class="history-empty">还没有设计修订。先在创意工作区生成一版建议，或直接在这里填写并保存草稿。</div>
+        <section id="project-overview" class="project-overview" aria-labelledby="project-overview-title" hidden>
+          <h3 id="project-overview-title">项目总览</h3>
+          <dl class="project-overview-grid">
+            <dt>当前状态</dt><dd id="overview-status">—</dd>
+            <dt>可信状态</dt><dd id="overview-trust">—</dd>
+            <dt>确认版本</dt><dd id="overview-confirmed">尚未确认</dd>
+            <dt>草稿版本</dt><dd id="overview-draft">尚无草稿</dd>
+            <dt>下一步</dt><dd id="overview-next">—</dd>
+          </dl>
+          <h4 id="downstream-title">后续阶段</h4>
+          <ul id="downstream-list" class="downstream-list" aria-labelledby="downstream-title"></ul>
+        </section>
+
+        <section id="revision-history" class="revision-history" aria-labelledby="revision-history-title" hidden>
+          <div class="parts-section-heading">
+            <h3 id="revision-history-title">修订历史</h3>
+            <span id="revision-count" class="parts-count">0 版</span>
+          </div>
+          <p id="revision-viewing-notice" class="revision-viewing-notice" role="status" aria-live="polite" hidden></p>
+          <div class="design-actions" id="revision-viewing-actions" hidden>
+            <button id="revision-draft-from" type="button">以此修订为基础创建新草稿</button>
+            <button id="revision-back-to-active" type="button">回到活动修订</button>
+          </div>
+          <ol id="revision-list" class="revision-list"></ol>
+          <p id="revision-status" class="project-status" role="status" aria-live="polite"></p>
+        </section>
+
         <div id="design-editor" class="design-editor" hidden>
           <div id="design-confirm-state" class="design-confirm-state" data-confirmed="false">
             <span id="design-confirm-mark" class="design-confirm-mark" aria-hidden="true">○</span>

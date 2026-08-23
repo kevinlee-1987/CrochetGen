@@ -39,6 +39,27 @@ function optionalText(input, field, maximumLength) {
   return normalized;
 }
 
+// Phase A 只真正产出 concept 阶段。上游设计改变时，已经产出过的下游阶段标记为
+// stale（Phase A 不删除任何下游数据），从未产出过的阶段保持 not-started，
+// 避免界面出现"模型已通过""图解已验证"这类尚未发生的表述。
+function nextDownstreamState(previous, { hasDraft, confirmedRevision, activeRevision }) {
+  const concept = !hasDraft
+    ? "not-started"
+    : confirmedRevision === null
+      ? "in-progress"
+      : confirmedRevision === activeRevision
+        ? "ready"
+        : "stale";
+  const invalidated = concept === "stale";
+  const next = { ...initialDownstreamState(), ...previous, concept };
+  if (invalidated) {
+    for (const stage of Object.keys(next)) {
+      if (stage !== "concept" && next[stage] !== "not-started") next[stage] = "stale";
+    }
+  }
+  return next;
+}
+
 function initialDownstreamState() {
   return {
     concept: "not-started",
@@ -277,6 +298,11 @@ export function createCreativeProjectService({
           ...project,
           status: confirmationProbe.ok ? "design_ready" : "designing",
           activeDesignRevision: revision,
+          downstreamState: nextDownstreamState(project.downstreamState, {
+            hasDraft: true,
+            confirmedRevision: project.confirmedDesignRevision,
+            activeRevision: revision
+          }),
           updatedAt: timestamp
         });
         return draftValidation.value;
@@ -322,6 +348,11 @@ export function createCreativeProjectService({
           status: "design_confirmed",
           activeDesignRevision: validation.value.revision,
           confirmedDesignRevision: validation.value.revision,
+          downstreamState: nextDownstreamState(project.downstreamState, {
+            hasDraft: true,
+            confirmedRevision: validation.value.revision,
+            activeRevision: validation.value.revision
+          }),
           updatedAt: timestamp
         });
         return validation.value;
@@ -480,6 +511,11 @@ export function createCreativeProjectService({
             ...project,
             status: confirmationProbe.ok ? "design_ready" : "designing",
             activeDesignRevision: revision,
+            downstreamState: nextDownstreamState(project.downstreamState, {
+              hasDraft: true,
+              confirmedRevision: project.confirmedDesignRevision,
+              activeRevision: revision
+            }),
             updatedAt: timestamp
           });
         } catch (error) {
