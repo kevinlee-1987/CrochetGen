@@ -1196,3 +1196,66 @@ async function responseJson(url) {
   assert.equal(response.status, 200);
   return response.json();
 }
+
+test("static assets never leak keys, environment variables or internal paths", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const assets = await Promise.all(
+      ["/", "/app.js", "/creative-workspace.js", "/preview.js", "/pdf-export.js", "/parameters.js", "/app.css"]
+        .map(async (pathname) => ({ pathname, text: await (await fetch(`${baseUrl}${pathname}`)).text() }))
+    );
+
+    for (const { pathname, text } of assets) {
+      assert.doesNotMatch(text, /sk-[A-Za-z0-9]{16,}/, `${pathname} 不能包含 API 密钥`);
+      assert.doesNotMatch(text, /process\.env|CROCHETGEN_[A-Z_]+/, `${pathname} 不能暴露环境变量`);
+      assert.doesNotMatch(text, /node_modules|file:\/\/\//, `${pathname} 不能包含模块或文件路径`);
+      assert.doesNotMatch(text, /\/home\/[a-z]+\/|\/Users\/[A-Za-z]+\//, `${pathname} 不能包含内部绝对路径`);
+    }
+
+    const headers = (await fetch(`${baseUrl}/`)).headers;
+    assert.match(headers.get("content-security-policy"), /script-src 'self'/);
+    assert.match(headers.get("content-security-policy"), /frame-ancestors 'none'/);
+    assert.equal(headers.get("x-frame-options"), "DENY");
+    assert.equal(headers.get("x-content-type-options"), "nosniff");
+  } finally {
+    await close(server);
+  }
+});
+
+test("creative API errors stay safe and never expose stacks or internal paths", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-web-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const samples = await Promise.all([
+      fetch(`${baseUrl}/api/creative-projects/00000000-0000-4000-8000-000000000000`),
+      fetch(`${baseUrl}/api/creative-projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({})
+      }),
+      fetch(`${baseUrl}/api/creative-projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{ not json"
+      })
+    ]);
+
+    for (const response of samples) {
+      assert.ok(response.status >= 400, "这些请求都应该失败");
+      const text = await response.text();
+      assert.match(response.headers.get("content-type"), /^application\/json/);
+      assert.doesNotMatch(text, /at [A-Za-z]+ \(/, "错误响应不能包含堆栈帧");
+      assert.doesNotMatch(text, /node_modules|file:\/\/\//, "错误响应不能包含模块路径");
+      assert.doesNotMatch(text, /[A-Za-z]:\\|\/home\/[a-z]+\/|\/Users\/[A-Za-z]+\//, "错误响应不能包含绝对路径");
+      assert.doesNotMatch(text, /CROCHETGEN_[A-Z_]+/, "错误响应不能包含环境变量名");
+      const body = JSON.parse(text);
+      assert.ok(typeof body.code === "string" && body.code.length > 0);
+      assert.ok(typeof body.message === "string" && body.message.length > 0);
+    }
+  } finally {
+    await close(server);
+  }
+});

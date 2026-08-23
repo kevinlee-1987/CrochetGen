@@ -1,0 +1,245 @@
+# Creative projects v2 (Phase A)
+
+Phase A adds an offline "idea → structured design specification" loop in front of the existing
+"import model → pattern → multi-part project → PDF" flow. Nothing in Phase A calls a paid or public
+network AI: the only design provider shipped today is a deterministic local fixture provider that the
+UI always labels **本地研究模拟器** so it is never mistaken for a real assistant.
+
+The existing Phase 0 upload/pattern flow is untouched and still reachable from the same page.
+
+## Data directory layout
+
+Creative data lives beside the existing job data under `CROCHETGEN_DATA_DIR` (default `.tmp/web-data`):
+
+```text
+<dataDir>/creative-projects/<project-uuid>/
+├── project.json
+├── conversations/<thread-uuid>.json
+└── design-revisions/000001.json, 000002.json, …
+```
+
+- `project.json` is rewritten atomically (temp file + rename).
+- Design revisions are **immutable**: they are published with temp file + `link`, so an existing
+  revision number can never be overwritten. `EEXIST` is surfaced as a conflict rather than silently
+  replacing the file.
+- Writes to one project are serialised by an in-process lock keyed on the project id.
+- Project ids must be UUIDs; the store rejects anything that could escape the project directory,
+  including symlinked directories.
+
+See [ADR-001](adr/001-creative-project-storage-and-revisions.md) for the reasoning.
+
+## Objects
+
+### CreativeProject
+
+```json
+{
+  "schemaVersion": "2.0.0",
+  "id": "15ffa760-36e1-407e-9aa7-f92823feeefc",
+  "name": "Sitting fox",
+  "status": "designing",
+  "activeWorkspace": "creative",
+  "activeConversationId": "a7b6e79d-d2fb-4fa1-89b2-4580098680f3",
+  "activeDesignRevision": null,
+  "confirmedDesignRevision": null,
+  "downstreamState": {
+    "concept": "not-started",
+    "partPlan": "not-started",
+    "models": "not-started",
+    "patterns": "not-started",
+    "assembly": "not-started",
+    "bom": "not-started"
+  },
+  "createdAt": "2026-08-23T02:38:25.602Z",
+  "updatedAt": "2026-08-23T02:38:25.602Z"
+}
+```
+
+`GET /api/creative-projects/<id>` additionally inlines `activeDesign` and `confirmedDesign`
+(full DesignSpec objects, or `null`).
+
+There is no `archived` boolean. Archiving is expressed as `status: "archived"`.
+
+### DesignSpec v2
+
+The runtime authority is `src/design-spec.mjs`; the machine-readable contract is
+`schemas/design-spec-v2.schema.json`. Unknown top-level or nested fields are rejected.
+
+Field order as stored:
+
+```text
+name, promptSummary, targetDimensionsMm, style, pose, difficulty,
+palette, parts, accessories, fieldSources,
+schemaVersion, projectId, revision, status, createdAt, confirmedAt
+```
+
+Server-owned fields — `schemaVersion`, `projectId`, `revision`, `status`, `createdAt`, `confirmedAt` —
+are always overwritten by the service. Clients must not send them, and providers must not return them.
+
+`fieldSources` maps the first nine fields to `user-entered`, `ai-suggested` or `user-confirmed`.
+Suggestions written by a provider are stamped `ai-suggested` for every field.
+
+Parts use `x`/`y`/`z` dimensions (not `height`/`width`/`depth`) and express symmetric pieces through
+`quantity`, never by duplicating a part record.
+
+## State machine
+
+```text
+draft ──> designing ──> design_ready ──> design_confirmed
+                            ^                  │
+                            └──────────────────┘  (editing a confirmed design)
+any state ──> archived
+```
+
+- `design_ready` is derived, not user-set: after each save the service re-validates the draft at
+  confirmation level and promotes the project if it would pass.
+- Confirming revision `N` publishes a **new** revision `N+1` with `status: "confirmed"`. Confirmation
+  never mutates a stored revision in place.
+- Editing a confirmed design creates a new draft; the confirmed revision stays readable and
+  `confirmedDesignRevision` keeps pointing at it.
+- Archived projects reject further design writes, confirmations and messages with `409`.
+
+### downstreamState
+
+`concept` is derived on every design write:
+
+| Condition | `concept` |
+|---|---|
+| No design revision yet | `not-started` |
+| Draft exists, never confirmed | `in-progress` |
+| Active revision is the confirmed one | `ready` |
+| Active revision is newer than the confirmed one | `stale` |
+
+When `concept` becomes `stale`, any later stage that had already produced something is also marked
+`stale`. Phase A never produces `partPlan`…`bom`, so in Phase A they stay `not-started`. Phase A
+deletes no downstream data — it only records state.
+
+## HTTP boundary
+
+| Method | Path | Success | Notes |
+|---|---|---:|---|
+| GET | `/api/creative-projects` | 200 | `{ items, total, diagnostics }`, newest `updatedAt` first |
+| POST | `/api/creative-projects` | 201 | `{ name?, initialIdea? }`, at least one required |
+| GET | `/api/creative-projects/<id>` | 200 | project + `activeDesign` + `confirmedDesign` |
+| PATCH | `/api/creative-projects/<id>` | 200 | only `name` and `activeWorkspace` |
+| POST | `/api/creative-projects/<id>/archive` | 200 | idempotent |
+| PUT | `/api/creative-projects/<id>/design-spec` | **201** | `{ baseRevision, designSpec }` |
+| GET | `/api/creative-projects/<id>/design-revisions` | 200 | `{ items: [{ revision, status, name, createdAt, confirmedAt }], total }` |
+| GET | `/api/creative-projects/<id>/design-revisions/<n>` | 200 | full DesignSpec |
+| POST | `/api/creative-projects/<id>/design-revisions/<n>/confirm` | 200 | publishes revision `n+1` |
+| GET | `/api/creative-projects/<id>/messages` | 200 | `{ messages: [...] }` |
+| POST | `/api/creative-projects/<id>/messages` | 201 | `{ content, requestId, baseDesignRevision }` |
+
+Request bodies are capped at 64 KB. `initialIdea` and `content` are capped at 5,000 characters,
+`requestId` at 120, project names at 100.
+
+### Errors
+
+Every failure uses the same envelope:
+
+```json
+{
+  "code": "DESIGN_REVISION_CONFLICT",
+  "message": "设计已在其他页面更新，请刷新后比较两个版本。",
+  "fieldErrors": [],
+  "requestId": "0fa21285-a556-4e97-a47c-a0cef5c9a81f",
+  "currentRevision": 1
+}
+```
+
+`currentRevision` appears only on `DESIGN_REVISION_CONFLICT`. Error bodies never contain stack
+frames, absolute paths, module paths or environment variable names; this is asserted in
+`tests/web-server.test.mjs`.
+
+| Code | Status | Meaning |
+|---|---:|---|
+| `INVALID_PROJECT_INPUT` | 400/422 | Malformed or missing input; see `fieldErrors` |
+| `INVALID_JSON` | 400 | Body is not JSON |
+| `REQUEST_TOO_LARGE` | 413 | Body over 64 KB |
+| `CREATIVE_PROJECT_NOT_FOUND` | 404 | Unknown project, conversation or revision |
+| `DESIGN_SPEC_INVALID` | 422 | Draft-level schema validation failed |
+| `DESIGN_SPEC_INCOMPLETE` | 422 | Confirmation-level validation failed |
+| `DESIGN_REVISION_CONFLICT` | 409 | `baseRevision` is not the active revision |
+| `INVALID_STATE_TRANSITION` | 409 | e.g. writing to an archived project |
+| `CREATIVE_PROVIDER_TIMEOUT` | 504 | Provider exceeded its timeout |
+| `CREATIVE_PROVIDER_FAILED` | 502 | Provider errored or returned an unusable suggestion |
+
+## Conversation and idempotency
+
+`POST .../messages` persists the user message **before** calling the provider, then normalises and
+validates the suggestion at draft level. A valid suggestion becomes a new revision; an invalid one
+records a failed assistant message and creates no revision.
+
+`requestId` is the idempotency key:
+
+- A `requestId` that already has a **completed** assistant message replays the original result,
+  including re-reading the stored revision. No duplicate message, no duplicate revision.
+- A `requestId` that already has a **failed** assistant message re-throws the recorded error without
+  calling the provider again.
+
+That second rule matters for clients: reusing a `requestId` after a *recorded* failure can never
+succeed. The shipped UI therefore splits retries by failure class — a transport failure (no HTTP
+response, so the server may or may not have processed it) retries with the **same** `requestId`,
+while a recorded provider failure retries with a **fresh** one.
+
+The message created from `initialIdea` at project creation carries its own `requestId`, so the UI can
+turn that first idea into a suggestion without appending a duplicate user message.
+
+Assistant messages expose at most 3 `missingInformation` questions. Raw provider responses are kept
+in an internal `diagnostic` field that is stripped from every API response.
+
+## Provider contract (Phase B entry point)
+
+`createCrochetGenServer({ creativeProvider, creativeProviderTimeoutMs })` accepts any object with:
+
+```js
+{
+  async suggestDesign({ messages, currentDesign, locale, requestId, signal }) {
+    return {
+      provider: "fake",            // identifier shown in the UI
+      model: "fixture-v1",
+      promptVersion: "creative-v1",
+      suggestion: { /* DesignSpec without server-owned fields */ },
+      missingInformation: [],      // at most 3 are surfaced
+      usage: null
+    };
+  }
+}
+```
+
+Contract notes for a real Phase B provider:
+
+- `signal` is an `AbortSignal`; honour it. The default timeout is 10,000 ms and a timeout maps to
+  `CREATIVE_PROVIDER_TIMEOUT` (504).
+- Returning any server-owned field is rejected. Returning a suggestion that fails draft-level
+  validation is reported to the user as the sanitised `CREATIVE_PROVIDER_FAILED` (502) — the raw
+  reason is kept only in the internal diagnostic field, so provider internals and credentials cannot
+  leak through the API.
+- `provider.name` is displayed verbatim in the UI **except** `"fake"`, which renders as
+  本地研究模拟器. Pick a name that is honest about what generated the suggestion.
+- The service, not the provider, owns revision numbering, `fieldSources` stamping and persistence.
+
+Validation helpers live in `src/creative-provider.mjs`
+(`validateCreativeProviderRequest`, `validateCreativeProviderResult`).
+
+## Recovery
+
+- All state is on disk; restarting the server restores projects, conversations and revisions
+  unchanged. `npm run smoke:creative` asserts this by restarting the server mid-run and deep-comparing
+  the project and message list before and after.
+- The browser stores only `crochetgen.activeCreativeProjectId` in `localStorage`. On load the client
+  restores that project if it still exists and is not archived, otherwise it falls back to the most
+  recently updated non-archived project, otherwise it shows the empty state.
+- `activeWorkspace` is persisted server-side through `PATCH`, so the workspace tab also survives a
+  reload.
+
+## Verification
+
+```powershell
+npm.cmd test
+npm.cmd run smoke:web
+npm.cmd run smoke:creative
+```
+
+`smoke:creative` covers the PRD §11.1 end-to-end list: create, suggest, edit, incomplete-confirm
+rejection, confirm, stale-revision `409`, edit-after-confirm, restart recovery, and archive.

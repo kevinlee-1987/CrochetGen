@@ -172,7 +172,8 @@ Open `http://127.0.0.1:4173`. The page supports:
 - a browser-local printable A4 PDF with metadata, warnings, glossary, rounds, symbols, and finishing instructions;
 - an assembly-gated whole-project A4 PDF combining the cover, part/material index, every part pattern, and ordered assembly instructions;
 - a deterministic project JSON export binding input hash, parameters, Pattern JSON, spatial round indices, validation, and geometry;
-- recovery of the last browser job after refresh or local server restart.
+- recovery of the last browser job after refresh or local server restart;
+- a Phase A creative workspace with 创意 / 设计 / 部件 tabs that turns an idea into a structured design specification before any model exists.
 
 Jobs are isolated under `.tmp/web-data/jobs/<uuid>`. Only four allow-listed result files are downloadable; uploaded models, generated configs, logs, and arbitrary paths are not exposed through the HTTP API. The server binds to `127.0.0.1` by default. Do not set `CROCHETGEN_HOST` to a public interface without adding authentication, authorization, retention controls, and production-grade process isolation.
 
@@ -182,6 +183,16 @@ Physical feedback is optional and remains local. The latest record is stored as 
 
 Multi-part projects are stored under `.tmp/web-data/projects/<uuid>.json`. A project snapshots each selected result version, its material/gauge parameters, physical state, artifact links, part name, quantity, and pattern round count, so it can be restored after a server restart without rewriting its source jobs. A saved assembly plan connects every non-base part to another project part with an ordered, round-specific instruction. Once that plan is valid, the browser can export one combined project PDF. Automatic model splitting and geometry-derived attachment coordinates remain later phases. See [Multi-part projects v1](docs/multi-part-projects-v1.md).
 
+The creative workspace is an offline loop: describe an idea, let the bundled local fixture provider
+propose a structured `DesignSpec` v2, then edit dimensions, style, pose, difficulty, parts and palette
+directly and confirm an immutable revision. It never calls a paid or public network AI, and the
+provider is always labelled 本地研究模拟器 in the interface. Creative data lives under
+`.tmp/web-data/creative-projects/<uuid>/`; design revisions are immutable files, so confirming or
+editing always publishes a new revision instead of overwriting history. Editing a confirmed design
+marks the project as needing re-confirmation and flags the concept stage as stale, while later stages
+that Phase A never produces stay `not-started`. Automatic part splitting, 3D generation and BOM
+remain later phases. See [Creative projects v2](docs/creative-projects-v2.md).
+
 Run a real Remesher sphere upload through the HTTP boundary with:
 
 ```powershell
@@ -189,6 +200,12 @@ npm.cmd run smoke:web
 ```
 
 The smoke command uses synthetic 50 mm measurements in a temporary job to verify the HTTP feedback boundary; it does not count as a real physical validation record.
+
+Run the Phase A creative loop end to end, including a mid-run server restart, with:
+
+```powershell
+npm.cmd run smoke:creative
+```
 
 `stitch-report.json` derives round counts and parent/child coverage from the CrochetPARADE validator's base graph. Explicit `sk` instructions count as consumed previous-round stitches; they do not excuse a current-round stitch without a parent connection.
 
@@ -242,7 +259,13 @@ The exporter uses the validator-approved round-count profile, replaces the Croch
 
 ```powershell
 npm.cmd test
+npm.cmd run smoke:web
+npm.cmd run smoke:creative
 ```
+
+`smoke:web` drives the Phase 0 upload-to-pattern flow end to end. `smoke:creative` drives the Phase A
+creative loop end to end, including a mid-run server restart that proves projects, conversations and
+design revisions survive on disk.
 
 The tests exercise the public `generate` command. They cover incomplete upstream traversal, multi-yarn results, sewing seams, open loops, validator failure, bounded profile fallback, physical scale derivation, human-pattern export and arithmetic, thin-target rejection, main-axis multi-contour rejection, self-intersection, near-degenerate faces, STL topology rejection, and successful atomic publication.
 
@@ -293,4 +316,6 @@ This currently covers fourteen deterministic cases and requires every case to ex
 - [PDF and project JSON export v1](docs/export-v1.md)
 - [Generation parameters v1](docs/generation-parameters-v1.md)
 - [Preflight, validation, and failure diagnostics v1](docs/preflight-validation-v1.md)
+- [Creative projects v2 (Phase A)](docs/creative-projects-v2.md)
+- [ADR-001 creative project storage and revisions](docs/adr/001-creative-project-storage-and-revisions.md)
 - [Pinned upstream](UPSTREAM.md)
