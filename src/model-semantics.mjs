@@ -108,7 +108,9 @@ function buildManifest(normalized, { materials, partAssignments }) {
   return {
     sourceUnit: normalized.sourceUnit,
     unitScaleToMm: normalized.unitScaleToMm,
-    upAxis: normalized.upAxis,
+    // 清单描述的是源文件。标准化产物永远是 Y 轴向上，记它等于什么都没说；
+    // 记住源朝向才能从永久保留的原文件复现出同一份产物。
+    upAxis: normalized.sourceUpAxis ?? normalized.upAxis,
     // manifest 的对象只保留几何事实；namedInSource 这类过程信息不进契约。
     objects: normalized.objects.map((object) => ({
       name: object.name,

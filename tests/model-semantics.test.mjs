@@ -258,3 +258,22 @@ test("没有名字又认不出颜色的材质进入 unmapped 而不是塞个 nul
   assert.equal(validateModelManifest(semantics.manifest).ok, true);
   assert.deepEqual(semantics.manifest.unmapped.materials, ["material-0"]);
 });
+
+test("清单记的是源文件的朝向轴，不是标准化之后的", () => {
+  // 标准化产物永远是 Y 轴向上，把它记进清单等于什么都没说。
+  // 清单描述的是源文件，所以这里要记住它本来是 Z 轴向上的——
+  // 否则以后无法从原文件复现出同一份产物，谱系就断了。
+  const document = parseGltf(buildGlb({ objects: [{ name: "Body", ...boxMesh() }], materials: [] }));
+  const zUp = extractSemantics(
+    normalizeModel(document, { sourceUnit: "meter", upAxis: "z" }),
+    { parts: PARTS, palette: PALETTE }
+  );
+  assert.equal(zUp.manifest.upAxis, "z");
+  assert.equal(validateModelManifest(zUp.manifest).ok, true);
+
+  const yUp = extractSemantics(
+    normalizeModel(document, { sourceUnit: "meter", upAxis: "y" }),
+    { parts: PARTS, palette: PALETTE }
+  );
+  assert.equal(yUp.manifest.upAxis, "y");
+});

@@ -17,6 +17,8 @@ import { createConceptAssetService, parseUnclearRegions } from "./concept-asset-
 import { createFakeConceptProvider } from "./concept-provider.mjs";
 import { createPartPlanService } from "./part-plan-service.mjs";
 import { createPartTaskService } from "./part-task-service.mjs";
+import { createModelAssetStore } from "./model-asset-store.mjs";
+import { createModelAssetService } from "./model-asset-service.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1020,6 +1022,56 @@ async function parseConceptUpload(request) {
   };
 }
 
+const MAX_MODEL_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+async function parseModelUpload(request) {
+  const contentLength = Number(request.headers["content-length"] ?? 0);
+  if (contentLength > MAX_MODEL_UPLOAD_BYTES + (64 * 1024)) {
+    const error = new Error("model must not exceed 25 MB");
+    error.statusCode = 413;
+    error.code = "REQUEST_TOO_LARGE";
+    throw error;
+  }
+  const webRequest = new Request("http://localhost/api/creative-projects/model-assets", {
+    method: "POST",
+    headers: request.headers,
+    body: Readable.toWeb(request),
+    duplex: "half"
+  });
+  let form;
+  try {
+    form = await webRequest.formData();
+  } catch {
+    const error = new Error("model upload must be multipart/form-data");
+    error.statusCode = 422;
+    error.code = "INVALID_PROJECT_INPUT";
+    error.fieldErrors = [{ path: "model", message: "上传内容必须是 multipart/form-data。" }];
+    throw error;
+  }
+  const model = form.get("model");
+  if (!(model instanceof Blob) || model.size === 0) {
+    const error = new Error("model file is required");
+    error.statusCode = 422;
+    error.code = "INVALID_PROJECT_INPUT";
+    error.fieldErrors = [{ path: "model", message: "请选择一个模型文件。" }];
+    throw error;
+  }
+  if (model.size > MAX_MODEL_UPLOAD_BYTES) {
+    const error = new Error("model must not exceed 25 MB");
+    error.statusCode = 413;
+    error.code = "REQUEST_TOO_LARGE";
+    throw error;
+  }
+  // 文件名只用于展示和记录，不参与格式判断，也不进任何路径。
+  const rawName = typeof model.name === "string" && model.name.length ? model.name : "model";
+  return {
+    originalName: rawName.slice(0, 200),
+    sourceUnit: form.get("sourceUnit") === null ? null : String(form.get("sourceUnit")).trim(),
+    upAxis: form.get("upAxis") === null ? "y" : String(form.get("upAxis")).trim(),
+    binary: Buffer.from(await model.arrayBuffer())
+  };
+}
+
 async function parseUpload(request) {
   const contentLength = Number(request.headers["content-length"] ?? 0);
   if (contentLength > MAX_MULTIPART_BYTES) {
@@ -1513,6 +1565,12 @@ export function createCrochetGenServer({
     partPlanService,
     lookupJob: (jobId) => resolveJob(jobs, dataDir, jobId)
   });
+  const modelAssetStore = createModelAssetStore({ dataDir });
+  const modelAssetService = createModelAssetService({
+    store: modelAssetStore,
+    projectStore: creativeProjectStore,
+    partPlanService
+  });
   const conceptAssetService = createConceptAssetService({
     store: conceptAssetStore,
     projectStore: creativeProjectStore,
@@ -1689,6 +1747,120 @@ export function createCrochetGenServer({
         }
         return;
       }
+      const modelComparisonMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/comparison$/
+      );
+      if (request.method === "GET" && modelComparisonMatch) {
+        try {
+          sendJson(response, 200, await modelAssetService.getComparison(
+            modelComparisonMatch[1],
+            modelComparisonMatch[2]
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const modelOriginalMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/original$/
+      );
+      if (request.method === "GET" && modelOriginalMatch) {
+        try {
+          const { mediaType, binary } = await modelAssetService.getOriginal(
+            modelOriginalMatch[1],
+            modelOriginalMatch[2]
+          );
+          send(response, 200, binary, mediaType);
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const modelPartMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/part$/
+      );
+      if (request.method === "GET" && modelPartMatch) {
+        try {
+          // 对象名走查询参数而不是路径段：它是建模软件里的任意文本，
+          // 放进路径会引出一整类转义问题，而仓储层本来就按哈希存。
+          const { binary } = await modelAssetService.getPartStl(
+            modelPartMatch[1],
+            modelPartMatch[2],
+            url.searchParams.get("object") ?? ""
+          );
+          send(response, 200, binary, "model/stl");
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const modelAssignmentsMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/assignments$/
+      );
+      if (request.method === "POST" && modelAssignmentsMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "model assignment",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 200, await modelAssetService.assignPart(
+            modelAssignmentsMatch[1],
+            modelAssignmentsMatch[2],
+            { objectName: input?.objectName, partId: input?.partId ?? null }
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const modelConfirmMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/confirm$/
+      );
+      if (request.method === "POST" && modelConfirmMatch) {
+        try {
+          sendJson(response, 200, await modelAssetService.confirmAsset(
+            modelConfirmMatch[1],
+            modelConfirmMatch[2]
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const modelAssetMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})$/
+      );
+      if (request.method === "GET" && modelAssetMatch) {
+        try {
+          sendJson(response, 200, await modelAssetService.getAsset(modelAssetMatch[1], modelAssetMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const modelAssetsMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets$/
+      );
+      if (["GET", "POST"].includes(request.method ?? "") && modelAssetsMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await modelAssetService.listAssets(modelAssetsMatch[1]));
+            return;
+          }
+          const upload = await parseModelUpload(request);
+          sendJson(response, 201, await modelAssetService.uploadModel(modelAssetsMatch[1], upload));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
       const conceptImageMatch = url.pathname.match(
         /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})\/image$/
       );

@@ -135,7 +135,7 @@ P0 总量：52 SP。
 {
   "sourceUnit": "meter | centimeter | millimeter | unknown",
   "unitScaleToMm": 1000,
-  "upAxis": "y | z",
+  "upAxis": "y | z (源文件的朝向；产物一律 Y 轴向上)",
   "objects": [
     {
       "name": "Fox_Head",

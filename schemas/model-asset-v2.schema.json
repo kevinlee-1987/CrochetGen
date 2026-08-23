@@ -88,7 +88,10 @@
           "oneOf": [{ "type": "null" }, { "type": "number", "exclusiveMinimum": 0 }],
           "description": "Derived from sourceUnit, never entered independently. Must be null exactly when sourceUnit is unknown."
         },
-        "upAxis": { "enum": ["y", "z"] },
+        "upAxis": {
+          "enum": ["y", "z"],
+          "description": "The up axis of the SOURCE file. Normalized products are always Y-up, so recording the normalized axis would say nothing; recording the source axis is what makes the products reproducible from the retained original."
+        },
         "objects": {
           "type": "array",
           "minItems": 1,
