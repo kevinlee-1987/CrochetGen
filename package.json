@@ -13,6 +13,7 @@
     "smoke:concept": "node scripts/smoke-concept-workflow.mjs",
     "test": "node --test",
     "benchmark:models": "node scripts/generate-benchmark-models.mjs",
+    "benchmark:glb-models": "node scripts/generate-glb-fixtures.mjs",
     "benchmark:phase0": "node scripts/run-phase0-benchmark.mjs",
     "benchmark:supported": "node scripts/run-supported-default-benchmark.mjs",
     "benchmark:unsupported-models": "node scripts/generate-unsupported-models.mjs",
