@@ -1,4 +1,5 @@
 import { derivePartPlan, validatePartPlan } from "./part-plan.mjs";
+import { partPlanInvalidation, selectedConceptAssetId } from "./invalidation.mjs";
 
 export class PartPlanServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [], currentRevision } = {}) {
@@ -72,6 +73,22 @@ export function createPartPlanService({
     return revisions.length ? revisions[revisions.length - 1] : null;
   };
 
+  // 失效判断需要「当前活动设计修订」和「计划自己那一版设计下当前选中的图」。
+  // 后者必须和 confirmPlan 挑图的规则一致，否则会造出假过期。
+  const annotate = async (projectId, plan, project = null) => {
+    const current = project ?? await store.readProject(projectId);
+    const assets = await conceptStore.listAssets(projectId, { designRevision: plan.designRevision });
+    return {
+      ...plan,
+      invalidation: partPlanInvalidation(plan, {
+        activeDesignRevision: current.activeDesignRevision,
+        selectedConceptAssetId: selectedConceptAssetId(assets.items, {
+          designRevision: plan.designRevision
+        })
+      })
+    };
+  };
+
   const persist = async (projectId, candidate) => {
     const validation = validatePartPlan(candidate);
     if (!validation.ok) {
@@ -88,27 +105,40 @@ export function createPartPlanService({
       if (revision === null) {
         throw new PartPlanServiceError("PART_PLAN_NOT_FOUND", "还没有部件计划。", { statusCode: 404 });
       }
-      return store.readPartPlan(projectId, revision);
+      return annotate(projectId, await store.readPartPlan(projectId, revision));
+    },
+
+    // 部件任务照着最新的「已确认」计划比对，草稿计划还没承诺任何事。
+    async getLatestConfirmed(projectId) {
+      const project = await store.readProject(projectId);
+      const revisions = await store.listPartPlanRevisions(projectId);
+      for (let index = revisions.length - 1; index >= 0; index -= 1) {
+        const plan = await store.readPartPlan(projectId, revisions[index]);
+        if (plan.status === "confirmed") return annotate(projectId, plan, project);
+      }
+      return null;
     },
 
     async getRevision(projectId, revision) {
       await store.readProject(projectId);
-      return store.readPartPlan(projectId, revision);
+      return annotate(projectId, await store.readPartPlan(projectId, revision));
     },
 
     async listRevisions(projectId) {
-      await store.readProject(projectId);
+      const project = await store.readProject(projectId);
       const revisions = await store.listPartPlanRevisions(projectId);
       const items = [];
       for (const revision of revisions) {
         const plan = await store.readPartPlan(projectId, revision);
+        const annotated = await annotate(projectId, plan, project);
         items.push({
           revision: plan.revision,
           status: plan.status,
           designRevision: plan.designRevision,
           partCount: plan.parts.length,
           createdAt: plan.createdAt,
-          confirmedAt: plan.confirmedAt
+          confirmedAt: plan.confirmedAt,
+          invalidation: annotated.invalidation
         });
       }
       return { items, total: items.length };
@@ -126,7 +156,7 @@ export function createPartPlanService({
           createdAt: now()
         });
         derived.parts = annotateGaugeWarnings(derived.parts);
-        return persist(projectId, derived);
+        return annotate(projectId, await persist(projectId, derived), project);
       });
     },
 
@@ -160,8 +190,11 @@ export function createPartPlanService({
           createdAt: now(),
           confirmedAt: null
         };
+        // invalidation 是读取时推导出来的展示字段，界面会原样带回来；
+        // 它不属于计划本身，存回去之前必须去掉。
+        delete candidate.invalidation;
         candidate.parts = annotateGaugeWarnings(candidate.parts ?? []);
-        return persist(projectId, candidate);
+        return annotate(projectId, await persist(projectId, candidate), project);
       });
     },
 
@@ -205,7 +238,7 @@ export function createPartPlanService({
           createdAt: timestamp,
           confirmedAt: timestamp
         };
-        return persist(projectId, confirmed);
+        return annotate(projectId, await persist(projectId, confirmed), project);
       });
     }
   };

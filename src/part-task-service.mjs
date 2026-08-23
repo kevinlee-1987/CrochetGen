@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { buildPartTask, canTransition, deriveIdempotencyKey, validatePartTask } from "./part-task.mjs";
+import { partTaskInvalidation } from "./invalidation.mjs";
 
 export class PartTaskServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -52,6 +53,36 @@ export function createPartTaskService({
     return plan;
   };
 
+  // 任务是否过期要和「最新已确认计划里这个部件现在长什么样」比，
+  // 所以要读回任务当初那一版计划。同一批任务大多共用一两个修订，缓存一下就够。
+  const annotateTasks = async (projectId, tasks) => {
+    if (!tasks.length) return tasks;
+    const confirmed = await partPlanService.getLatestConfirmed(projectId);
+    const currentParts = new Map((confirmed?.parts ?? []).map((part) => [part.id, part]));
+    const planCache = new Map();
+    const readPlan = async (revision) => {
+      if (!planCache.has(revision)) {
+        planCache.set(revision, await store.readPartPlan(projectId, revision).catch(() => null));
+      }
+      return planCache.get(revision);
+    };
+
+    const annotated = [];
+    for (const task of tasks) {
+      const sourcePlan = await readPlan(task.partPlanRevision);
+      annotated.push({
+        ...task,
+        invalidation: partTaskInvalidation(task, {
+          confirmedPartPlanRevision: confirmed?.revision ?? null,
+          partPlanStale: Boolean(confirmed?.invalidation?.stale),
+          currentPart: currentParts.get(task.partId) ?? null,
+          sourcePart: sourcePlan?.parts?.find((part) => part.id === task.partId) ?? null
+        })
+      });
+    }
+    return annotated;
+  };
+
   const persist = async (projectId, task) => {
     const validation = validatePartTask(task);
     if (!validation.ok) {
@@ -70,12 +101,15 @@ export function createPartTaskService({
   return {
     async listTasks(projectId) {
       await store.readProject(projectId);
-      return store.listPartTasks(projectId);
+      const listed = await store.listPartTasks(projectId);
+      return { ...listed, items: await annotateTasks(projectId, listed.items) };
     },
 
     async getTask(projectId, taskId) {
       await store.readProject(projectId);
-      return store.readPartTask(projectId, taskId);
+      const task = await store.readPartTask(projectId, taskId);
+      const [annotated] = await annotateTasks(projectId, [task]);
+      return annotated;
     },
 
     /**

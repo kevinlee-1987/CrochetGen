@@ -581,6 +581,9 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .part-task-state[data-tone="attention"] { background: rgba(173, 69, 47, 0.1); color: var(--coral-dark); }
 .part-task-meta, .part-task-model { margin: 0; color: var(--muted-on-deep); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 9px; overflow-wrap: anywhere; }
 .part-task-error { margin: 0; color: #8c2f25; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+/* 过期是提醒不是错误：用虚线和中性色，别和真正的失败抢注意力。 */
+.part-task-stale { margin: 0; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 8px; color: var(--ink); font-size: 11px; line-height: 1.5; }
+.part-task-card[data-stale="true"] { border-style: dashed; }
 .part-task-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .part-task-action, .part-task-bind { min-height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--white); font-size: 10px; font-weight: 720; cursor: pointer; }
 .part-task-bind { border-color: var(--moss); color: var(--white); background: var(--moss); }

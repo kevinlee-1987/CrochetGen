@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildPartTaskView,
+  describePlanInvalidation,
   buildTaskSubmissionSummary,
   describePartTaskStatus,
   nextTaskActions,
@@ -1093,4 +1094,133 @@ test("only a queued or running task offers model binding", () => {
       status
     );
   }
+});
+
+test("过期判断优先采用服务端推导出来的 invalidation", () => {
+  const view = buildConceptGalleryView({
+    status: "ready",
+    confirmedRevision: 3,
+    items: [
+      conceptAsset({
+        id: "same-revision-but-stale",
+        designRevision: 3,
+        invalidation: { stale: true, reasons: ["DESIGN_CHANGED"], messages: ["设计规格已经改动。"], requiresReselection: false }
+      }),
+      conceptAsset({
+        id: "fresh",
+        designRevision: 3,
+        invalidation: { stale: false, reasons: [], messages: [], requiresReselection: false }
+      })
+    ]
+  });
+  assert.deepEqual(view.stale.map((item) => item.id), ["same-revision-but-stale"]);
+  assert.deepEqual(view.candidates.map((item) => item.id), ["fresh"]);
+});
+
+test("已选概念图过期时明确要求重新确认，而不是只说没选图", () => {
+  const view = buildConceptGalleryView({
+    status: "ready",
+    confirmedRevision: 3,
+    items: [
+      conceptAsset({
+        id: "was-selected",
+        status: "selected",
+        selectedAt: "2026-08-23T11:00:00.000Z",
+        invalidation: {
+          stale: true,
+          reasons: ["DESIGN_CHANGED"],
+          messages: ["设计规格已经改动。"],
+          requiresReselection: true
+        }
+      })
+    ]
+  });
+  assert.equal(view.hasSelection, false, "过期的选择不再算作有效选择");
+  assert.match(view.reselectionNotice, /重新/);
+  assert.deepEqual(view.stale.map((item) => item.id), ["was-selected"]);
+});
+
+test("没有过期的选择时不显示重新确认提示", () => {
+  const view = buildConceptGalleryView({
+    status: "ready",
+    confirmedRevision: 3,
+    items: [conceptAsset({ id: "s", status: "selected", selectedAt: "2026-08-23T11:00:00.000Z" })]
+  });
+  assert.equal(view.reselectionNotice, null);
+  assert.equal(view.hasSelection, true);
+});
+
+test("部件任务带上过期原因，模型过期也如实说明", () => {
+  const view = buildPartTaskView({
+    status: "ready",
+    plan: TASK_PLAN,
+    items: [
+      partTask({
+        id: "a",
+        partId: "body",
+        status: "succeeded",
+        modelJobId: "job-1",
+        invalidation: {
+          stale: true,
+          reasons: ["PART_PLAN_CHANGED"],
+          messages: ["该部件在最新确认的部件计划里已经改动，模型需要重新生成。"],
+          modelStale: true
+        }
+      }),
+      partTask({ id: "b", partId: "arm" })
+    ]
+  });
+
+  const stale = view.current.find((item) => item.task.id === "a");
+  assert.equal(stale.stale, true);
+  assert.equal(stale.modelStale, true);
+  assert.match(stale.staleMessage, /重新生成/);
+
+  const fresh = view.current.find((item) => item.task.id === "b");
+  assert.equal(fresh.stale, false);
+  assert.equal(fresh.staleMessage, null);
+
+  assert.match(view.staleNotice, /过期/);
+  assert.equal(view.staleCount, 1);
+});
+
+test("已过期的成功任务不再算进「全部完成」", () => {
+  const view = buildPartTaskView({
+    status: "ready",
+    plan: TASK_PLAN,
+    items: [
+      partTask({
+        id: "a",
+        partId: "body",
+        status: "succeeded",
+        modelJobId: "job-1",
+        invalidation: { stale: true, reasons: ["PART_PLAN_STALE"], messages: ["上游部件计划已过期。"], modelStale: true }
+      })
+    ]
+  });
+  assert.equal(view.allSucceeded, false, "过期的成功结果不能让界面宣称全部完成");
+});
+
+test("没有任何过期时不显示过期提示", () => {
+  const view = buildPartTaskView({
+    status: "ready",
+    plan: TASK_PLAN,
+    items: [partTask({ id: "a", partId: "body" })]
+  });
+  assert.equal(view.staleNotice, null);
+  assert.equal(view.staleCount, 0);
+});
+
+test("部件计划过期时给出可直接展示的横幅，未过期时没有横幅", () => {
+  assert.equal(describePlanInvalidation(null), null);
+  assert.equal(describePlanInvalidation({ invalidation: { stale: false, reasons: [], messages: [] } }), null);
+
+  const banner = describePlanInvalidation({
+    invalidation: {
+      stale: true,
+      reasons: ["CONCEPT_RESELECTED"],
+      messages: ["已选概念图已经更换，部件计划需要照新图重新确认。"]
+    }
+  });
+  assert.match(banner, /概念图/);
 });

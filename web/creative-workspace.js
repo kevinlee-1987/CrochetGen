@@ -619,13 +619,20 @@ export function buildPartTaskView({ status, items = [], error = null, plan = nul
     partName: namesById.get(task.partId) ?? task.partId,
     state: describePartTaskStatus(task.status),
     actions: nextTaskActions(task),
-    canBindModel: ["queued", "running"].includes(task.status)
+    canBindModel: ["queued", "running"].includes(task.status),
+    stale: Boolean(task.invalidation?.stale),
+    modelStale: Boolean(task.invalidation?.modelStale),
+    staleMessage: task.invalidation?.stale
+      ? (task.invalidation.messages ?? []).filter(Boolean).join(" ") || "上游已经改动，这个结果不再可信。"
+      : null
   });
 
   const current = items.filter((task) => task.partPlanRevision === plan.revision).map(decorate);
   const superseded = items.filter((task) => task.partPlanRevision !== plan.revision).map(decorate);
-  const succeeded = current.filter((item) => item.task.status === "succeeded").length;
+  // 过期的成功结果不算完成：它对应的已经不是现在这一版部件了。
+  const succeeded = current.filter((item) => item.task.status === "succeeded" && !item.stale).length;
   const failed = current.filter((item) => item.task.status === "failed").length;
+  const staleCount = current.filter((item) => item.stale).length;
 
   return {
     kind: "ready",
@@ -634,10 +641,21 @@ export function buildPartTaskView({ status, items = [], error = null, plan = nul
     progress: { total: current.length, succeeded, failed, pending: current.length - succeeded - failed },
     progressLabel: `${current.length} 个部件任务：${succeeded} 个已完成，${failed} 个失败。`,
     allSucceeded: current.length > 0 && succeeded === current.length,
+    staleCount,
+    staleNotice: staleCount
+      ? `有 ${staleCount} 个部件任务已过期，需要照最新的部件计划重新生成模型。`
+      : null,
     supersededNotice: superseded.length
       ? `有 ${superseded.length} 个任务属于更早的部件计划修订，已单独归类。`
       : null
   };
+}
+
+// 部件计划自己的过期横幅。原因文案由服务端给，界面不重新编一套说法。
+export function describePlanInvalidation(plan) {
+  if (!plan?.invalidation?.stale) return null;
+  const messages = (plan.invalidation.messages ?? []).filter(Boolean);
+  return messages.length ? messages.join(" ") : "上游已经改动，这份部件计划需要重新确认。";
 }
 
 const CONCEPT_ROLE_LABELS = {
@@ -685,10 +703,17 @@ export function buildConceptGalleryView({ status, items = [], error = null, conf
   if (!items.length) {
     return { kind: "empty", message: "还没有概念图。可以上传自己的设计图，或让本地研究模拟器生成候选。" };
   }
-  // 属于旧设计修订的图不再代表当前设计，单独归入过期分组而不是混在候选里。
-  const current = items.filter((item) => item.designRevision === confirmedRevision);
-  const stale = items.filter((item) => item.designRevision !== confirmedRevision);
+  // 已经不代表当前设计的图单独归入过期分组，而不是混在候选里。
+  // 服务端会推导 invalidation；没有它时退回按设计修订比较，语义一致。
+  const isStale = (item) => item.invalidation
+    ? Boolean(item.invalidation.stale)
+    : item.designRevision !== confirmedRevision;
+  const current = items.filter((item) => !isStale(item));
+  const stale = items.filter(isStale);
   const selected = current.filter((item) => item.status === "selected");
+  const needsReselection = stale.filter(
+    (item) => item.invalidation?.requiresReselection ?? item.status === "selected"
+  );
   return {
     kind: "ready",
     selected,
@@ -699,8 +724,13 @@ export function buildConceptGalleryView({ status, items = [], error = null, conf
     selectionNotice: selected.length
       ? null
       : "还没有选择主参考图；部件计划需要先确定用哪一张。",
+    // 过期的已选图必须说清楚要重新确认，不能只说"还没选图"，
+    // 否则用户不知道自己之前的选择去哪了。
+    reselectionNotice: needsReselection.length
+      ? "设计已经改动，之前选定的概念图已过期，请为当前设计重新确认一张。"
+      : null,
     staleNotice: stale.length
-      ? `有 ${stale.length} 张概念图属于更早的设计修订，已单独归类。`
+      ? `有 ${stale.length} 张概念图已不对应当前设计，已单独归类。`
       : null
   };
 }
@@ -1782,6 +1812,8 @@ export function mountCreativeWorkspace(root = document) {
     if (partTasksNotice) {
       const notices = [
         view.kind === "needs-plan" ? view.message : null,
+        describePlanInvalidation(confirmedPlan),
+        view.staleNotice ?? null,
         view.supersededNotice ?? null
       ].filter(Boolean);
       partTasksNotice.textContent = notices.join(" ");
@@ -1819,11 +1851,12 @@ export function mountCreativeWorkspace(root = document) {
   }
 
   function buildPartTaskCard(entry, { readOnly = false } = {}) {
-    const { task, partName, state, actions, canBindModel } = entry;
+    const { task, partName, state, actions, canBindModel, stale, modelStale, staleMessage } = entry;
     const card = document.createElement("article");
     card.className = "part-task-card";
     card.dataset.taskId = task.id;
     card.dataset.status = task.status;
+    if (stale) card.dataset.stale = "true";
 
     const heading = document.createElement("div");
     heading.className = "part-task-heading";
@@ -1835,6 +1868,14 @@ export function mountCreativeWorkspace(root = document) {
     // 文字标签是主要信息，符号和颜色只是辅助。
     badge.textContent = `${state.mark} ${state.label}`;
     heading.append(name, badge);
+    if (stale) {
+      // 过期是独立于任务状态的一层信息：任务本身可能确实成功过。
+      const staleBadge = document.createElement("span");
+      staleBadge.className = "part-task-state";
+      staleBadge.dataset.tone = "muted";
+      staleBadge.textContent = "! 已过期";
+      heading.append(staleBadge);
+    }
 
     const meta = document.createElement("p");
     meta.className = "part-task-meta";
@@ -1842,10 +1883,19 @@ export function mountCreativeWorkspace(root = document) {
 
     const nodes = [heading, meta];
 
+    if (staleMessage) {
+      const reason = document.createElement("p");
+      reason.className = "part-task-stale";
+      reason.textContent = staleMessage;
+      nodes.push(reason);
+    }
     if (task.modelJobId) {
       const model = document.createElement("p");
       model.className = "part-task-model";
-      model.textContent = `已绑定本机结果 ${task.modelJobId}`;
+      // 模型产物一个字节都没动，只是不再对应当前部件。
+      model.textContent = modelStale
+        ? `已绑定本机结果 ${task.modelJobId}（已过期，仍然保留）`
+        : `已绑定本机结果 ${task.modelJobId}`;
       nodes.push(model);
     }
     if (task.error) {
@@ -2093,6 +2143,7 @@ export function mountCreativeWorkspace(root = document) {
     if (conceptNotice) {
       const notices = [
         view.kind === "needs-design" ? view.message : null,
+        view.reselectionNotice ?? null,
         view.selectionNotice ?? null,
         view.staleNotice ?? null
       ].filter(Boolean);
@@ -2118,7 +2169,7 @@ export function mountCreativeWorkspace(root = document) {
       ["已选择", view.selected],
       ["候选", view.candidates],
       ["已拒绝", view.rejected],
-      ["属于更早设计修订", view.stale]
+      ["已不对应当前设计", view.stale]
     ].filter(([, items]) => items.length);
     conceptList.replaceChildren(...groups.map(([title, items]) => buildConceptGroup(title, items)));
   }

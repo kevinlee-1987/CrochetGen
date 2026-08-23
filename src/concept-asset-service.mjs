@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { CONCEPT_ROLES, MAX_UNCLEAR_REGIONS, MAX_UNCLEAR_REGION_LENGTH } from "./concept-asset.mjs";
+import { conceptAssetInvalidation } from "./invalidation.mjs";
 import { requestConceptImages } from "./concept-provider.mjs";
 
 export class ConceptAssetServiceError extends Error {
@@ -103,21 +104,30 @@ export function createConceptAssetService({
     return project;
   };
 
+  const annotate = (asset, project) => ({
+    ...asset,
+    invalidation: conceptAssetInvalidation(asset, {
+      activeDesignRevision: project.activeDesignRevision
+    })
+  });
+
   return {
-    // 返回项目下全部概念图，包括属于更早设计修订的。改设计不应让历史概念图消失；
-    // 由调用方按 designRevision 区分"当前"和"已过期"。
+    // 返回项目下全部概念图，包括属于更早设计修订的。改设计不应让历史概念图消失，
+    // 每一张都带上推导出来的 invalidation，界面据此区分"当前"和"已过期"。
     async listAssets(projectId) {
-      await projectStore.readProject(projectId);
+      const project = await projectStore.readProject(projectId);
       try {
-        return await store.listAssets(projectId);
+        const listed = await store.listAssets(projectId);
+        return { ...listed, items: listed.items.map((asset) => annotate(asset, project)) };
       } catch (error) {
         return rethrowStoreError(error);
       }
     },
 
     async getAsset(projectId, assetId) {
+      const project = await projectStore.readProject(projectId);
       try {
-        return await store.readAsset(projectId, assetId);
+        return annotate(await store.readAsset(projectId, assetId), project);
       } catch (error) {
         return rethrowStoreError(error);
       }
