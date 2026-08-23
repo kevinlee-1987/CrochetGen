@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { CONCEPT_ROLES, MAX_UNCLEAR_REGIONS, MAX_UNCLEAR_REGION_LENGTH } from "./concept-asset.mjs";
+import { requestConceptImages } from "./concept-provider.mjs";
 
 export class ConceptAssetServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -20,7 +21,9 @@ const STORE_STATUS_CODES = {
   CONCEPT_ASSET_ALREADY_EXISTS: 409,
   CONCEPT_ASSET_CORRUPTED: 500,
   INVALID_PROJECT_ID: 400,
-  INVALID_CONCEPT_ASSET_ID: 400
+  INVALID_CONCEPT_ASSET_ID: 400,
+  CONCEPT_GENERATION_ALREADY_EXISTS: 409,
+  CONCEPT_GENERATION_NOT_FOUND: 404
 };
 
 function rethrowStoreError(error) {
@@ -34,7 +37,9 @@ function rethrowStoreError(error) {
     CONCEPT_ASSET_ALREADY_EXISTS: "概念图已存在。",
     CONCEPT_ASSET_CORRUPTED: "概念图数据已损坏。",
     INVALID_PROJECT_ID: "项目 ID 不合法。",
-    INVALID_CONCEPT_ASSET_ID: "概念图 ID 不合法。"
+    INVALID_CONCEPT_ASSET_ID: "概念图 ID 不合法。",
+    CONCEPT_GENERATION_ALREADY_EXISTS: "同一请求正在处理中，请稍候。",
+    CONCEPT_GENERATION_NOT_FOUND: "生成记录不存在。"
   };
   throw new ConceptAssetServiceError(error.code, messages[error.code], { statusCode });
 }
@@ -74,6 +79,8 @@ export function parseUnclearRegions(raw) {
 export function createConceptAssetService({
   store,
   projectStore,
+  conceptProvider = null,
+  conceptProviderTimeoutMs = 20_000,
   now = () => new Date().toISOString(),
   idFactory = randomUUID
 }) {
@@ -144,6 +151,106 @@ export function createConceptAssetService({
       } catch (error) {
         return rethrowStoreError(error);
       }
+    },
+
+    // requestId 幂等：完成过的请求重放原结果，失败过的请求重放原错误，
+    // 真正的重试必须换一个 requestId。语义与 Phase A 的创意消息一致。
+    async generateAssets(projectId, { requestId, roles = ["primary"], seed, referenceHashes = [] }) {
+      if (!conceptProvider) {
+        throw new ConceptAssetServiceError("CONCEPT_PROVIDER_UNAVAILABLE", "当前没有可用的概念图服务。", {
+          statusCode: 503
+        });
+      }
+      if (typeof requestId !== "string" || requestId.trim().length < 1 || requestId.length > 120) {
+        throw new ConceptAssetServiceError("INVALID_PROJECT_INPUT", "请求 ID 不能为空。", {
+          fieldErrors: [{ path: "requestId", message: "请求 ID 必须是 1 至 120 个字符的文本。" }]
+        });
+      }
+      const project = await requireConfirmedDesign(projectId);
+
+      const previous = await store.readGeneration(projectId, requestId);
+      if (previous?.status === "completed") {
+        const items = [];
+        for (const assetId of previous.assetIds) items.push(await store.readAsset(projectId, assetId));
+        return { requestId, images: items };
+      }
+      if (previous?.status === "failed") {
+        throw new ConceptAssetServiceError(previous.error.code, previous.error.message, {
+          statusCode: previous.error.statusCode
+        });
+      }
+      if (previous?.status === "pending") {
+        throw new ConceptAssetServiceError("CONCEPT_GENERATION_IN_PROGRESS", "同一请求正在处理中，请稍候。", {
+          statusCode: 409
+        });
+      }
+
+      const design = await projectStore.readDesignRevision(projectId, project.confirmedDesignRevision);
+      try {
+        await store.reserveGeneration(projectId, {
+          requestId,
+          designRevision: project.confirmedDesignRevision,
+          createdAt: now()
+        });
+      } catch (error) {
+        return rethrowStoreError(error);
+      }
+
+      let result;
+      try {
+        result = await requestConceptImages({
+          provider: conceptProvider,
+          timeoutMs: conceptProviderTimeoutMs,
+          input: {
+            project: { id: projectId },
+            design,
+            roles,
+            referenceImages: referenceHashes,
+            locale: "zh-CN",
+            requestId,
+            ...(seed === undefined ? {} : { seed })
+          }
+        });
+      } catch (error) {
+        // Provider 失败时一张资产都不落盘，已选择的概念图完全不受影响。
+        const safeCode = error?.code === "CONCEPT_PROVIDER_INVALID_OUTPUT"
+          ? "CONCEPT_PROVIDER_FAILED"
+          : error?.code ?? "CONCEPT_PROVIDER_FAILED";
+        const safeMessage = safeCode === "CONCEPT_PROVIDER_TIMEOUT"
+          ? "概念图服务响应超时，请稍后重试。"
+          : "概念图服务暂时不可用，请稍后重试。";
+        const safeStatusCode = error?.statusCode ?? 502;
+        await store.completeGeneration(projectId, requestId, {
+          status: "failed",
+          assetIds: [],
+          error: { code: safeCode, message: safeMessage, statusCode: safeStatusCode }
+        });
+        throw new ConceptAssetServiceError(safeCode, safeMessage, { statusCode: safeStatusCode });
+      }
+
+      const created = [];
+      for (const image of result.images) {
+        created.push(await store.writeAssetWithId(projectId, idFactory(), {
+          projectId,
+          designRevision: project.confirmedDesignRevision,
+          role: image.role,
+          source: "provider",
+          unclearRegions: image.unclearRegions,
+          provider: {
+            name: result.provider,
+            model: result.model,
+            promptVersion: result.promptVersion,
+            seed: image.seed
+          },
+          referenceHashes,
+          createdAt: now()
+        }, image.binary));
+      }
+      await store.completeGeneration(projectId, requestId, {
+        status: "completed",
+        assetIds: created.map((asset) => asset.id)
+      });
+      return { requestId, images: created };
     },
 
     // 同一角色下只允许一张已选择的概念图；选中新的会把旧的降回候选。

@@ -14,6 +14,7 @@ import { createCreativeProjectService } from "./creative-project-service.mjs";
 import { createFakeCreativeProvider } from "./creative-provider.mjs";
 import { createConceptAssetStore } from "./concept-asset-store.mjs";
 import { createConceptAssetService, parseUnclearRegions } from "./concept-asset-service.mjs";
+import { createFakeConceptProvider } from "./concept-provider.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1482,7 +1483,9 @@ export function createCrochetGenServer({
   dataDir,
   generationEnv = process.env,
   creativeProvider = createFakeCreativeProvider(),
-  creativeProviderTimeoutMs = 10_000
+  creativeProviderTimeoutMs = 10_000,
+  conceptProvider = createFakeConceptProvider(),
+  conceptProviderTimeoutMs = 20_000
 }) {
   if (typeof dataDir !== "string" || dataDir.length === 0) {
     throw new Error("dataDir is required");
@@ -1496,7 +1499,9 @@ export function createCrochetGenServer({
   });
   const conceptAssetService = createConceptAssetService({
     store: createConceptAssetStore({ dataDir }),
-    projectStore: creativeProjectStore
+    projectStore: creativeProjectStore,
+    conceptProvider,
+    conceptProviderTimeoutMs
   });
   return createServer(async (request, response) => {
     try {
@@ -1711,6 +1716,27 @@ export function createCrochetGenServer({
       if (request.method === "GET" && conceptAssetMatch) {
         try {
           sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const conceptGenerationMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/generate$/
+      );
+      if (request.method === "POST" && conceptGenerationMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "concept generation",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await conceptAssetService.generateAssets(conceptGenerationMatch[1], {
+            requestId: input?.requestId,
+            roles: input?.roles ?? ["primary"],
+            seed: input?.seed,
+            referenceHashes: input?.referenceHashes ?? []
+          }));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

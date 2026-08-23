@@ -190,6 +190,30 @@ Storage rules, all enforced server-side:
 - One image is capped at 8 MB, one design revision at 24 images.
 - Binary and metadata are both published with temp file + `link`, so nothing is ever overwritten.
 
+### Generating candidates
+
+`POST /api/creative-projects/<id>/concept-assets/generate` takes
+`{ requestId, roles, seed?, referenceHashes? }` and asks the configured `ConceptProvider` for one
+image per role, then stores each result as a `candidate`.
+
+The provider shipped today is a **deterministic offline fixture** that renders a palette-derived
+placeholder, not a real depiction. Every image it returns therefore carries `unclearRegions` saying
+so. It performs no network access and costs nothing.
+
+`requestId` is the idempotency key, with the same semantics as creative messages:
+
+- A completed `requestId` replays the original batch. **Repeating a submission never produces a
+  second batch** — the guarantee that matters once a billed provider is plugged in.
+- A failed `requestId` replays the recorded error without calling the provider again, so a genuine
+  retry must use a fresh `requestId`.
+- An in-flight `requestId` returns `409 CONCEPT_GENERATION_IN_PROGRESS`. The reservation is written
+  before the provider is called, so two concurrent submissions cannot both proceed.
+
+Provider failures write **no assets at all** and leave any already-selected concept untouched.
+Timeouts map to `504 CONCEPT_PROVIDER_TIMEOUT`; every other provider problem — including a
+structurally invalid response — is sanitised to `502 CONCEPT_PROVIDER_FAILED` so provider internals
+and credentials cannot escape through the API.
+
 Selection is a state change, not an edit: it writes a **new metadata revision** and leaves the binary
 and every earlier revision untouched. Selecting an image demotes any previously selected image **in
 the same role** back to `candidate`, so a role never has two selected images at once. Rejection is

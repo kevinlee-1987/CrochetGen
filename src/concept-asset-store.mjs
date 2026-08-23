@@ -190,6 +190,25 @@ export function createConceptAssetStore({ dataDir }) {
     selectedAt: null
   });
 
+  // 生成请求按 requestId 记录，用于幂等重放。requestId 是任意文本，
+  // 因此文件名用它的 SHA-256，绝不把用户输入直接拼进路径。
+  const generationPath = (projectId, requestId, revision) => path.join(
+    assetsDirectory(projectId),
+    `generation-${createHash("sha256").update(String(requestId)).digest("hex")}.${String(revision).padStart(4, "0")}.json`
+  );
+
+  const readGenerationRevisions = async (projectId, requestId) => {
+    const digest = createHash("sha256").update(String(requestId)).digest("hex");
+    let entries;
+    try {
+      entries = await readdir(assetsDirectory(projectId));
+    } catch (error) {
+      if (error?.code === "ENOENT") return [];
+      throw error;
+    }
+    return entries.filter((name) => name.startsWith(`generation-${digest}.`)).sort();
+  };
+
   const store = {
     async listAssets(projectId, { designRevision = null } = {}) {
       const directory = assetsDirectory(projectId);
@@ -287,6 +306,58 @@ export function createConceptAssetStore({ dataDir }) {
         );
       }
       return persist(projectId, buildAsset(projectId, assetId, input, binary, mediaType), binary);
+    },
+
+    async readGeneration(projectId, requestId) {
+      const revisions = await readGenerationRevisions(projectId, requestId);
+      if (!revisions.length) return null;
+      return readMetadataFile(path.join(assetsDirectory(projectId), revisions[revisions.length - 1]));
+    },
+
+    // 先占位再调用 Provider：同一 requestId 的并发提交只有一个能占到位。
+    async reserveGeneration(projectId, { requestId, designRevision, createdAt }) {
+      const directory = assetsDirectory(projectId);
+      await mkdir(directory, { recursive: true });
+      await assertSafeDirectory(directory);
+      const record = {
+        schemaVersion: "2.0.0",
+        projectId,
+        requestId,
+        designRevision,
+        revision: 1,
+        status: "pending",
+        assetIds: [],
+        error: null,
+        createdAt
+      };
+      try {
+        await immutableWrite(generationPath(projectId, requestId, 1), `${JSON.stringify(record, null, 2)}
+`);
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new ConceptAssetStoreError(
+            "CONCEPT_GENERATION_ALREADY_EXISTS",
+            "a generation with this request id already exists",
+            { cause: error }
+          );
+        }
+        throw error;
+      }
+      return record;
+    },
+
+    async completeGeneration(projectId, requestId, { status, assetIds = [], error = null }) {
+      const current = await store.readGeneration(projectId, requestId);
+      if (!current) {
+        throw new ConceptAssetStoreError("CONCEPT_GENERATION_NOT_FOUND", "generation record does not exist");
+      }
+      const next = { ...current, revision: current.revision + 1, status, assetIds, error };
+      await immutableWrite(
+        generationPath(projectId, requestId, next.revision),
+        `${JSON.stringify(next, null, 2)}
+`
+      );
+      return next;
     },
 
     // 状态变化写成新修订，既有文件永不改写。
