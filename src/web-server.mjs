@@ -15,6 +15,7 @@ import { createFakeCreativeProvider } from "./creative-provider.mjs";
 import { createConceptAssetStore } from "./concept-asset-store.mjs";
 import { createConceptAssetService, parseUnclearRegions } from "./concept-asset-service.mjs";
 import { createFakeConceptProvider } from "./concept-provider.mjs";
+import { createPartPlanService } from "./part-plan-service.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1497,8 +1498,13 @@ export function createCrochetGenServer({
     provider: creativeProvider,
     providerTimeoutMs: creativeProviderTimeoutMs
   });
+  const conceptAssetStore = createConceptAssetStore({ dataDir });
+  const partPlanService = createPartPlanService({
+    store: creativeProjectStore,
+    conceptStore: conceptAssetStore
+  });
   const conceptAssetService = createConceptAssetService({
-    store: createConceptAssetStore({ dataDir }),
+    store: conceptAssetStore,
     projectStore: creativeProjectStore,
     conceptProvider,
     conceptProviderTimeoutMs
@@ -1716,6 +1722,70 @@ export function createCrochetGenServer({
       if (request.method === "GET" && conceptAssetMatch) {
         try {
           sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partPlanConfirmMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions\/([1-9][0-9]{0,5})\/confirm$/
+      );
+      if (request.method === "POST" && partPlanConfirmMatch) {
+        try {
+          sendJson(response, 200, await partPlanService.confirmPlan(
+            partPlanConfirmMatch[1],
+            Number(partPlanConfirmMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partPlanRevisionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions\/([1-9][0-9]{0,5})$/
+      );
+      if (request.method === "GET" && partPlanRevisionMatch) {
+        try {
+          sendJson(response, 200, await partPlanService.getRevision(
+            partPlanRevisionMatch[1],
+            Number(partPlanRevisionMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partPlanRevisionsMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions$/
+      );
+      if (request.method === "GET" && partPlanRevisionsMatch) {
+        try {
+          sendJson(response, 200, await partPlanService.listRevisions(partPlanRevisionsMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partPlanMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan$/);
+      if (["GET", "POST", "PUT"].includes(request.method ?? "") && partPlanMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await partPlanService.getLatest(partPlanMatch[1]));
+            return;
+          }
+          if (request.method === "POST") {
+            sendJson(response, 201, await partPlanService.deriveFromDesign(partPlanMatch[1]));
+            return;
+          }
+          const input = await parseJsonBody(request, {
+            label: "part plan",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await partPlanService.savePlan(partPlanMatch[1], input));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

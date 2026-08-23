@@ -190,6 +190,68 @@ export function createCreativeProjectStore({ dataDir }) {
       return { items, total: items.length, diagnostics };
     },
 
+    async writePartPlan(projectId, partPlan) {
+      assertProjectId(projectId);
+      revisionFileName(partPlan?.revision);
+      if (partPlan?.projectId !== projectId) {
+        throw new CreativeProjectStoreError("PART_PLAN_PROJECT_MISMATCH", "part plan belongs to another project");
+      }
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      const plansDirectory = path.join(directory, "part-plans");
+      await mkdir(plansDirectory, { recursive: true });
+      await assertSafeDirectory(plansDirectory);
+      const targetPath = path.join(plansDirectory, revisionFileName(partPlan.revision));
+      try {
+        await immutableWriteJson(targetPath, partPlan);
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new CreativeProjectStoreError("PART_PLAN_REVISION_EXISTS", "part plan revision already exists", { cause: error });
+        }
+        throw error;
+      }
+      return partPlan;
+    },
+
+    async readPartPlan(projectId, revision) {
+      revisionFileName(revision);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const plansDirectory = path.join(directory, "part-plans");
+        await assertSafeDirectory(plansDirectory);
+        return await readJson(path.join(plansDirectory, revisionFileName(revision)));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("PART_PLAN_NOT_FOUND", "part plan revision does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("PART_PLAN_CORRUPT", "part plan is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listPartPlanRevisions(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const plansDirectory = path.join(directory, "part-plans");
+        await assertSafeDirectory(plansDirectory);
+        entries = await readdir(plansDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return [];
+        throw error;
+      }
+      return entries
+        .filter((entry) => entry.isFile() && /^\d{6}\.json$/.test(entry.name))
+        .map((entry) => Number(entry.name.slice(0, 6)))
+        .sort((left, right) => left - right);
+    },
+
     async writeDesignRevision(projectId, designSpec) {
       assertProjectId(projectId);
       revisionFileName(designSpec?.revision);

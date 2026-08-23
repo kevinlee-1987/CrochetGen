@@ -223,6 +223,39 @@ reversible by setting the status back to `candidate`, which again appends a revi
 empty) so that structures which cannot be identified in the image are recorded explicitly rather
 than silently assumed.
 
+## Part plans (Phase B)
+
+A `PartPlan` is the editable part tree that sits between design intent and one model task per part.
+
+| Method | Path | Success | Notes |
+|---|---|---:|---|
+| GET | `/api/creative-projects/<id>/part-plan` | 200 | latest revision, `404 PART_PLAN_NOT_FOUND` if none |
+| POST | `/api/creative-projects/<id>/part-plan` | 201 | derive a fresh draft from the confirmed design |
+| PUT | `/api/creative-projects/<id>/part-plan` | 201 | `{ baseRevision, partPlan }` |
+| GET | `/api/creative-projects/<id>/part-plan/revisions` | 200 | revision summaries |
+| GET | `/api/creative-projects/<id>/part-plan/revisions/<n>` | 200 | one revision |
+| POST | `/api/creative-projects/<id>/part-plan/revisions/<n>/confirm` | 200 | publishes revision `n+1` |
+
+Revisions are immutable and use the same optimistic-concurrency contract as design revisions:
+a stale `baseRevision` returns `409 PART_PLAN_CONFLICT` with `currentRevision`, and confirming
+publishes a **new** revision rather than editing the stored one.
+
+Rules worth knowing:
+
+- **Derivation reads the design once.** `designRevision` records where a plan came from; after that
+  the plan evolves on its own and is never synced back. Deriving again after the design changes
+  produces a new plan revision, and the earlier one keeps its own `designRevision`.
+- **Derivation never guesses.** `semanticType` is inferred only from unambiguous keywords in the id
+  or name and falls back to `other`; `parentPartId` is always left empty, because assembly parentage
+  is a design decision whose wrong guess would propagate into assembly notes and BOM.
+- **Parent cycles are rejected** with `PART_PARENT_CYCLE` and no revision is written. Self-loops and
+  chains of any length are covered; JSON Schema cannot express this, so the runtime validator owns it.
+- **A gauge warning is advisory.** A crochet part whose smallest edge is under 20 mm gets a
+  `gaugeWarning`, but it never blocks saving or confirming.
+- **Confirmation requires a selected concept image** (`409 CONCEPT_NOT_SELECTED`) and records its id
+  on the confirmed plan, so it is always visible which picture the part tree was cut from.
+- Only the latest draft revision can be confirmed; confirming an older one returns `409`.
+
 ## Conversation and idempotency
 
 `POST .../messages` persists the user message **before** calling the provider, then normalises and
