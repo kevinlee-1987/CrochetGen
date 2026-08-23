@@ -190,6 +190,78 @@ export function createCreativeProjectStore({ dataDir }) {
       return { items, total: items.length, diagnostics };
     },
 
+    async writePartTask(projectId, partTask) {
+      assertProjectId(projectId);
+      if (partTask?.projectId !== projectId) {
+        throw new CreativeProjectStoreError("PART_TASK_PROJECT_MISMATCH", "part task belongs to another project");
+      }
+      if (typeof partTask?.id !== "string" || !UUID_PATTERN.test(partTask.id)) {
+        throw new CreativeProjectStoreError("INVALID_PART_TASK_ID", "part task id must be a valid UUID");
+      }
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      const tasksDirectory = path.join(directory, "part-tasks");
+      await mkdir(tasksDirectory, { recursive: true });
+      await assertSafeDirectory(tasksDirectory);
+      // 任务状态会反复变化，因此用原子覆盖写而不是不可变发布；
+      // 不可变的是设计修订和部件计划，任务只是它们的执行记录。
+      await atomicWriteJson(path.join(tasksDirectory, `${partTask.id}.json`), partTask);
+      return partTask;
+    },
+
+    async readPartTask(projectId, taskId) {
+      if (typeof taskId !== "string" || !UUID_PATTERN.test(taskId)) {
+        throw new CreativeProjectStoreError("INVALID_PART_TASK_ID", "part task id must be a valid UUID");
+      }
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const tasksDirectory = path.join(directory, "part-tasks");
+        await assertSafeDirectory(tasksDirectory);
+        return await readJson(path.join(tasksDirectory, `${taskId}.json`));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("PART_TASK_NOT_FOUND", "part task does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("PART_TASK_CORRUPT", "part task is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listPartTasks(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const tasksDirectory = path.join(directory, "part-tasks");
+        await assertSafeDirectory(tasksDirectory);
+        entries = await readdir(tasksDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return { items: [], total: 0, diagnostics: [] };
+        throw error;
+      }
+      const items = [];
+      const diagnostics = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+        const taskId = entry.name.slice(0, -5);
+        if (!UUID_PATTERN.test(taskId)) continue;
+        try {
+          items.push(await this.readPartTask(projectId, taskId));
+        } catch (error) {
+          diagnostics.push({ taskId, code: error?.code ?? "PART_TASK_READ_FAILED" });
+        }
+      }
+      items.sort((left, right) => (
+        left.partPlanRevision - right.partPlanRevision || left.partId.localeCompare(right.partId)
+      ));
+      return { items, total: items.length, diagnostics };
+    },
+
     async writePartPlan(projectId, partPlan) {
       assertProjectId(projectId);
       revisionFileName(partPlan?.revision);

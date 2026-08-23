@@ -256,6 +256,45 @@ Rules worth knowing:
   on the confirmed plan, so it is always visible which picture the part tree was cut from.
 - Only the latest draft revision can be confirmed; confirming an older one returns `409`.
 
+## Part tasks (Phase B)
+
+One task per modelled part. Phase B ships only the `manual-upload` provider — no 3D service is
+called and nothing is billed — but the state machine, idempotency key and cost record are already in
+place so that plugging in a paid provider later needs no data migration.
+
+| Method | Path | Success | Notes |
+|---|---|---:|---|
+| GET | `/api/creative-projects/<id>/part-tasks` | 200 | `{ items, total, diagnostics }` |
+| POST | `/api/creative-projects/<id>/part-tasks` | 201 | create/reuse one task per modelled part |
+| GET | `/api/creative-projects/<id>/part-tasks/<taskId>` | 200 | one task |
+| POST | `/api/creative-projects/<id>/part-tasks/<taskId>/status` | 200 | `{ status, error?, modelJobId? }` |
+
+**Idempotency.** `idempotencyKey = sha256(partPlanRevision + partId + provider)`. Re-posting the
+batch returns the existing tasks and reports `created: 0`; it can never produce a second set. A new
+confirmed plan revision has different keys, so it gets its own tasks while the previous ones stay.
+Accessory parts get no task — there is no model to make.
+
+**State machine.** Transitions are enforced; an illegal one returns `409 INVALID_TASK_TRANSITION`
+rather than being silently corrected.
+
+```text
+draft ──> awaiting-confirmation ──> queued ──> running ──> succeeded
+  │              │                    │           │
+  │              └──> draft           └───────────┴──> failed ──> draft
+  └──────────────┴────────────────────┴──> cancelled ──> draft
+```
+
+- `draft → queued` is **not** allowed: a task cannot skip the confirmation step where the user is
+  shown the inputs, the part, the provider and the cost.
+- `succeeded` is terminal. A bound model result must never be silently invalidated by a status edit.
+- A `failed` task must carry `error.code` and `error.message`; a `succeeded` task must name its
+  `modelJobId`. Moving back to `draft` clears both, so the UI never shows a failure reason that no
+  longer holds.
+- One part failing leaves every other part untouched — each task is independent.
+
+**Cost.** `{ currency, amount, estimated }` is validated but is always `{ null, 0, false }` in
+Phase B.
+
 ## Conversation and idempotency
 
 `POST .../messages` persists the user message **before** calling the provider, then normalises and

@@ -16,6 +16,7 @@ import { createConceptAssetStore } from "./concept-asset-store.mjs";
 import { createConceptAssetService, parseUnclearRegions } from "./concept-asset-service.mjs";
 import { createFakeConceptProvider } from "./concept-provider.mjs";
 import { createPartPlanService } from "./part-plan-service.mjs";
+import { createPartTaskService } from "./part-task-service.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1503,6 +1504,10 @@ export function createCrochetGenServer({
     store: creativeProjectStore,
     conceptStore: conceptAssetStore
   });
+  const partTaskService = createPartTaskService({
+    store: creativeProjectStore,
+    partPlanService
+  });
   const conceptAssetService = createConceptAssetService({
     store: conceptAssetStore,
     projectStore: creativeProjectStore,
@@ -1722,6 +1727,62 @@ export function createCrochetGenServer({
       if (request.method === "GET" && conceptAssetMatch) {
         try {
           sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partTaskStatusMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/status$/
+      );
+      if (request.method === "POST" && partTaskStatusMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "part task status",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 200, await partTaskService.transition(
+            partTaskStatusMatch[1],
+            partTaskStatusMatch[2],
+            {
+              status: input?.status,
+              error: input?.error ?? null,
+              ...(Object.hasOwn(input ?? {}, "modelJobId") ? { modelJobId: input.modelJobId } : {})
+            }
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partTaskMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})$/
+      );
+      if (request.method === "GET" && partTaskMatch) {
+        try {
+          sendJson(response, 200, await partTaskService.getTask(partTaskMatch[1], partTaskMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partTasksMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks$/);
+      if (["GET", "POST"].includes(request.method ?? "") && partTasksMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await partTaskService.listTasks(partTasksMatch[1]));
+            return;
+          }
+          const input = await parseJsonBody(request, {
+            label: "part tasks",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await partTaskService.createBatch(partTasksMatch[1], {
+            provider: input?.provider ?? "manual-upload"
+          }));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }
