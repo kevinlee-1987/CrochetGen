@@ -65,6 +65,93 @@ export function buildProjectListView({ status, items = [], error = null } = {}) 
   };
 }
 
+export const MESSAGE_MAX_LENGTH = 5000;
+
+const LOCAL_PROVIDER_LABEL = "本地研究模拟器";
+
+export function describeProviderLabel(provider) {
+  const name = provider?.name ?? "fake";
+  return name === "fake" ? LOCAL_PROVIDER_LABEL : name;
+}
+
+export function validateMessageDraft(rawContent) {
+  const content = String(rawContent ?? "").trim();
+  if (!content) return { ok: false, message: "创意消息不能为空，请描述你想钩的玩偶。" };
+  if (content.length > MESSAGE_MAX_LENGTH) {
+    return { ok: false, message: `创意消息最多 5,000 个字符，当前 ${content.length} 个。` };
+  }
+  return { ok: true, content };
+}
+
+const RECOVERY_BY_CODE = {
+  CREATIVE_NETWORK_FAILED: {
+    advice: "网络请求没有送达，服务端可能还未收到。重试会复用同一请求 ID，不会重复生成修订。",
+    retryMode: "same-request"
+  },
+  CREATIVE_PROVIDER_TIMEOUT: {
+    advice: "本地研究模拟器超时，没有创建新修订。重试会用新的请求 ID 再跑一次。",
+    retryMode: "new-request"
+  },
+  CREATIVE_PROVIDER_FAILED: {
+    advice: "本地研究模拟器返回了无法使用的建议，活动修订未改变。重试会用新的请求 ID 再跑一次。",
+    retryMode: "new-request"
+  },
+  DESIGN_REVISION_CONFLICT: {
+    advice: "设计已在其他页面更新，先刷新比较两个版本，再决定是否重新提交。",
+    retryMode: "refresh"
+  },
+  INVALID_PROJECT_INPUT: {
+    advice: "消息内容不符合要求，请修改后重新发送。",
+    retryMode: "edit"
+  },
+  INVALID_STATE_TRANSITION: {
+    advice: "项目已归档，不能继续生成设计建议；可新建项目继续。",
+    retryMode: "none"
+  }
+};
+
+export function describeRecovery(error) {
+  const code = error?.code ?? "CREATIVE_REQUEST_FAILED";
+  const known = RECOVERY_BY_CODE[code];
+  const advice = code === "DESIGN_REVISION_CONFLICT" && Number.isInteger(error?.currentRevision)
+    ? `设计已在其他页面更新到修订 ${error.currentRevision}，先刷新比较两个版本，再决定是否重新提交。`
+    : known?.advice ?? "请求失败，请稍后重试；重试会使用新的请求 ID。";
+  const retryMode = known?.retryMode ?? "new-request";
+  return { code, advice, retryMode, reusesRequestId: retryMode === "same-request" };
+}
+
+export function buildMessageView(message) {
+  const base = {
+    id: message?.id ?? null,
+    createdAt: message?.createdAt ?? null,
+    missingInformation: [],
+    providerLabel: null,
+    revisionLabel: null,
+    recovery: null
+  };
+  if (message?.role === "user") {
+    return { ...base, kind: "user", roleLabel: "你", text: message.content ?? "" };
+  }
+  if (message?.status === "failed") {
+    return {
+      ...base,
+      kind: "failed",
+      roleLabel: LOCAL_PROVIDER_LABEL,
+      text: message.error?.message ?? message.content ?? "生成设计建议失败。",
+      recovery: describeRecovery(message.error ?? {})
+    };
+  }
+  return {
+    ...base,
+    kind: "assistant",
+    roleLabel: describeProviderLabel(message?.provider),
+    text: message?.content ?? "",
+    missingInformation: (message?.missingInformation ?? []).slice(0, 3),
+    providerLabel: describeProviderLabel(message?.provider),
+    revisionLabel: Number.isInteger(message?.designRevision) ? `修订 ${message.designRevision}` : null
+  };
+}
+
 export function pickRestorableProjectId({ items = [], storedId = null } = {}) {
   const restorable = [...items]
     .filter((item) => item && item.status !== "archived")
@@ -83,6 +170,17 @@ async function creativeJson(response) {
     throw error;
   }
   return body;
+}
+
+async function creativeFetch(url, init) {
+  try {
+    return await fetch(url, init);
+  } catch (cause) {
+    const error = new Error("网络请求没有送达服务端。");
+    error.code = "CREATIVE_NETWORK_FAILED";
+    error.cause = cause;
+    throw error;
+  }
 }
 
 function messageOf(error) {
@@ -128,10 +226,20 @@ export function mountCreativeWorkspace(root = document) {
   const projectSubmit = root.querySelector("#creative-project-submit");
   const projectStatus = root.querySelector("#creative-project-status");
   const refreshButton = root.querySelector("#refresh-creative-projects");
+  const conversation = root.querySelector("#creative-conversation");
+  const messageList = root.querySelector("#creative-message-list");
+  const messageForm = root.querySelector("#creative-message-form");
+  const messageInput = root.querySelector("#creative-message-input");
+  const messageCount = root.querySelector("#creative-message-count");
+  const messageSubmit = root.querySelector("#creative-message-submit");
+  const messageStatus = root.querySelector("#creative-message-status");
 
   let listState = { status: "loading", items: [], error: null };
   let activeProject = null;
   let activeWorkspace = "creative";
+  let messages = [];
+  let sending = false;
+  let pendingAttempt = null;
 
   function setProjectStatus(message, isError = false) {
     if (!projectStatus) return;
@@ -278,6 +386,200 @@ export function mountCreativeWorkspace(root = document) {
     projectList.replaceChildren(...nodes);
   }
 
+  function setMessageStatus(message, isError = false) {
+    if (!messageStatus) return;
+    messageStatus.textContent = message;
+    messageStatus.classList.toggle("error", isError);
+  }
+
+  function updateMessageCount() {
+    if (!messageCount || !messageInput) return;
+    messageCount.textContent = `${messageInput.value.trim().length} / 5,000`;
+  }
+
+  function newRequestId() {
+    return crypto.randomUUID();
+  }
+
+  function renderMessageList() {
+    if (!messageList) return;
+    if (!activeProject) {
+      if (conversation) conversation.hidden = true;
+      return;
+    }
+    if (conversation) conversation.hidden = false;
+    const isArchived = activeProject.status === "archived";
+    if (messageInput) messageInput.disabled = isArchived;
+    if (messageSubmit) messageSubmit.disabled = isArchived || sending;
+
+    if (!messages.length) {
+      messageList.dataset.state = "empty";
+      const empty = document.createElement("p");
+      empty.className = "history-empty";
+      empty.textContent = isArchived
+        ? "归档项目没有可继续的对话，历史消息仍可查阅。"
+        : "还没有消息。描述你想钩的玩偶，本地研究模拟器会给出结构化设计建议。";
+      messageList.replaceChildren(empty);
+      return;
+    }
+    messageList.dataset.state = "ready";
+    messageList.replaceChildren(...messages.map((message) => buildMessageElement(buildMessageView(message))));
+    messageList.scrollTop = messageList.scrollHeight;
+  }
+
+  function buildMessageElement(view) {
+    const item = document.createElement("article");
+    item.className = "creative-message";
+    item.dataset.kind = view.kind;
+
+    const heading = document.createElement("div");
+    heading.className = "creative-message-heading";
+    const role = document.createElement("strong");
+    role.className = "creative-message-role";
+    role.textContent = view.roleLabel;
+    heading.append(role);
+    if (view.revisionLabel) {
+      const revision = document.createElement("span");
+      revision.className = "creative-message-revision";
+      revision.textContent = view.revisionLabel;
+      heading.append(revision);
+    }
+    if (view.createdAt) {
+      const time = document.createElement("time");
+      time.className = "creative-message-time";
+      time.dateTime = view.createdAt;
+      time.textContent = view.createdAt;
+      heading.append(time);
+    }
+
+    const body = document.createElement("p");
+    body.className = "creative-message-text";
+    body.textContent = view.text;
+
+    item.append(heading, body);
+
+    if (view.missingInformation.length) {
+      const questions = document.createElement("div");
+      questions.className = "creative-message-questions";
+      const label = document.createElement("span");
+      label.className = "creative-message-questions-label";
+      label.textContent = "还需要补充：";
+      questions.append(label);
+      for (const question of view.missingInformation) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "creative-message-question";
+        button.textContent = question;
+        button.setAttribute("aria-label", `把“${question}”带入创意消息输入框`);
+        button.addEventListener("click", () => appendQuestionToDraft(question));
+        questions.append(button);
+      }
+      item.append(questions);
+    }
+
+    if (view.recovery) {
+      const advice = document.createElement("p");
+      advice.className = "creative-message-advice";
+      advice.textContent = view.recovery.advice;
+      item.append(advice);
+    }
+
+    return item;
+  }
+
+  function appendQuestionToDraft(question) {
+    if (!messageInput || messageInput.disabled) return;
+    const current = messageInput.value.trim();
+    messageInput.value = current ? `${current}\n${question}：` : `${question}：`;
+    updateMessageCount();
+    messageInput.focus();
+    messageInput.setSelectionRange(messageInput.value.length, messageInput.value.length);
+  }
+
+  async function loadMessages() {
+    if (!activeProject) {
+      messages = [];
+      renderMessageList();
+      return;
+    }
+    try {
+      const body = await creativeJson(
+        await fetch(`/api/creative-projects/${activeProject.id}/messages`, { cache: "no-store" })
+      );
+      messages = body.messages ?? [];
+    } catch (error) {
+      messages = [];
+      setMessageStatus(`无法读取对话：${messageOf(error)}`, true);
+    }
+    renderMessageList();
+    offerPendingSuggestion();
+  }
+
+  // 最后一条是用户消息时说明这次创意还没有建议。复用它自己的 requestId 重新提交，
+  // 服务端会认出同一条用户消息并只补跑 Provider，不会追加重复消息。
+  function offerPendingSuggestion() {
+    if (!activeProject || activeProject.status === "archived" || !messageStatus) return;
+    const last = messages[messages.length - 1];
+    if (last?.role !== "user" || !last.requestId) return;
+    setMessageStatus("这条创意还没有设计建议。");
+    const generate = document.createElement("button");
+    generate.type = "button";
+    generate.className = "creative-retry";
+    generate.textContent = "生成设计建议";
+    generate.addEventListener("click", () => void sendMessage(last.content, last.requestId));
+    messageStatus.append(" ", generate);
+  }
+
+  async function sendMessage(content, requestId) {
+    if (!activeProject || sending) return;
+    sending = true;
+    pendingAttempt = { content, requestId };
+    if (messageSubmit) messageSubmit.disabled = true;
+    setMessageStatus("正在生成设计建议…");
+    try {
+      await creativeJson(await creativeFetch(`/api/creative-projects/${activeProject.id}/messages`, {
+        method: "POST",
+        cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          content,
+          requestId,
+          baseDesignRevision: activeProject.activeDesignRevision ?? null
+        })
+      }));
+      pendingAttempt = null;
+      if (messageInput) messageInput.value = "";
+      updateMessageCount();
+      setMessageStatus("已生成新的设计建议。");
+      await selectProject(activeProject.id);
+    } catch (error) {
+      const recovery = describeRecovery(error);
+      setMessageStatus(`${messageOf(error)} ${recovery.advice}`, true);
+      pendingAttempt = recovery.retryMode === "none" ? null : { content, requestId, recovery };
+      await loadMessages();
+      renderRetryAction(recovery);
+    } finally {
+      sending = false;
+      if (messageSubmit) messageSubmit.disabled = activeProject?.status === "archived";
+    }
+  }
+
+  function renderRetryAction(recovery) {
+    if (!messageStatus || recovery.retryMode === "none" || recovery.retryMode === "edit") return;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "creative-retry";
+    retry.textContent = recovery.retryMode === "refresh" ? "刷新后重新提交" : "重试";
+    retry.addEventListener("click", async () => {
+      if (!pendingAttempt) return;
+      const { content } = pendingAttempt;
+      if (recovery.retryMode === "refresh") await selectProject(activeProject.id);
+      const requestId = recovery.reusesRequestId ? pendingAttempt.requestId : newRequestId();
+      await sendMessage(content, requestId);
+    });
+    messageStatus.append(" ", retry);
+  }
+
   async function refreshProjects() {
     listState = { status: "loading", items: [], error: null };
     renderProjectList();
@@ -304,9 +606,12 @@ export function mountCreativeWorkspace(root = document) {
       setSaveState(project.status === "archived" ? "已归档（只读）" : "已保存");
       renderStatusBar();
       renderProjectList();
+      await loadMessages();
       return project;
     } catch (error) {
       activeProject = null;
+      messages = [];
+      renderMessageList();
       writeStoredProjectId(null);
       renderStatusBar();
       setSaveState(`项目不可用：${messageOf(error)}`, true);
@@ -324,6 +629,8 @@ export function mountCreativeWorkspace(root = document) {
       setProjectStatus("项目已归档，历史仍可查阅。");
       if (activeProject?.id === projectId) {
         activeProject = null;
+        messages = [];
+        renderMessageList();
         writeStoredProjectId(null);
         renderStatusBar();
         setSaveState("—");
@@ -377,6 +684,29 @@ export function mountCreativeWorkspace(root = document) {
     } finally {
       if (projectSubmit) projectSubmit.disabled = false;
     }
+  });
+
+  messageForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!activeProject) {
+      setMessageStatus("请先选择或创建一个创意项目。", true);
+      return;
+    }
+    const draft = validateMessageDraft(messageInput?.value ?? "");
+    if (!draft.ok) {
+      setMessageStatus(draft.message, true);
+      messageInput?.focus();
+      return;
+    }
+    await sendMessage(draft.content, newRequestId());
+  });
+
+  messageInput?.addEventListener("input", updateMessageCount);
+
+  messageInput?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    messageForm?.requestSubmit();
   });
 
   for (const control of workspaceControls) {

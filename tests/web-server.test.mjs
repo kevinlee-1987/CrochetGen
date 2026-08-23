@@ -142,6 +142,14 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="creative-project-list"/);
     assert.match(html, /id="refresh-creative-projects"/);
     assert.match(html, /<script type="module" src="\/creative-workspace\.js"><\/script>/);
+    assert.match(html, /id="creative-conversation"[^>]*hidden/);
+    assert.match(html, /id="creative-message-list"[^>]*role="log"/);
+    assert.match(html, /<label for="creative-message-input">/);
+    assert.match(html, /id="creative-message-input"[^>]*maxlength="5000"/);
+    assert.match(html, /id="creative-message-count"/);
+    assert.match(html, /id="creative-message-submit"[^>]*aria-label="[^"]+"/);
+    assert.match(html, /id="creative-message-status"[^>]*role="status"/);
+    assert.match(html, /本地研究模拟器/);
     assert.doesNotMatch(html, /id="creative-panel-creative"[^>]*hidden/);
 
     const [
@@ -165,6 +173,11 @@ test("local web app serves the upload workflow", async () => {
     assert.match(creativeWorkspaceScript, /crochetgen\.activeCreativeProjectId/);
     assert.match(creativeWorkspaceScript, /\/api\/creative-projects/);
     assert.match(creativeWorkspaceScript, /mountCreativeWorkspace/);
+    assert.match(creativeWorkspaceScript, /\/messages/);
+    assert.match(creativeWorkspaceScript, /本地研究模拟器/);
+    assert.match(creativeWorkspaceScript, /requestId/);
+    assert.match(creativeWorkspaceScript, /textContent/);
+    assert.doesNotMatch(creativeWorkspaceScript, /innerHTML/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);

@@ -76,6 +76,25 @@
       </div>
 
       <div id="creative-panel-creative" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-creative" tabindex="-1">
+        <section id="creative-conversation" class="creative-conversation" aria-labelledby="creative-conversation-title" hidden>
+          <div class="creative-conversation-heading">
+            <h3 id="creative-conversation-title">创意对话</h3>
+            <span class="creative-provider-badge">本地研究模拟器 · 离线运行，不调用公网 AI</span>
+          </div>
+          <div id="creative-message-list" class="creative-message-list" data-state="empty" role="log" aria-live="polite" aria-label="创意对话消息">
+            <p class="history-empty">还没有消息。描述你想钩的玩偶，本地研究模拟器会给出结构化设计建议。</p>
+          </div>
+          <form id="creative-message-form" class="creative-message-form">
+            <label for="creative-message-input">创意消息</label>
+            <textarea id="creative-message-input" name="creativeMessage" rows="3" maxlength="5000" placeholder="描述造型、姿态、配色和尺寸。Enter 发送，Shift+Enter 换行。"></textarea>
+            <div class="creative-message-controls">
+              <span id="creative-message-count" class="creative-message-count">0 / 5,000</span>
+              <button id="creative-message-submit" type="submit" aria-label="发送创意消息并生成设计建议">发送</button>
+            </div>
+          </form>
+          <p id="creative-message-status" class="project-status" role="status" aria-live="polite"></p>
+        </section>
+
         <form id="creative-project-form" class="creative-project-form">
           <label for="creative-project-name">项目名称</label>
           <input id="creative-project-name" name="creativeProjectName" type="text" maxlength="100" autocomplete="off" placeholder="例如：坐姿小狐狸">

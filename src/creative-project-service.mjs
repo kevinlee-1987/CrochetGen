@@ -145,11 +145,14 @@ export function createCreativeProjectService({
       await store.createProject(project);
       const conversation = await store.createConversation(project.id, { createdAt: timestamp });
       if (initialIdea) {
+        // 初始创意也带上 requestId，让前端可以复用它补跑 Provider，而不是追加一条重复的用户消息。
         await store.appendMessage(project.id, conversation.id, {
           id: idFactory(),
           role: "user",
           content: initialIdea,
           status: "completed",
+          requestId: idFactory(),
+          baseDesignRevision: null,
           createdAt: timestamp
         });
       }

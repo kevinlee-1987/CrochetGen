@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  MESSAGE_MAX_LENGTH,
   WORKSPACES,
+  buildMessageView,
   buildProjectListView,
   describeProjectStatus,
+  describeProviderLabel,
+  describeRecovery,
   formatRevisionSummary,
   normalizeWorkspace,
   pickRestorableProjectId,
-  recommendNextStep
+  recommendNextStep,
+  validateMessageDraft
 } from "../web/creative-workspace.js";
 
 function project(overrides = {}) {
@@ -113,4 +118,109 @@ test("restoring prefers the stored project but never restores an archived or mis
   assert.equal(pickRestorableProjectId({ items, storedId: null }), recent.id);
   assert.equal(pickRestorableProjectId({ items: [archived], storedId: null }), null);
   assert.equal(pickRestorableProjectId({ items: [], storedId: null }), null);
+});
+
+test("the provider is always named as a local simulator so it is not mistaken for a real AI", () => {
+  assert.equal(describeProviderLabel({ name: "fake", model: "fixture-v1" }), "本地研究模拟器");
+  assert.equal(describeProviderLabel({ name: "fake" }), "本地研究模拟器");
+  assert.equal(describeProviderLabel(null), "本地研究模拟器");
+  assert.equal(describeProviderLabel({ name: "anthropic" }), "anthropic");
+});
+
+test("the client rejects empty and over-long messages before any request is sent", () => {
+  assert.deepEqual(validateMessageDraft("做一只坐姿小狐狸"), { ok: true, content: "做一只坐姿小狐狸" });
+  assert.deepEqual(validateMessageDraft("  做一只小兔子  "), { ok: true, content: "做一只小兔子" });
+
+  const empty = validateMessageDraft("   ");
+  assert.equal(empty.ok, false);
+  assert.match(empty.message, /不能为空/);
+
+  assert.equal(MESSAGE_MAX_LENGTH, 5000);
+  const tooLong = validateMessageDraft("狐".repeat(MESSAGE_MAX_LENGTH + 1));
+  assert.equal(tooLong.ok, false);
+  assert.match(tooLong.message, /5,000/);
+
+  assert.equal(validateMessageDraft("狐".repeat(MESSAGE_MAX_LENGTH)).ok, true);
+});
+
+test("a user message renders as plain text with no markup interpretation", () => {
+  const view = buildMessageView({
+    id: "m1",
+    role: "user",
+    status: "completed",
+    content: "<img src=x onerror=alert(1)>做一只小狐狸",
+    createdAt: "2026-08-23T10:00:00.000Z"
+  });
+  assert.equal(view.kind, "user");
+  assert.equal(view.roleLabel, "你");
+  assert.equal(view.text, "<img src=x onerror=alert(1)>做一只小狐狸");
+  assert.deepEqual(view.missingInformation, []);
+  assert.equal(view.providerLabel, null);
+});
+
+test("a completed assistant message exposes its revision, provider label and at most 3 questions", () => {
+  const view = buildMessageView({
+    id: "m2",
+    role: "assistant",
+    status: "completed",
+    content: "已生成“坐姿小狐狸”的结构化设计建议。",
+    designRevision: 1,
+    missingInformation: ["目标尺寸", "造型主题", "主要颜色", "部件结构"],
+    provider: { name: "fake", model: "fixture-v1", promptVersion: "creative-v1" },
+    createdAt: "2026-08-23T10:00:01.000Z"
+  });
+  assert.equal(view.kind, "assistant");
+  assert.equal(view.roleLabel, "本地研究模拟器");
+  assert.equal(view.providerLabel, "本地研究模拟器");
+  assert.equal(view.revisionLabel, "修订 1");
+  assert.equal(view.missingInformation.length, 3);
+  assert.deepEqual(view.missingInformation, ["目标尺寸", "造型主题", "主要颜色"]);
+});
+
+test("a failed assistant message keeps its error and offers no revision", () => {
+  const view = buildMessageView({
+    id: "m3",
+    role: "assistant",
+    status: "failed",
+    content: "生成设计建议失败。",
+    designRevision: null,
+    missingInformation: [],
+    error: { code: "CREATIVE_PROVIDER_TIMEOUT", message: "生成设计建议超时。", statusCode: 504 },
+    createdAt: "2026-08-23T10:00:02.000Z"
+  });
+  assert.equal(view.kind, "failed");
+  assert.equal(view.revisionLabel, null);
+  assert.match(view.text, /超时/);
+  assert.equal(view.recovery.retryMode, "new-request");
+});
+
+test("each failure class gets its own recovery advice and retry mode", () => {
+  const network = describeRecovery({ code: "CREATIVE_NETWORK_FAILED", message: "Failed to fetch" });
+  assert.equal(network.retryMode, "same-request");
+  assert.match(network.advice, /网络/);
+
+  const timeout = describeRecovery({ code: "CREATIVE_PROVIDER_TIMEOUT", statusCode: 504 });
+  assert.equal(timeout.retryMode, "new-request");
+
+  const providerFailed = describeRecovery({ code: "CREATIVE_PROVIDER_FAILED", statusCode: 502 });
+  assert.equal(providerFailed.retryMode, "new-request");
+
+  const conflict = describeRecovery({ code: "DESIGN_REVISION_CONFLICT", statusCode: 409, currentRevision: 4 });
+  assert.equal(conflict.retryMode, "refresh");
+  assert.match(conflict.advice, /修订 4/);
+
+  const invalidInput = describeRecovery({ code: "INVALID_PROJECT_INPUT", statusCode: 422 });
+  assert.equal(invalidInput.retryMode, "edit");
+
+  const archived = describeRecovery({ code: "INVALID_STATE_TRANSITION", statusCode: 409 });
+  assert.equal(archived.retryMode, "none");
+
+  const advices = [network, timeout, providerFailed, conflict, invalidInput, archived].map((item) => item.advice);
+  assert.equal(new Set(advices).size, advices.length);
+});
+
+test("a transport failure retries with the same requestId but a recorded failure needs a fresh one", () => {
+  assert.equal(describeRecovery({ code: "CREATIVE_NETWORK_FAILED" }).reusesRequestId, true);
+  assert.equal(describeRecovery({ code: "CREATIVE_PROVIDER_TIMEOUT" }).reusesRequestId, false);
+  assert.equal(describeRecovery({ code: "CREATIVE_PROVIDER_FAILED" }).reusesRequestId, false);
 });

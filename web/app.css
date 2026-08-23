@@ -537,6 +537,35 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .creative-project-form button:hover { background: var(--coral-dark); }
 .creative-project-form button:disabled { opacity: 0.58; cursor: wait; }
 
+.creative-conversation { margin-bottom: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 13px; background: var(--white); }
+.creative-conversation-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 12px; }
+.creative-conversation-heading h3 { margin: 0; font-size: 15px; }
+.creative-provider-badge { padding: 3px 9px; border-radius: 999px; background: var(--paper-deep); color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; font-weight: 720; }
+.creative-message-list { display: grid; gap: 10px; max-height: 420px; margin-bottom: 12px; overflow-y: auto; }
+.creative-message { display: grid; gap: 6px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); }
+.creative-message[data-kind="user"] { border-color: rgba(101, 116, 91, 0.4); background: rgba(101, 116, 91, 0.08); }
+.creative-message[data-kind="failed"] { border-color: rgba(173, 69, 47, 0.45); background: rgba(173, 69, 47, 0.07); }
+.creative-message-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.creative-message-role { font-size: 11px; }
+.creative-message-revision { padding: 2px 7px; border-radius: 999px; background: var(--paper-deep); color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; font-weight: 720; }
+.creative-message-time { margin-left: auto; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 9px; }
+.creative-message-text { margin: 0; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.creative-message-advice { margin: 0; color: #8c2f25; font-size: 11px; line-height: 1.55; }
+.creative-message-questions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.creative-message-questions-label { color: var(--muted); font-size: 10px; font-weight: 720; }
+.creative-message-question { min-height: 32px; padding: 0 10px; border: 1px dashed var(--moss); border-radius: 999px; color: var(--moss); background: transparent; font-size: 11px; font-weight: 720; cursor: pointer; }
+.creative-message-question:hover { border-style: solid; color: var(--white); background: var(--moss); }
+.creative-message-form { display: grid; gap: 8px; }
+.creative-message-form label { color: var(--muted); font-size: 10px; font-weight: 720; letter-spacing: 0.1em; text-transform: uppercase; }
+.creative-message-form textarea { width: 100%; min-height: 76px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--white); font: inherit; font-size: 12px; resize: vertical; }
+.creative-message-form textarea:focus-visible { outline: 2px solid var(--coral); outline-offset: 1px; }
+.creative-message-form textarea:disabled { opacity: 0.6; cursor: not-allowed; }
+.creative-message-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.creative-message-count { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; }
+.creative-message-controls button { min-height: 44px; padding: 0 20px; border: 1px solid var(--coral); border-radius: 10px; color: var(--white); background: var(--coral); font-size: 12px; font-weight: 720; cursor: pointer; }
+.creative-message-controls button:hover { background: var(--coral-dark); }
+.creative-message-controls button:disabled { opacity: 0.58; cursor: wait; }
+
 .creative-project-list { display: grid; gap: 14px; }
 .creative-retry { justify-self: start; min-height: 44px; padding: 0 16px; border: 1px solid var(--moss); border-radius: 10px; color: var(--moss); background: var(--white); font-size: 12px; font-weight: 720; cursor: pointer; }
 .creative-project-group { display: grid; gap: 10px; min-width: 0; }
@@ -614,6 +643,11 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
   .creative-project-state { grid-column: 1; grid-row: auto; justify-self: start; }
   .creative-project-form button { justify-self: stretch; width: 100%; }
   .creative-project-actions button { flex: 1 1 auto; }
+  .creative-conversation { padding: 14px; }
+  .creative-message-list { max-height: 320px; }
+  .creative-message-time { margin-left: 0; }
+  .creative-message-controls { align-items: stretch; flex-direction: column; }
+  .creative-message-controls button { width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {

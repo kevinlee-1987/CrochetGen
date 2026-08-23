@@ -480,3 +480,42 @@ test("an invalid provider suggestion is exposed as a safe failure and publishes 
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("the initial idea can be turned into a suggestion without duplicating the user message", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-creative-api-"));
+  const server = createCrochetGenServer({ dataDir });
+  const baseUrl = await listen(server);
+  try {
+    const project = await createProject(baseUrl, { initialIdea: "做一只 22cm 高的坐姿小狐狸" });
+
+    const beforeResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`);
+    const before = await json(beforeResponse);
+    assert.equal(before.body.messages.length, 1);
+    const initial = before.body.messages[0];
+    assert.equal(initial.role, "user");
+    assert.match(initial.requestId, /^[0-9a-f-]{36}$/);
+    assert.equal(initial.baseDesignRevision, null);
+
+    const suggestResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        content: initial.content,
+        baseDesignRevision: null,
+        requestId: initial.requestId
+      })
+    });
+    const suggest = await json(suggestResponse);
+    assert.equal(suggestResponse.status, 201, suggest.text);
+    assert.equal(suggest.body.userMessage.id, initial.id);
+    assert.equal(suggest.body.designRevision.revision, 1);
+
+    const afterResponse = await fetch(`${baseUrl}/api/creative-projects/${project.id}/messages`);
+    const after = await json(afterResponse);
+    assert.equal(after.body.messages.length, 2);
+    assert.equal(after.body.messages[0].id, initial.id);
+    assert.equal(after.body.messages[1].role, "assistant");
+  } finally {
+    await close(server);
+  }
+});
