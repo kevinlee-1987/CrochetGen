@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crochetgen.local/schemas/part-plan-v2.schema.json",
+  "title": "CrochetGen PartPlan v2",
+  "description": "An editable part tree derived from a confirmed DesignSpec and then evolved independently. Parent cycles are rejected by the runtime validator; JSON Schema cannot express that constraint.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "revision",
+    "designRevision",
+    "conceptAssetId",
+    "status",
+    "parts",
+    "createdAt",
+    "confirmedAt"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "2.0.0" },
+    "projectId": { "type": "string", "format": "uuid" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "designRevision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The DesignSpec revision this plan was derived from."
+    },
+    "conceptAssetId": {
+      "oneOf": [{ "type": "null" }, { "type": "string", "format": "uuid" }]
+    },
+    "status": { "enum": ["draft", "confirmed"] },
+    "parts": {
+      "type": "array",
+      "maxItems": 24,
+      "items": { "$ref": "#/$defs/part" }
+    },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "confirmedAt": {
+      "oneOf": [{ "type": "null" }, { "type": "string", "format": "date-time" }]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "confirmed" } } },
+      "then": { "properties": { "confirmedAt": { "type": "string", "format": "date-time" } } },
+      "else": { "properties": { "confirmedAt": { "type": "null" } } }
+    }
+  ],
+  "$defs": {
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "semanticType",
+        "quantity",
+        "targetDimensionsMm",
+        "mainAxis",
+        "startSide",
+        "paletteId",
+        "construction",
+        "symmetryLabel",
+        "parentPartId",
+        "gaugeWarning"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "semanticType": {
+          "enum": ["head", "body", "limb", "ear", "tail", "accessory", "other"]
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "Symmetric repeats are expressed here, never by duplicating the record."
+        },
+        "targetDimensionsMm": { "$ref": "#/$defs/partDimensions" },
+        "mainAxis": { "oneOf": [{ "type": "null" }, { "enum": ["x", "y", "z"] }] },
+        "startSide": { "oneOf": [{ "type": "null" }, { "enum": ["positive", "negative"] }] },
+        "paletteId": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" }]
+        },
+        "construction": { "enum": ["crochet", "accessory", "manual-import"] },
+        "symmetryLabel": {
+          "oneOf": [{ "type": "null" }, { "enum": ["left-right", "radial"] }]
+        },
+        "parentPartId": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" }],
+          "description": "Must reference another part in the same plan and must not form a cycle."
+        },
+        "gaugeWarning": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "maxLength": 200 }],
+          "description": "Advisory only; a warning never blocks confirmation."
+        }
+      }
+    },
+    "partDimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "z"],
+      "properties": {
+        "x": { "$ref": "#/$defs/dimension" },
+        "y": { "$ref": "#/$defs/dimension" },
+        "z": { "$ref": "#/$defs/dimension" }
+      }
+    },
+    "dimension": {
+      "oneOf": [{ "type": "null" }, { "type": "number", "minimum": 10, "maximum": 2000 }]
+    }
+  }
+}

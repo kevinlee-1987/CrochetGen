@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crochetgen.local/schemas/concept-asset-v2.schema.json",
+  "title": "CrochetGen ConceptAsset v2",
+  "description": "Metadata for a concept image or additional view attached to a CrochetGen creative project. The binary itself is stored by the repository layer and referenced here by hash.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "projectId",
+    "revision",
+    "designRevision",
+    "role",
+    "source",
+    "status",
+    "mediaType",
+    "byteLength",
+    "sha256",
+    "unclearRegions",
+    "provider",
+    "referenceHashes",
+    "createdAt",
+    "selectedAt"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "2.0.0" },
+    "id": { "type": "string", "format": "uuid" },
+    "projectId": { "type": "string", "format": "uuid" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "designRevision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The confirmed DesignSpec revision this concept was produced for."
+    },
+    "role": { "enum": ["primary", "front", "side", "back", "other"] },
+    "source": { "enum": ["user-upload", "provider"] },
+    "status": { "enum": ["candidate", "selected", "rejected"] },
+    "mediaType": {
+      "enum": ["image/png", "image/jpeg", "image/webp"],
+      "description": "SVG and GIF are deliberately excluded: SVG can carry script, GIF adds frame ambiguity."
+    },
+    "byteLength": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+    "unclearRegions": {
+      "type": "array",
+      "maxItems": 10,
+      "items": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "description": "Structures that cannot be identified in the image. Required, may be empty, but the system must never pretend certainty."
+    },
+    "provider": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/provider" }
+      ],
+      "description": "Null for user uploads; required for provider-generated assets."
+    },
+    "referenceHashes": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+    },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "selectedAt": {
+      "oneOf": [{ "type": "null" }, { "type": "string", "format": "date-time" }]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "source": { "const": "user-upload" } } },
+      "then": { "properties": { "provider": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "source": { "const": "provider" } } },
+      "then": { "properties": { "provider": { "$ref": "#/$defs/provider" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "selected" } } },
+      "then": { "properties": { "selectedAt": { "type": "string", "format": "date-time" } } },
+      "else": { "properties": { "selectedAt": { "type": "null" } } }
+    }
+  ],
+  "$defs": {
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "model", "promptVersion", "seed"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "promptVersion": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "seed": {
+          "type": "integer",
+          "description": "Recorded so the same concept can be reproduced."
+        }
+      }
+    }
+  }
+}
