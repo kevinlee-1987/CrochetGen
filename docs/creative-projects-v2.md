@@ -164,6 +164,41 @@ frames, absolute paths, module paths or environment variable names; this is asse
 | `CREATIVE_PROVIDER_TIMEOUT` | 504 | Provider exceeded its timeout |
 | `CREATIVE_PROVIDER_FAILED` | 502 | Provider errored or returned an unusable suggestion |
 
+## Concept assets (Phase B)
+
+Concept images hang off a **confirmed** design revision: uploading before any revision is confirmed
+returns `409 DESIGN_NOT_CONFIRMED`, because an unconfirmed spec still describes an intent that can
+change under the image.
+
+| Method | Path | Success | Notes |
+|---|---|---:|---|
+| GET | `/api/creative-projects/<id>/concept-assets` | 200 | assets for the confirmed design revision |
+| POST | `/api/creative-projects/<id>/concept-assets` | 201 | `multipart/form-data`: `image`, `role`, `unclearRegions` |
+| GET | `/api/creative-projects/<id>/concept-assets/<assetId>` | 200 | metadata only |
+| GET | `/api/creative-projects/<id>/concept-assets/<assetId>/image` | 200 | the binary, served with its sniffed type |
+| POST | `/api/creative-projects/<id>/concept-assets/<assetId>/selection` | 200 | `{ status }` |
+
+Storage rules, all enforced server-side:
+
+- **The media type is sniffed from the bytes.** The uploaded file name and the client-declared MIME
+  are recorded nowhere and influence nothing. A PNG named `trap.jpg` is stored as `image/png`.
+- **Only PNG, JPEG and WebP are accepted.** GIF and SVG are refused with `415
+  UNSUPPORTED_IMAGE_TYPE`; SVG is XML that can carry script, and GIF adds frame ambiguity for what is
+  meant to be one reference picture.
+- Rejection happens **before anything is written** — a refused upload leaves no directory behind.
+- Stored file names are derived from a server-generated UUID; the client file name never reaches a path.
+- One image is capped at 8 MB, one design revision at 24 images.
+- Binary and metadata are both published with temp file + `link`, so nothing is ever overwritten.
+
+Selection is a state change, not an edit: it writes a **new metadata revision** and leaves the binary
+and every earlier revision untouched. Selecting an image demotes any previously selected image **in
+the same role** back to `candidate`, so a role never has two selected images at once. Rejection is
+reversible by setting the status back to `candidate`, which again appends a revision.
+
+`unclearRegions` travels with the upload as a JSON array. It is required by the schema (it may be
+empty) so that structures which cannot be identified in the image are recorded explicitly rather
+than silently assumed.
+
 ## Conversation and idempotency
 
 `POST .../messages` persists the user message **before** calling the provider, then normalises and

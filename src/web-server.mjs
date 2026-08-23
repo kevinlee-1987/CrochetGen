@@ -12,6 +12,8 @@ import { normalizeObjBuffer } from "./obj-import.mjs";
 import { createCreativeProjectStore } from "./creative-project-store.mjs";
 import { createCreativeProjectService } from "./creative-project-service.mjs";
 import { createFakeCreativeProvider } from "./creative-provider.mjs";
+import { createConceptAssetStore } from "./concept-asset-store.mjs";
+import { createConceptAssetService, parseUnclearRegions } from "./concept-asset-service.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -29,6 +31,7 @@ const MAX_MULTIPART_BYTES = MAX_MODEL_BYTES + (64 * 1024);
 const MAX_FEEDBACK_BYTES = 16 * 1024;
 const MAX_PROFILE_BYTES = 16 * 1024;
 const MAX_PROJECT_BYTES = 64 * 1024;
+const MAX_CONCEPT_UPLOAD_BYTES = (8 * 1024 * 1024) + (64 * 1024);
 const MAX_CREATIVE_PROJECT_BYTES = 64 * 1024;
 const GENERATOR_VERSION = packageMetadata.version;
 const JOB_ID_PATTERN = /^[0-9a-f-]{36}$/;
@@ -964,6 +967,52 @@ function selectedAxis(parameters) {
   return parameters.startSide === "negative" ? axis.map((value) => -value) : axis;
 }
 
+// 概念图上传只信任请求体的字节内容：文件名和客户端声明的 MIME 都不参与任何决策。
+async function parseConceptUpload(request) {
+  const contentLength = Number(request.headers["content-length"] ?? 0);
+  if (contentLength > MAX_CONCEPT_UPLOAD_BYTES) {
+    const error = new Error("concept image must not exceed 8 MB");
+    error.statusCode = 413;
+    error.code = "REQUEST_TOO_LARGE";
+    throw error;
+  }
+  const webRequest = new Request("http://localhost/api/creative-projects/concept-assets", {
+    method: "POST",
+    headers: request.headers,
+    body: Readable.toWeb(request),
+    duplex: "half"
+  });
+  let form;
+  try {
+    form = await webRequest.formData();
+  } catch (cause) {
+    const error = new Error("concept upload must be multipart/form-data");
+    error.statusCode = 422;
+    error.code = "INVALID_PROJECT_INPUT";
+    error.fieldErrors = [{ path: "image", message: "上传内容必须是 multipart/form-data。" }];
+    throw error;
+  }
+  const image = form.get("image");
+  if (!(image instanceof Blob) || image.size === 0) {
+    const error = new Error("concept image is required");
+    error.statusCode = 422;
+    error.code = "INVALID_PROJECT_INPUT";
+    error.fieldErrors = [{ path: "image", message: "请选择一张概念图。" }];
+    throw error;
+  }
+  if (image.size > MAX_CONCEPT_UPLOAD_BYTES) {
+    const error = new Error("concept image must not exceed 8 MB");
+    error.statusCode = 413;
+    error.code = "REQUEST_TOO_LARGE";
+    throw error;
+  }
+  return {
+    role: String(form.get("role") ?? "primary").trim(),
+    unclearRegions: parseUnclearRegions(form.get("unclearRegions")),
+    binary: Buffer.from(await image.arrayBuffer())
+  };
+}
+
 async function parseUpload(request) {
   const contentLength = Number(request.headers["content-length"] ?? 0);
   if (contentLength > MAX_MULTIPART_BYTES) {
@@ -1439,10 +1488,15 @@ export function createCrochetGenServer({
     throw new Error("dataDir is required");
   }
   const jobs = new Map();
+  const creativeProjectStore = createCreativeProjectStore({ dataDir });
   const creativeProjectService = createCreativeProjectService({
-    store: createCreativeProjectStore({ dataDir }),
+    store: creativeProjectStore,
     provider: creativeProvider,
     providerTimeoutMs: creativeProviderTimeoutMs
+  });
+  const conceptAssetService = createConceptAssetService({
+    store: createConceptAssetStore({ dataDir }),
+    projectStore: creativeProjectStore
   });
   return createServer(async (request, response) => {
     try {
@@ -1614,6 +1668,72 @@ export function createCrochetGenServer({
         }
         return;
       }
+      const conceptImageMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})\/image$/
+      );
+      if (request.method === "GET" && conceptImageMatch) {
+        try {
+          const { asset, binary } = await conceptAssetService.getAssetBinary(
+            conceptImageMatch[1],
+            conceptImageMatch[2]
+          );
+          // 内容类型来自服务端嗅探结果；nosniff 阻止浏览器再做二次猜测。
+          send(response, 200, binary, asset.mediaType);
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const conceptSelectionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})\/selection$/
+      );
+      if (request.method === "POST" && conceptSelectionMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "concept selection",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 200, await conceptAssetService.updateSelection(
+            conceptSelectionMatch[1],
+            conceptSelectionMatch[2],
+            input?.status
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const conceptAssetMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})$/
+      );
+      if (request.method === "GET" && conceptAssetMatch) {
+        try {
+          sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const conceptAssetsMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets$/
+      );
+      if (["GET", "POST"].includes(request.method ?? "") && conceptAssetsMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await conceptAssetService.listAssets(conceptAssetsMatch[1]));
+            return;
+          }
+          const upload = await parseConceptUpload(request);
+          sendJson(response, 201, await conceptAssetService.uploadAsset(conceptAssetsMatch[1], upload));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
       const creativeProjectMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})$/);
       if (["GET", "PATCH"].includes(request.method ?? "") && creativeProjectMatch) {
         try {
