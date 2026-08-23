@@ -151,6 +151,14 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="creative-message-status"[^>]*role="status"/);
     assert.match(html, /本地研究模拟器/);
 
+    assert.match(html, /id="part-tasks"/);
+    assert.match(html, /id="part-tasks-prepare"/);
+    assert.match(html, /id="part-tasks-preview"[^>]*hidden/);
+    assert.match(html, /id="part-tasks-create"/);
+    assert.match(html, /id="part-tasks-cancel"/);
+    assert.match(html, /id="part-tasks-list"/);
+    assert.match(html, /id="part-tasks-status"[^>]*role="status"/);
+
     assert.match(html, /id="concept-gallery"/);
     assert.match(html, /id="concept-notice"[^>]*role="status"/);
     assert.match(html, /<label for="concept-upload-input">/);
@@ -253,6 +261,9 @@ test("local web app serves the upload workflow", async () => {
     assert.match(creativeWorkspaceScript, /diffDesignRevisions/);
     assert.match(creativeWorkspaceScript, /\/concept-assets/);
     assert.match(creativeWorkspaceScript, /buildConceptGalleryView/);
+    assert.match(creativeWorkspaceScript, /\/part-tasks/);
+    assert.match(creativeWorkspaceScript, /buildPartTaskView/);
+    assert.match(creativeWorkspaceScript, /buildTaskSubmissionSummary/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);

@@ -530,6 +530,116 @@ export function describeConfirmState(designSpec) {
   };
 }
 
+const PART_TASK_STATUS_LABELS = {
+  draft: { label: "草稿", mark: "○", tone: "neutral" },
+  "awaiting-confirmation": { label: "待确认", mark: "!", tone: "attention" },
+  queued: { label: "已排队", mark: "…", tone: "running" },
+  running: { label: "进行中", mark: "◐", tone: "running" },
+  succeeded: { label: "已完成", mark: "✓", tone: "ready" },
+  failed: { label: "失败", mark: "×", tone: "error" },
+  cancelled: { label: "已取消", mark: "—", tone: "muted" }
+};
+
+const PART_TASK_PROVIDER_LABELS = {
+  "manual-upload": "手工上传本机模型"
+};
+
+// 状态机的镜像。界面只提供合法迁移，不去试探服务端会不会接受。
+const PART_TASK_TRANSITIONS = {
+  draft: ["awaiting-confirmation", "cancelled"],
+  "awaiting-confirmation": ["queued", "draft", "cancelled"],
+  queued: ["running", "failed", "cancelled"],
+  running: ["failed", "cancelled"],
+  succeeded: [],
+  failed: ["draft", "cancelled"],
+  cancelled: ["draft"]
+};
+
+const PART_TASK_ACTION_LABELS = {
+  draft: "退回草稿",
+  "awaiting-confirmation": "准备提交",
+  queued: "确认并排队",
+  running: "标记为进行中",
+  failed: "标记为失败",
+  cancelled: "取消"
+};
+
+export function describePartTaskStatus(status) {
+  return PART_TASK_STATUS_LABELS[status] ?? { label: "未知状态", mark: "?", tone: "neutral" };
+}
+
+export function nextTaskActions(task) {
+  return (PART_TASK_TRANSITIONS[task?.status] ?? []).map((status) => ({
+    status,
+    label: PART_TASK_ACTION_LABELS[status] ?? status
+  }));
+}
+
+export function buildTaskSubmissionSummary({ plan, provider = "manual-upload" } = {}) {
+  const parts = (plan?.parts ?? []).filter((part) => part.construction !== "accessory");
+  const skipped = (plan?.parts ?? []).filter((part) => part.construction === "accessory");
+  return {
+    planLabel: `部件计划修订 ${plan?.revision ?? "?"}`,
+    provider: PART_TASK_PROVIDER_LABELS[provider] ?? provider,
+    // Phase B 只接手工上传，不调用任何付费服务，费用信息必须如实说明。
+    costLabel: "本阶段不产生费用",
+    parts: parts.map((part) => ({
+      id: part.id,
+      name: part.name,
+      quantity: part.quantity,
+      gaugeWarning: part.gaugeWarning ?? null
+    })),
+    skipped: skipped.map((part) => ({ id: part.id, name: part.name })),
+    skippedNotice: skipped.length
+      ? `${skipped.length} 个非钩织辅料不会创建模型任务。`
+      : null
+  };
+}
+
+export function buildPartTaskView({ status, items = [], error = null, plan = null } = {}) {
+  if (!plan || plan.status !== "confirmed") {
+    return { kind: "needs-plan", message: "请先确认一版部件计划，再创建部件任务。" };
+  }
+  if (status === "loading") return { kind: "loading", message: "正在读取部件任务…" };
+  if (status === "failed") {
+    return {
+      kind: "failed",
+      message: `无法读取部件任务：${error instanceof Error ? error.message : String(error)}`,
+      retryable: true
+    };
+  }
+  if (!items.length) {
+    return { kind: "empty", message: "还没有部件任务。为已确认的部件计划创建一批任务即可开始。" };
+  }
+
+  const namesById = new Map((plan.parts ?? []).map((part) => [part.id, part.name]));
+  const decorate = (task) => ({
+    task,
+    // 认不出的部件回退到 id，绝不显示空白让用户猜。
+    partName: namesById.get(task.partId) ?? task.partId,
+    state: describePartTaskStatus(task.status),
+    actions: nextTaskActions(task),
+    canBindModel: ["queued", "running"].includes(task.status)
+  });
+
+  const current = items.filter((task) => task.partPlanRevision === plan.revision).map(decorate);
+  const superseded = items.filter((task) => task.partPlanRevision !== plan.revision).map(decorate);
+  const succeeded = current.filter((item) => item.task.status === "succeeded").length;
+  const failed = current.filter((item) => item.task.status === "failed").length;
+
+  return {
+    kind: "ready",
+    current,
+    superseded,
+    progress: { total: current.length, succeeded, failed, pending: current.length - succeeded - failed },
+    progressLabel: `${current.length} 个部件任务：${succeeded} 个已完成，${failed} 个失败。`,
+    allSucceeded: current.length > 0 && succeeded === current.length,
+    supersededNotice: superseded.length
+      ? `有 ${superseded.length} 个任务属于更早的部件计划修订，已单独归类。`
+      : null
+  };
+}
+
 const CONCEPT_ROLE_LABELS = {
   primary: "主参考图",
   front: "正面视图",
@@ -935,6 +1045,19 @@ export function mountCreativeWorkspace(root = document) {
   const designConfirmMark = root.querySelector("#design-confirm-mark");
   const designConfirmLabel = root.querySelector("#design-confirm-label");
   const designConfirmDetail = root.querySelector("#design-confirm-detail");
+  const partTasks = root.querySelector("#part-tasks");
+  const partTasksProgress = root.querySelector("#part-tasks-progress");
+  const partTasksNotice = root.querySelector("#part-tasks-notice");
+  const partTasksActions = root.querySelector("#part-tasks-actions");
+  const partTasksPrepare = root.querySelector("#part-tasks-prepare");
+  const partTasksRefresh = root.querySelector("#part-tasks-refresh");
+  const partTasksPreview = root.querySelector("#part-tasks-preview");
+  const partTasksSummary = root.querySelector("#part-tasks-summary");
+  const partTasksSkipped = root.querySelector("#part-tasks-skipped");
+  const partTasksCreate = root.querySelector("#part-tasks-create");
+  const partTasksCancel = root.querySelector("#part-tasks-cancel");
+  const partTasksList = root.querySelector("#part-tasks-list");
+  const partTasksStatus = root.querySelector("#part-tasks-status");
   const conceptGallery = root.querySelector("#concept-gallery");
   const conceptNotice = root.querySelector("#concept-notice");
   const conceptActions = root.querySelector("#concept-actions");
@@ -1000,6 +1123,9 @@ export function mountCreativeWorkspace(root = document) {
   let draftParts = [];
   let draftPalette = [];
   let partsSaving = false;
+  let partTaskState = { status: "loading", items: [], error: null };
+  let confirmedPlan = null;
+  let partTaskBusy = false;
   let conceptState = { status: "loading", items: [], error: null };
   let conceptBusy = false;
   let revisionItems = [];
@@ -1435,6 +1561,7 @@ export function mountCreativeWorkspace(root = document) {
     renderProjectOverview();
     renderRevisionHistory();
     renderConceptGallery();
+    renderPartTasks();
   }
 
   function syncDesignActionState() {
@@ -1587,6 +1714,333 @@ export function mountCreativeWorkspace(root = document) {
       designSaving = false;
       if (designConfirmApply) designConfirmApply.disabled = false;
       syncDesignActionState();
+    }
+  }
+
+  function setPartTaskStatus(message, isError = false) {
+    if (!partTasksStatus) return;
+    partTasksStatus.textContent = message;
+    partTasksStatus.classList.toggle("error", isError);
+  }
+
+  function partTasksReadOnly() {
+    return !activeProject || activeProject.status === "archived";
+  }
+
+  async function loadPartTasks() {
+    if (!activeProject) {
+      partTaskState = { status: "ready", items: [], error: null };
+      confirmedPlan = null;
+      renderPartTasks();
+      return;
+    }
+    partTaskState = { status: "loading", items: [], error: null };
+    renderPartTasks();
+    // 先看有没有修订，再取计划本身。直接 GET /part-plan 在没有计划时会 404，
+    // 那是一次预期内的失败请求，会在浏览器控制台留下无法解释的错误。
+    confirmedPlan = null;
+    try {
+      const revisions = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/part-plan/revisions`,
+        { cache: "no-store" }
+      ));
+      if (revisions.total > 0) {
+        confirmedPlan = await creativeJson(await fetch(
+          `/api/creative-projects/${activeProject.id}/part-plan`,
+          { cache: "no-store" }
+        ));
+      }
+    } catch {
+      confirmedPlan = null;
+    }
+    try {
+      const body = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/part-tasks`,
+        { cache: "no-store" }
+      ));
+      partTaskState = { status: "ready", items: body.items ?? [], error: null };
+    } catch (error) {
+      partTaskState = { status: "failed", items: [], error };
+    }
+    renderPartTasks();
+  }
+
+  function renderPartTasks() {
+    if (!partTasks || !partTasksList) return;
+    partTasks.hidden = !activeProject;
+    if (!activeProject) return;
+
+    const view = buildPartTaskView({ ...partTaskState, plan: confirmedPlan });
+    partTasksList.dataset.state = view.kind;
+
+    const readOnly = partTasksReadOnly() || view.kind === "needs-plan";
+    if (partTasksActions) partTasksActions.hidden = readOnly;
+    if (partTasksPrepare) partTasksPrepare.disabled = readOnly || partTaskBusy;
+    if (partTasksRefresh) partTasksRefresh.disabled = !activeProject || partTaskBusy;
+
+    if (partTasksProgress) partTasksProgress.textContent = view.progress ? `${view.progress.succeeded} / ${view.progress.total}` : "";
+    if (partTasksNotice) {
+      const notices = [
+        view.kind === "needs-plan" ? view.message : null,
+        view.supersededNotice ?? null
+      ].filter(Boolean);
+      partTasksNotice.textContent = notices.join(" ");
+      partTasksNotice.hidden = notices.length === 0;
+    }
+
+    if (view.kind !== "ready") {
+      const nodes = [emptyLine(view.message, view.kind === "failed")];
+      if (view.retryable) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "creative-retry";
+        retry.textContent = "重试读取";
+        retry.addEventListener("click", () => void loadPartTasks());
+        nodes.push(retry);
+      }
+      partTasksList.replaceChildren(...nodes);
+      return;
+    }
+
+    const nodes = [];
+    const progress = document.createElement("p");
+    progress.className = "part-tasks-progress-line";
+    progress.textContent = view.progressLabel;
+    nodes.push(progress);
+    for (const entry of view.current) nodes.push(buildPartTaskCard(entry));
+    if (view.superseded.length) {
+      const heading = document.createElement("h4");
+      heading.className = "concept-group-title";
+      heading.textContent = `属于更早计划修订（${view.superseded.length}）`;
+      nodes.push(heading);
+      for (const entry of view.superseded) nodes.push(buildPartTaskCard(entry, { readOnly: true }));
+    }
+    partTasksList.replaceChildren(...nodes);
+  }
+
+  function buildPartTaskCard(entry, { readOnly = false } = {}) {
+    const { task, partName, state, actions, canBindModel } = entry;
+    const card = document.createElement("article");
+    card.className = "part-task-card";
+    card.dataset.taskId = task.id;
+    card.dataset.status = task.status;
+
+    const heading = document.createElement("div");
+    heading.className = "part-task-heading";
+    const name = document.createElement("strong");
+    name.textContent = partName;
+    const badge = document.createElement("span");
+    badge.className = "part-task-state";
+    badge.dataset.tone = state.tone;
+    // 文字标签是主要信息，符号和颜色只是辅助。
+    badge.textContent = `${state.mark} ${state.label}`;
+    heading.append(name, badge);
+
+    const meta = document.createElement("p");
+    meta.className = "part-task-meta";
+    meta.textContent = `计划修订 ${task.partPlanRevision} · ${task.provider === "manual-upload" ? "手工上传本机模型" : task.provider} · 费用 ${task.cost.amount}`;
+
+    const nodes = [heading, meta];
+
+    if (task.modelJobId) {
+      const model = document.createElement("p");
+      model.className = "part-task-model";
+      model.textContent = `已绑定本机结果 ${task.modelJobId}`;
+      nodes.push(model);
+    }
+    if (task.error) {
+      const failure = document.createElement("p");
+      failure.className = "part-task-error";
+      failure.textContent = `${task.error.code}：${task.error.message}`;
+      nodes.push(failure);
+    }
+
+    const disabled = readOnly || partTasksReadOnly() || partTaskBusy;
+    const actionRow = document.createElement("div");
+    actionRow.className = "part-task-actions";
+    for (const action of actions) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "part-task-action";
+      button.textContent = action.label;
+      button.disabled = disabled;
+      button.setAttribute("aria-label", `${action.label}：${partName}`);
+      button.addEventListener("click", () => void changeTaskStatus(task.id, action.status, partName));
+      actionRow.append(button);
+    }
+    if (canBindModel) {
+      const bind = document.createElement("button");
+      bind.type = "button";
+      bind.className = "part-task-bind";
+      bind.textContent = "绑定本机模型…";
+      bind.disabled = disabled;
+      bind.setAttribute("aria-label", `绑定本机模型：${partName}`);
+      bind.addEventListener("click", () => void openModelPicker(card, task, partName));
+      actionRow.append(bind);
+    }
+    if (actionRow.childElementCount) nodes.push(actionRow);
+
+    card.append(...nodes);
+    return card;
+  }
+
+  // 手工上传兜底：从本机历史结果里挑一个已成功的绑定。
+  async function openModelPicker(card, task, partName) {
+    if (card.querySelector(".part-task-picker")) return;
+    const picker = document.createElement("div");
+    picker.className = "part-task-picker";
+    const label = document.createElement("label");
+    const selectId = `part-task-job-${task.id}`;
+    label.htmlFor = selectId;
+    label.textContent = `为「${partName}」选择本机生成结果`;
+    const select = document.createElement("select");
+    select.id = selectId;
+    const status = document.createElement("p");
+    status.className = "part-task-picker-status";
+    status.textContent = "正在读取本机历史…";
+    picker.append(label, select, status);
+    card.append(picker);
+
+    let jobs = [];
+    try {
+      const history = await creativeJson(await fetch("/api/jobs", { cache: "no-store" }));
+      jobs = (history.items ?? []).filter((job) => job.status === "succeeded");
+    } catch (error) {
+      status.textContent = `无法读取本机历史：${messageOf(error)}`;
+      return;
+    }
+    if (!jobs.length) {
+      status.textContent = "本机还没有成功的生成结果。请先在「生成部件」里上传并生成一个模型。";
+      return;
+    }
+    status.textContent = "只列出已成功的结果；失败或仍在生成的结果不能绑定。";
+    select.replaceChildren(...jobs.map((job) => {
+      const option = document.createElement("option");
+      option.value = job.id;
+      option.textContent = `${job.fileName} · ${job.createdAt}`;
+      return option;
+    }));
+
+    const confirm = document.createElement("button");
+    confirm.type = "button";
+    confirm.className = "part-task-action";
+    confirm.textContent = "绑定";
+    confirm.addEventListener("click", () => void bindModel(task.id, select.value, partName));
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "part-task-action";
+    cancel.textContent = "取消";
+    cancel.addEventListener("click", () => picker.remove());
+    const row = document.createElement("div");
+    row.className = "part-task-actions";
+    row.append(confirm, cancel);
+    picker.append(row);
+  }
+
+  async function bindModel(taskId, modelJobId, partName) {
+    if (!activeProject || partTaskBusy) return;
+    partTaskBusy = true;
+    setPartTaskStatus(`正在为「${partName}」绑定本机模型…`);
+    try {
+      await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/part-tasks/${taskId}/model`,
+        {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ modelJobId })
+        }
+      ));
+      setPartTaskStatus(`「${partName}」已绑定本机模型。`);
+      await loadPartTasks();
+    } catch (error) {
+      // 单件失败只影响这一件，其他部件任务保持原样。
+      setPartTaskStatus(`「${partName}」绑定失败：${messageOf(error)}`, true);
+    } finally {
+      partTaskBusy = false;
+      renderPartTasks();
+    }
+  }
+
+  async function changeTaskStatus(taskId, status, partName) {
+    if (!activeProject || partTaskBusy) return;
+    const payload = { status };
+    if (status === "failed") {
+      payload.error = { code: "MANUAL_REVIEW_REJECTED", message: `「${partName}」被人工标记为失败。` };
+    }
+    partTaskBusy = true;
+    setPartTaskStatus(`正在更新「${partName}」的状态…`);
+    try {
+      await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/part-tasks/${taskId}/status`,
+        {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload)
+        }
+      ));
+      setPartTaskStatus(`「${partName}」的状态已更新。`);
+      await loadPartTasks();
+    } catch (error) {
+      setPartTaskStatus(`「${partName}」更新失败：${messageOf(error)}`, true);
+    } finally {
+      partTaskBusy = false;
+      renderPartTasks();
+    }
+  }
+
+  // 创建任务前先把输入、部件、服务商和费用摆出来由用户确认（PRD V2-FR-05）。
+  function preparePartTasks() {
+    if (!confirmedPlan || !partTasksPreview || !partTasksSummary) return;
+    const summary = buildTaskSubmissionSummary({ plan: confirmedPlan, provider: "manual-upload" });
+    const rows = [
+      ["输入", summary.planLabel],
+      ["服务商", summary.provider],
+      ["费用", summary.costLabel],
+      ["将创建", `${summary.parts.length} 个部件任务`],
+      ...summary.parts.map((part) => [part.name, `×${part.quantity}${part.gaugeWarning ? " · 有 gauge 警告" : ""}`])
+    ];
+    const nodes = [];
+    for (const [term, detail] of rows) {
+      const dt = document.createElement("dt");
+      dt.textContent = term;
+      const dd = document.createElement("dd");
+      dd.textContent = detail;
+      nodes.push(dt, dd);
+    }
+    partTasksSummary.replaceChildren(...nodes);
+    if (partTasksSkipped) partTasksSkipped.textContent = summary.skippedNotice ?? "";
+    partTasksPreview.hidden = false;
+    partTasksCreate?.focus();
+  }
+
+  async function createPartTasks() {
+    if (!activeProject || partTaskBusy) return;
+    partTaskBusy = true;
+    if (partTasksCreate) partTasksCreate.disabled = true;
+    setPartTaskStatus("正在创建部件任务…");
+    try {
+      const body = await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/part-tasks`,
+        {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ provider: "manual-upload" })
+        }
+      ));
+      if (partTasksPreview) partTasksPreview.hidden = true;
+      setPartTaskStatus(body.created === 0
+        ? "这批任务此前已创建过，没有新建任何任务。"
+        : `已创建 ${body.created} 个部件任务。`);
+      await loadPartTasks();
+    } catch (error) {
+      setPartTaskStatus(`${messageOf(error)} ${describeRecovery(error).advice}`, true);
+    } finally {
+      partTaskBusy = false;
+      if (partTasksCreate) partTasksCreate.disabled = false;
+      renderPartTasks();
     }
   }
 
@@ -2489,6 +2943,7 @@ export function mountCreativeWorkspace(root = document) {
       renderDesignEditor();
       await loadRevisionHistory();
       await loadConceptAssets();
+      await loadPartTasks();
       await loadMessages();
       return project;
     } catch (error) {
@@ -2588,6 +3043,14 @@ export function mountCreativeWorkspace(root = document) {
 
   messageInput?.addEventListener("input", updateMessageCount);
 
+  partTasksPrepare?.addEventListener("click", preparePartTasks);
+  partTasksRefresh?.addEventListener("click", () => void loadPartTasks());
+  partTasksCreate?.addEventListener("click", () => void createPartTasks());
+  partTasksCancel?.addEventListener("click", () => {
+    if (partTasksPreview) partTasksPreview.hidden = true;
+    setPartTaskStatus("已取消，没有创建任何任务。");
+    partTasksPrepare?.focus();
+  });
   conceptUploadForm?.addEventListener("submit", uploadConceptAsset);
   conceptGenerate?.addEventListener("click", () => void generateConceptAssets());
   revisionCompareRun?.addEventListener("click", () => void compareRevisions());

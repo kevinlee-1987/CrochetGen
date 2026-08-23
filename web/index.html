@@ -319,6 +319,32 @@
           </div>
           <p id="parts-status" class="project-status" role="status" aria-live="polite"></p>
         </div>
+
+        <section id="part-tasks" class="part-tasks" aria-labelledby="part-tasks-title">
+          <div class="parts-section-heading">
+            <h3 id="part-tasks-title">部件任务</h3>
+            <span id="part-tasks-progress" class="parts-count"></span>
+          </div>
+          <p id="part-tasks-notice" class="concept-notice" role="status" aria-live="polite" hidden></p>
+
+          <div id="part-tasks-actions" class="design-actions" hidden>
+            <button id="part-tasks-prepare" type="button">创建部件任务…</button>
+            <button id="part-tasks-refresh" type="button">刷新任务</button>
+          </div>
+
+          <div id="part-tasks-preview" class="design-confirm-preview" hidden>
+            <h4 id="part-tasks-preview-title">创建前请核对</h4>
+            <dl id="part-tasks-summary" class="design-confirm-summary"></dl>
+            <p id="part-tasks-skipped" class="design-confirm-lock"></p>
+            <div class="design-actions">
+              <button id="part-tasks-create" type="button">确认并创建</button>
+              <button id="part-tasks-cancel" type="button">取消</button>
+            </div>
+          </div>
+
+          <div id="part-tasks-list" class="part-tasks-list" data-state="loading" aria-live="polite"></div>
+          <p id="part-tasks-status" class="project-status" role="status" aria-live="polite"></p>
+        </section>
       </div>
     </section>
 

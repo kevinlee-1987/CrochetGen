@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildPartTaskView,
+  buildTaskSubmissionSummary,
+  describePartTaskStatus,
+  nextTaskActions,
   buildConceptGalleryView,
   describeConceptRole,
   describeConceptSource,
@@ -943,4 +947,150 @@ test("assets belonging to an older design revision are treated as stale, not sho
   assert.deepEqual(view.candidates.map((item) => item.id), ["new"]);
   assert.deepEqual(view.stale.map((item) => item.id), ["old"]);
   assert.match(view.staleNotice, /设计/);
+});
+
+function partTask(overrides = {}) {
+  return {
+    id: "tttttttt-tttt-4ttt-8ttt-tttttttttttt",
+    projectId: "11111111-1111-4111-8111-111111111111",
+    partPlanRevision: 2,
+    partId: "body",
+    idempotencyKey: "a".repeat(64),
+    status: "draft",
+    provider: "manual-upload",
+    modelJobId: null,
+    cost: { currency: null, amount: 0, estimated: false },
+    error: null,
+    createdAt: "2026-08-23T10:00:00.000Z",
+    updatedAt: "2026-08-23T10:00:00.000Z",
+    ...overrides
+  };
+}
+
+const TASK_PLAN = {
+  revision: 2,
+  status: "confirmed",
+  parts: [
+    { id: "body", name: "身体", quantity: 1, construction: "crochet", gaugeWarning: null },
+    { id: "arm", name: "手臂", quantity: 2, construction: "crochet", gaugeWarning: null },
+    { id: "eyes", name: "安全眼", quantity: 2, construction: "accessory", gaugeWarning: null }
+  ]
+};
+
+test("every part task status has a distinct label and mark, not colour alone", () => {
+  const statuses = ["draft", "awaiting-confirmation", "queued", "running", "succeeded", "failed", "cancelled"];
+  const described = statuses.map((status) => describePartTaskStatus(status));
+  assert.equal(new Set(described.map((item) => item.label)).size, statuses.length);
+  assert.equal(new Set(described.map((item) => item.mark)).size >= 5, true);
+  assert.ok(described.every((item) => item.label.length > 0 && item.mark.length > 0));
+  assert.equal(describePartTaskStatus("nonsense").label, "未知状态");
+});
+
+test("the task view needs a confirmed plan before anything else", () => {
+  const view = buildPartTaskView({ status: "ready", items: [], plan: null });
+  assert.equal(view.kind, "needs-plan");
+  assert.match(view.message, /确认/);
+
+  const draftPlan = buildPartTaskView({ status: "ready", items: [], plan: { ...TASK_PLAN, status: "draft" } });
+  assert.equal(draftPlan.kind, "needs-plan");
+});
+
+test("the task view separates loading, failure and empty states", () => {
+  assert.equal(buildPartTaskView({ status: "loading", plan: TASK_PLAN }).kind, "loading");
+
+  const failed = buildPartTaskView({ status: "failed", error: "HTTP 500", plan: TASK_PLAN });
+  assert.equal(failed.kind, "failed");
+  assert.equal(failed.retryable, true);
+
+  const empty = buildPartTaskView({ status: "ready", items: [], plan: TASK_PLAN });
+  assert.equal(empty.kind, "empty");
+  assert.match(empty.message, /创建/);
+});
+
+test("tasks are shown with their part name and grouped progress, ignoring older plan revisions", () => {
+  const view = buildPartTaskView({
+    status: "ready",
+    plan: TASK_PLAN,
+    items: [
+      partTask({ id: "a", partId: "body", status: "succeeded", modelJobId: "job-1" }),
+      partTask({ id: "b", partId: "arm", status: "failed", error: { code: "X", message: "拓扑不通过。" } }),
+      partTask({ id: "old", partId: "body", partPlanRevision: 1, status: "succeeded", modelJobId: "job-0" })
+    ]
+  });
+
+  assert.equal(view.kind, "ready");
+  assert.deepEqual(view.current.map((item) => item.task.id), ["a", "b"]);
+  assert.deepEqual(view.current.map((item) => item.partName), ["身体", "手臂"]);
+  assert.deepEqual(view.superseded.map((item) => item.task.id), ["old"]);
+  assert.deepEqual(view.progress, { total: 2, succeeded: 1, failed: 1, pending: 0 });
+  assert.match(view.supersededNotice, /更早/);
+});
+
+test("a task whose part no longer exists still shows something usable", () => {
+  const view = buildPartTaskView({
+    status: "ready",
+    plan: TASK_PLAN,
+    items: [partTask({ id: "ghost", partId: "tail" })]
+  });
+  assert.equal(view.current[0].partName, "tail", "认不出的部件回退到 id，而不是显示空白");
+});
+
+test("one failing part does not mark the whole batch as failed", () => {
+  const view = buildPartTaskView({
+    status: "ready",
+    plan: TASK_PLAN,
+    items: [
+      partTask({ id: "a", partId: "body", status: "succeeded", modelJobId: "job-1" }),
+      partTask({ id: "b", partId: "arm", status: "failed", error: { code: "X", message: "拓扑不通过。" } })
+    ]
+  });
+  assert.equal(view.progress.succeeded, 1);
+  assert.equal(view.progress.failed, 1);
+  assert.equal(view.allSucceeded, false);
+  assert.match(view.progressLabel, /1/);
+});
+
+test("the pre-submit summary states inputs, parts, provider and cost before anything is created", () => {
+  const summary = buildTaskSubmissionSummary({ plan: TASK_PLAN, provider: "manual-upload" });
+
+  assert.equal(summary.provider, "手工上传本机模型");
+  assert.equal(summary.costLabel, "本阶段不产生费用");
+  assert.equal(summary.planLabel, "部件计划修订 2");
+  assert.deepEqual(summary.parts.map((part) => part.name), ["身体", "手臂"]);
+  assert.equal(summary.skipped.length, 1, "非钩织辅料不创建任务");
+  assert.equal(summary.skipped[0].name, "安全眼");
+  assert.match(summary.skippedNotice, /辅料/);
+});
+
+test("the available actions follow the state machine, never offering an illegal move", () => {
+  assert.deepEqual(nextTaskActions(partTask({ status: "draft" })).map((action) => action.status),
+    ["awaiting-confirmation", "cancelled"]);
+  assert.deepEqual(nextTaskActions(partTask({ status: "awaiting-confirmation" })).map((action) => action.status),
+    ["queued", "draft", "cancelled"]);
+  assert.deepEqual(nextTaskActions(partTask({ status: "succeeded", modelJobId: "job-1" })), [],
+    "已成功的任务不提供任何改状态的动作");
+  assert.ok(nextTaskActions(partTask({ status: "failed", error: { code: "X", message: "y" } }))
+    .some((action) => action.status === "draft"));
+  assert.ok(nextTaskActions(partTask({ status: "queued" })).every((action) => action.label.length > 0));
+});
+
+test("only a queued or running task offers model binding", () => {
+  assert.equal(buildPartTaskView({
+    status: "ready",
+    plan: TASK_PLAN,
+    items: [partTask({ status: "queued" })]
+  }).current[0].canBindModel, true);
+
+  for (const status of ["draft", "awaiting-confirmation", "succeeded", "failed", "cancelled"]) {
+    const task = status === "succeeded"
+      ? partTask({ status, modelJobId: "job-1" })
+      : status === "failed"
+        ? partTask({ status, error: { code: "X", message: "y" } })
+        : partTask({ status });
+    assert.equal(
+      buildPartTaskView({ status: "ready", plan: TASK_PLAN, items: [task] }).current[0].canBindModel,
+      false,
+      status
+    );
+  }
 });
