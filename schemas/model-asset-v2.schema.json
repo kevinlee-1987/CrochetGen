@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crochetgen.local/schemas/model-asset-v2.schema.json",
+  "title": "CrochetGen ModelAsset v2",
+  "description": "The result of normalizing one uploaded model into per-part crochetable assets. The original file and the normalized STL products are stored by the repository layer and referenced here by hash.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "projectId",
+    "revision",
+    "partPlanRevision",
+    "source",
+    "originalFormat",
+    "originalName",
+    "originalSha256",
+    "byteLength",
+    "normalizer",
+    "manifest",
+    "parts",
+    "confirmedAt",
+    "createdAt"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "2.0.0" },
+    "id": { "type": "string", "format": "uuid" },
+    "projectId": { "type": "string", "format": "uuid" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "partPlanRevision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The confirmed PartPlan revision this model was normalized against."
+    },
+    "source": {
+      "enum": ["user-upload"],
+      "description": "Phase C ships no real 3D provider, so manual upload is the only source."
+    },
+    "originalFormat": {
+      "enum": ["glb", "gltf", "obj", "stl"],
+      "description": "FBX is deliberately absent: Phase C normalizes in pure JS with zero external dependencies, so no Blender-class converter is available. See ADR-004."
+    },
+    "originalName": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "originalSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+    "byteLength": { "type": "integer", "minimum": 1 },
+    "normalizer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "description": "Required for traceability: without the normalizer version the products cannot be reproduced.",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 60 }
+      }
+    },
+    "manifest": { "$ref": "#/$defs/manifest" },
+    "parts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 24,
+      "description": "One entry per split part. A model that yields no part is an error, not an empty result.",
+      "items": { "$ref": "#/$defs/part" }
+    },
+    "confirmedAt": {
+      "oneOf": [{ "type": "null" }, { "type": "string", "format": "date-time" }],
+      "description": "Set once the user has reviewed the before/after comparison. Unconfirmed assets must not enter the pattern flow."
+    },
+    "createdAt": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "transform": {
+      "type": "array",
+      "minItems": 16,
+      "maxItems": 16,
+      "items": { "type": "number" },
+      "description": "Flattened world transform, column-major, as produced by collapsing the glTF node hierarchy."
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceUnit", "unitScaleToMm", "upAxis", "objects", "materials", "unmapped"],
+      "properties": {
+        "sourceUnit": {
+          "enum": ["meter", "centimeter", "millimeter", "unknown"],
+          "description": "glTF declares metres, but exporters disagree. When this is unknown the system must not fall back to a default; the user has to state the unit before any pattern is generated."
+        },
+        "unitScaleToMm": {
+          "oneOf": [{ "type": "null" }, { "type": "number", "exclusiveMinimum": 0 }],
+          "description": "Derived from sourceUnit, never entered independently. Must be null exactly when sourceUnit is unknown."
+        },
+        "upAxis": { "enum": ["y", "z"] },
+        "objects": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "meshIndex", "primitiveCount", "materialSlots", "triangleCount", "worldTransform"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "meshIndex": { "type": "integer", "minimum": 0 },
+              "primitiveCount": { "type": "integer", "minimum": 1 },
+              "materialSlots": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "triangleCount": { "type": "integer", "minimum": 1 },
+              "worldTransform": { "$ref": "#/$defs/transform" }
+            }
+          }
+        },
+        "materials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "baseColorHex", "mappedPaletteId"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "baseColorHex": {
+                "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }],
+                "description": "Null when no colour could be read. A default colour must never be substituted."
+              },
+              "mappedPaletteId": {
+                "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" }],
+                "description": "Null when the material could not be matched to a DesignSpec palette entry."
+              }
+            }
+          }
+        },
+        "unmapped": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["objects", "materials"],
+          "description": "Required. May be empty, but omitting it would amount to claiming everything was recognised when it was not.",
+          "properties": {
+            "objects": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "materials": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          }
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "reasons", "preflightVersion"],
+      "description": "The crochetability verdict from V2-FR-07. Only generatable may enter the pattern flow.",
+      "properties": {
+        "outcome": {
+          "enum": ["generatable", "repair-and-recheck", "resplit", "regenerate", "unsupported"]
+        },
+        "reasons": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "description": "Must be non-empty for every outcome other than generatable, and empty for generatable. Saying only \"unsupported\" leaves the user guessing."
+        },
+        "preflightVersion": { "type": "string", "minLength": 1 }
+      }
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "objectName",
+        "partId",
+        "normalizedSha256",
+        "triangleCount",
+        "boundingBoxMm",
+        "worldTransform",
+        "gate"
+      ],
+      "properties": {
+        "objectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Must appear in manifest.objects and must be unique within the asset."
+        },
+        "partId": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" }],
+          "description": "The PartPlan part this object maps to. Null when no mapping could be established; the system must never guess one."
+        },
+        "normalizedSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+        "triangleCount": { "type": "integer", "minimum": 1 },
+        "boundingBoxMm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "z"],
+          "properties": {
+            "x": { "type": "number", "exclusiveMinimum": 0 },
+            "y": { "type": "number", "exclusiveMinimum": 0 },
+            "z": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "worldTransform": { "$ref": "#/$defs/transform" },
+        "gate": { "$ref": "#/$defs/gate" }
+      }
+    }
+  }
+}
