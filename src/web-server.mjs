@@ -1560,12 +1560,25 @@ export function createCrochetGenServer({
     store: creativeProjectStore,
     conceptStore: conceptAssetStore
   });
+  const modelAssetStore = createModelAssetStore({ dataDir });
   const partTaskService = createPartTaskService({
     store: creativeProjectStore,
     partPlanService,
-    lookupJob: (jobId) => resolveJob(jobs, dataDir, jobId)
+    lookupJob: (jobId) => resolveJob(jobs, dataDir, jobId),
+    modelAssetStore,
+    // 走的是和手工上传完全相同的 createJob，不另开一条更宽松的通道。
+    submitPatternJob: ({ stl, fileName, parameters }) => createJob({
+      dataDir,
+      jobs,
+      generationEnv,
+      upload: {
+        model: new Blob([stl], { type: "model/stl" }),
+        format: "stl",
+        trialProfileId: null,
+        parameters
+      }
+    })
   });
-  const modelAssetStore = createModelAssetStore({ dataDir });
   const modelAssetService = createModelAssetService({
     store: modelAssetStore,
     projectStore: creativeProjectStore,
@@ -1904,6 +1917,43 @@ export function createCrochetGenServer({
       if (request.method === "GET" && conceptAssetMatch) {
         try {
           sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partTaskPatternSyncMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/pattern\/sync$/
+      );
+      if (request.method === "POST" && partTaskPatternSyncMatch) {
+        try {
+          sendJson(response, 200, await partTaskService.syncPattern(
+            partTaskPatternSyncMatch[1],
+            partTaskPatternSyncMatch[2]
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partTaskPatternMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/pattern$/
+      );
+      if (request.method === "POST" && partTaskPatternMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "pattern submission",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          const { task, created } = await partTaskService.submitPattern(
+            partTaskPatternMatch[1],
+            partTaskPatternMatch[2],
+            input ?? {}
+          );
+          // 202 表示"已排队"，200 表示"重放了已有的那一个"。
+          sendJson(response, created ? 202 : 200, task);
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

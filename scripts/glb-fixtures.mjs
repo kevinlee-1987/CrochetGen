@@ -43,6 +43,57 @@ export function boxMesh({ size = [1, 1, 1], center = [0, 0, 0] } = {}) {
   return { positions: corners, indices: faces.flat() };
 }
 
+const SPHERE_LONGITUDES = 24;
+const SPHERE_LATITUDES = 16;
+
+/**
+ * UV 球，与 benchmarks/models 里那批基准模型同构。
+ * 长方体过不了 remesher 的主轴切片检查，所以真正要跑通图解的夹具必须是球形。
+ * 两极各用一个顶点，避免退化三角形。
+ */
+export function sphereMesh({ radius = [1, 1, 1] } = {}) {
+  // 极点放在 Z 轴上，与 benchmarks/models 里那批已知可生成的球完全同构。
+  const at = (phi, theta) => [
+    radius[0] * Math.sin(phi) * Math.cos(theta),
+    radius[1] * Math.sin(phi) * Math.sin(theta),
+    radius[2] * Math.cos(phi)
+  ];
+
+  const positions = [at(0, 0)];
+  const rings = [];
+  for (let latitude = 1; latitude < SPHERE_LATITUDES; latitude += 1) {
+    const ring = [];
+    const phi = Math.PI * latitude / SPHERE_LATITUDES;
+    for (let longitude = 0; longitude < SPHERE_LONGITUDES; longitude += 1) {
+      const theta = 2 * Math.PI * longitude / SPHERE_LONGITUDES;
+      ring.push(positions.push(at(phi, theta)) - 1);
+    }
+    rings.push(ring);
+  }
+  const bottom = positions.push(at(Math.PI, 0)) - 1;
+
+  const faces = [];
+  for (let longitude = 0; longitude < SPHERE_LONGITUDES; longitude += 1) {
+    const next = (longitude + 1) % SPHERE_LONGITUDES;
+    faces.push([0, rings[0][longitude], rings[0][next]]);
+  }
+  for (let index = 0; index < rings.length - 1; index += 1) {
+    const upper = rings[index];
+    const lower = rings[index + 1];
+    for (let longitude = 0; longitude < SPHERE_LONGITUDES; longitude += 1) {
+      const next = (longitude + 1) % SPHERE_LONGITUDES;
+      faces.push([upper[longitude], lower[longitude], lower[next]]);
+      faces.push([upper[longitude], lower[next], upper[next]]);
+    }
+  }
+  const lastRing = rings.at(-1);
+  for (let longitude = 0; longitude < SPHERE_LONGITUDES; longitude += 1) {
+    const next = (longitude + 1) % SPHERE_LONGITUDES;
+    faces.push([bottom, lastRing[next], lastRing[longitude]]);
+  }
+  return { positions, indices: faces.flat() };
+}
+
 /** 两个互不相连的长方体放在同一个 mesh 里：门禁应当判 resplit。 */
 export function twoShellMesh() {
   const left = boxMesh({ size: [1, 1, 1], center: [-2, 0, 0] });
@@ -277,6 +328,15 @@ export const FIXTURES = {
     spec: {
       objects: [{ name: "Cube.001", ...boxMesh(), materialIndex: 0 }],
       materials: [{ name: "Material.003" }]
+    }
+  },
+  // 球形身体：唯一一个能真正走完既有图解引擎的夹具。
+  // 长方体过不了主轴切片检查，所以贯通测试必须用它。
+  "sphere-body": {
+    extension: "glb",
+    spec: {
+      objects: [{ name: "Body", ...sphereMesh({ radius: [0.03, 0.03, 0.03] }), materialIndex: 0 }],
+      materials: [ORANGE]
     }
   },
   // 内嵌 base64 buffer 的 .gltf 文本这条路径。

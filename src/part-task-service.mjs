@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { buildPartTask, canTransition, deriveIdempotencyKey, validatePartTask } from "./part-task.mjs";
 import { partTaskInvalidation } from "./invalidation.mjs";
+import { isReadyForPattern } from "./model-asset.mjs";
 
 export class PartTaskServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -17,6 +18,8 @@ export function createPartTaskService({
   store,
   partPlanService,
   lookupJob = null,
+  modelAssetStore = null,
+  submitPatternJob = null,
   now = () => new Date().toISOString(),
   idFactory = randomUUID
 }) {
@@ -80,6 +83,11 @@ export function createPartTaskService({
         })
       });
     }
+    return annotated;
+  };
+
+  const annotateOne = async (projectId, task) => {
+    const [annotated] = await annotateTasks(projectId, [task]);
     return annotated;
   };
 
@@ -178,6 +186,15 @@ export function createPartTaskService({
           });
         }
         const current = await store.readPartTask(projectId, taskId);
+        // 两条来源互斥。校验器最后也会拦住，但那时报的是"字段无效"，
+        // 用户读不出真正的原因，所以在这里就说清楚。
+        if (current.modelAssetId) {
+          throw new PartTaskServiceError(
+            "AMBIGUOUS_MODEL_SOURCE",
+            "这个部件任务的模型来自标准化产物，不能再手工绑定另一个结果。",
+            { statusCode: 409 }
+          );
+        }
         if (!canTransition(current.status, "succeeded")) {
           throw new PartTaskServiceError(
             "INVALID_TASK_TRANSITION",
@@ -206,6 +223,177 @@ export function createPartTaskService({
           error: null,
           updatedAt: now()
         });
+      });
+    },
+
+    /**
+     * 把一个通过门禁的标准化部件送进既有图解流程。
+     *
+     * 走的是和手工上传完全相同的那条路：同一个 createJob、同一套参数。
+     * 目标尺寸和方向来自部件计划，实测 gauge 必须由用户提供——
+     * 那是他手里线材和钩针的实测值，系统没有任何依据替他填。
+     */
+    async submitPattern(projectId, taskId, input) {
+      return withProjectWriteLock(projectId, async () => {
+        await requireWritableProject(projectId);
+        if (typeof submitPatternJob !== "function" || !modelAssetStore) {
+          throw new PartTaskServiceError("PATTERN_SUBMISSION_UNAVAILABLE", "当前无法提交图解任务。", {
+            statusCode: 503
+          });
+        }
+        const current = await store.readPartTask(projectId, taskId);
+
+        // 已经提交过就重放，不排第二个任务：一次重复点击不该多跑一遍引擎。
+        if (current.patternJobId) {
+          return { task: await annotateOne(projectId, current), created: false };
+        }
+        if (current.modelJobId) {
+          throw new PartTaskServiceError(
+            "AMBIGUOUS_MODEL_SOURCE",
+            "这个部件任务已经手工绑定了本机结果，不能再走标准化这条路。",
+            { statusCode: 409 }
+          );
+        }
+        if (!canTransition(current.status, "running")) {
+          throw new PartTaskServiceError(
+            "INVALID_TASK_TRANSITION",
+            `部件任务处于「${current.status}」，不能提交图解。`,
+            { statusCode: 409 }
+          );
+        }
+
+        const fieldErrors = [];
+        const gauge = {};
+        for (const field of ["stitchesPer10cm", "roundsPer10cm"]) {
+          const value = input?.[field];
+          if (!Number.isFinite(value) || value < 1 || value > 1000) {
+            fieldErrors.push({
+              path: field,
+              message: `${field} 必须是 1 至 1000 之间的实测值，不能由系统代填。`
+            });
+          } else {
+            gauge[field] = value;
+          }
+        }
+        if (fieldErrors.length) {
+          throw new PartTaskServiceError("INVALID_PROJECT_INPUT", "请填写本次线材与钩针的实测 gauge。", {
+            fieldErrors
+          });
+        }
+
+        let asset;
+        try {
+          asset = await modelAssetStore.readAsset(projectId, input?.modelAssetId);
+        } catch {
+          throw new PartTaskServiceError("MODEL_ASSET_NOT_FOUND", "模型资产不存在。", { statusCode: 404 });
+        }
+        const modelPart = asset.parts.find((part) => part.objectName === input?.objectName);
+        if (!modelPart) {
+          throw new PartTaskServiceError("MODEL_PART_NOT_FOUND", "该模型里没有这个部件。", { statusCode: 404 });
+        }
+        if (modelPart.partId !== current.partId) {
+          throw new PartTaskServiceError(
+            "MODEL_PART_MISMATCH",
+            "这个模型部件对应的不是当前任务的部件。",
+            { statusCode: 409 }
+          );
+        }
+        // 单位已定、门禁通过、人工确认，三者缺一不可。
+        if (!isReadyForPattern(asset, modelPart.objectName)) {
+          const reason = asset.confirmedAt === null
+            ? "这个模型还没有人工确认。"
+            : modelPart.gate.reasons[0] ?? "这个部件没有通过可钩织性检查。";
+          throw new PartTaskServiceError("MODEL_NOT_READY_FOR_PATTERN", reason, { statusCode: 409 });
+        }
+
+        const plan = await requireConfirmedPlan(projectId);
+        const planPart = plan.parts.find((part) => part.id === current.partId);
+        const dimensions = ["x", "y", "z"]
+          .map((axis) => planPart?.targetDimensionsMm?.[axis])
+          .filter((value) => Number.isFinite(value));
+        const targetLongestMm = Number.isFinite(input?.targetLongestMm)
+          ? input.targetLongestMm
+          : (dimensions.length ? Math.max(...dimensions) : null);
+        if (!Number.isFinite(targetLongestMm) || targetLongestMm < 50 || targetLongestMm > 500) {
+          throw new PartTaskServiceError("INVALID_PROJECT_INPUT", "目标尺寸不在可生成范围内。", {
+            fieldErrors: [{
+              path: "targetLongestMm",
+              message: "目标最长边必须在 50 至 500 毫米之间，请在部件计划里调整或在这里显式指定。"
+            }]
+          });
+        }
+
+        const stl = await modelAssetStore.readPartStl(projectId, asset.id, modelPart.objectName);
+        const job = await submitPatternJob({
+          stl,
+          fileName: `${current.partId}.stl`,
+          parameters: {
+            targetLongestMm,
+            ...gauge,
+            mainAxis: planPart?.mainAxis ?? "y",
+            startSide: planPart?.startSide ?? "negative",
+            // 标准化产物一律是毫米，这一点由 C-03 保证。
+            sourceUnit: "mm",
+            yarnName: input?.yarnName ?? "",
+            yarnWeight: input?.yarnWeight ?? "",
+            fiber: input?.fiber ?? "",
+            hookSizeMm: input?.hookSizeMm ?? null
+          }
+        });
+
+        const task = await persist(projectId, {
+          ...current,
+          status: "running",
+          modelAssetId: asset.id,
+          modelPartObjectName: modelPart.objectName,
+          patternJobId: job.id,
+          error: null,
+          updatedAt: now()
+        });
+        return { task: await annotateOne(projectId, task), created: true };
+      });
+    },
+
+    /** 把图解任务的结果同步回部件任务。任务是异步的，所以这一步必须单独存在。 */
+    async syncPattern(projectId, taskId) {
+      return withProjectWriteLock(projectId, async () => {
+        await requireWritableProject(projectId);
+        const current = await store.readPartTask(projectId, taskId);
+        if (!current.patternJobId) {
+          throw new PartTaskServiceError("PATTERN_NOT_SUBMITTED", "这个部件任务还没有提交图解。", {
+            statusCode: 409
+          });
+        }
+        if (typeof lookupJob !== "function") {
+          throw new PartTaskServiceError("PATTERN_SUBMISSION_UNAVAILABLE", "当前无法读取图解结果。", {
+            statusCode: 503
+          });
+        }
+        const job = await lookupJob(current.patternJobId);
+        if (!job) {
+          throw new PartTaskServiceError("MODEL_JOB_NOT_FOUND", "找不到该图解任务。", { statusCode: 404 });
+        }
+        if (!["succeeded", "failed"].includes(job.status)) {
+          // 还没跑完就如实说还没跑完，不猜一个结果。
+          return annotateOne(projectId, current);
+        }
+        if (job.status === current.status) return annotateOne(projectId, current);
+
+        const next = job.status === "succeeded"
+          ? { status: "succeeded", error: null }
+          : {
+            status: "failed",
+            error: {
+              code: "PATTERN_GENERATION_FAILED",
+              message: String(job.error ?? "图解生成失败。").slice(0, 300)
+            }
+          };
+        if (!canTransition(current.status, next.status)) return annotateOne(projectId, current);
+        return annotateOne(projectId, await persist(projectId, {
+          ...current,
+          ...next,
+          updatedAt: now()
+        }));
       });
     },
 
