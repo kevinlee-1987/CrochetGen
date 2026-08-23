@@ -150,6 +150,28 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="creative-message-submit"[^>]*aria-label="[^"]+"/);
     assert.match(html, /id="creative-message-status"[^>]*role="status"/);
     assert.match(html, /本地研究模拟器/);
+
+    assert.match(html, /id="design-editor"[^>]*hidden/);
+    assert.match(html, /id="design-confirm-state"[^>]*data-confirmed="false"/);
+    assert.match(html, /id="design-confirm-mark"/);
+    assert.match(html, /id="design-confirm-label"/);
+    for (const field of ["name", "prompt-summary", "height", "width", "depth", "style", "pose", "difficulty"]) {
+      assert.match(html, new RegExp(`<label for="design-${field}">`));
+    }
+    for (const path of ["name", "promptSummary", "targetDimensionsMm-height", "style", "pose", "palette", "parts"]) {
+      assert.match(html, new RegExp(`id="design-error-${path}"[^>]*role="alert"`));
+    }
+    for (const source of ["name", "promptSummary", "targetDimensionsMm", "style", "pose", "difficulty"]) {
+      assert.match(html, new RegExp(`data-field-source="${source}"`));
+    }
+    assert.match(html, /id="design-name"[^>]*aria-describedby="design-error-name"/);
+    assert.match(html, /id="design-save"[^>]*type="submit"/);
+    assert.match(html, /id="design-confirm"/);
+    assert.match(html, /id="design-confirm-preview"[^>]*hidden/);
+    assert.match(html, /id="design-confirm-apply"/);
+    assert.match(html, /id="design-confirm-cancel"/);
+    assert.match(html, /<option value="unspecified">/);
+    assert.match(html, /<option value="advanced">/);
     assert.doesNotMatch(html, /id="creative-panel-creative"[^>]*hidden/);
 
     const [
@@ -178,6 +200,9 @@ test("local web app serves the upload workflow", async () => {
     assert.match(creativeWorkspaceScript, /requestId/);
     assert.match(creativeWorkspaceScript, /textContent/);
     assert.doesNotMatch(creativeWorkspaceScript, /innerHTML/);
+    assert.match(creativeWorkspaceScript, /\/design-spec/);
+    assert.match(creativeWorkspaceScript, /\/confirm/);
+    assert.match(creativeWorkspaceScript, /buildDesignSpecPayload/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);

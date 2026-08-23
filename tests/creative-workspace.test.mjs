@@ -2,9 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DESIGN_FIELD_SOURCES,
   MESSAGE_MAX_LENGTH,
   WORKSPACES,
+  buildDesignFormState,
+  buildDesignSpecPayload,
   buildMessageView,
+  describeConfirmState,
+  describeFieldSource,
+  formatSavedAt,
+  validateDesignConfirmation,
+  validateDesignDraft,
   buildProjectListView,
   describeProjectStatus,
   describeProviderLabel,
@@ -223,4 +231,174 @@ test("a transport failure retries with the same requestId but a recorded failure
   assert.equal(describeRecovery({ code: "CREATIVE_NETWORK_FAILED" }).reusesRequestId, true);
   assert.equal(describeRecovery({ code: "CREATIVE_PROVIDER_TIMEOUT" }).reusesRequestId, false);
   assert.equal(describeRecovery({ code: "CREATIVE_PROVIDER_FAILED" }).reusesRequestId, false);
+});
+
+function designSpec(overrides = {}) {
+  return {
+    schemaVersion: "2.0.0",
+    projectId: "11111111-1111-4111-8111-111111111111",
+    revision: 2,
+    name: "坐姿小狐狸",
+    promptSummary: "橙色坐姿小狐狸，大头短肢。",
+    targetDimensionsMm: { height: 220, width: 150, depth: 135 },
+    style: ["大头", "短肢"],
+    pose: "坐姿",
+    difficulty: "beginner",
+    palette: [{ id: "orange", label: "主体橙", hex: "#C96832" }],
+    parts: [{
+      id: "head",
+      name: "头部",
+      quantity: 1,
+      targetDimensionsMm: { x: 92, y: 86, z: 88 },
+      mainAxis: "y",
+      startSide: "negative",
+      paletteId: "orange",
+      construction: "crochet"
+    }],
+    accessories: [],
+    fieldSources: Object.fromEntries(DESIGN_FIELD_SOURCES.map((field) => [field, "ai-suggested"])),
+    status: "draft",
+    createdAt: "2026-08-23T10:00:00.000Z",
+    confirmedAt: null,
+    ...overrides
+  };
+}
+
+test("the design form covers exactly the Phase A top-level fields it owns", () => {
+  assert.deepEqual(DESIGN_FIELD_SOURCES, [
+    "name",
+    "promptSummary",
+    "targetDimensionsMm",
+    "style",
+    "pose",
+    "difficulty",
+    "palette",
+    "parts",
+    "accessories"
+  ]);
+});
+
+test("the form state round-trips a design spec and stays editable when the spec is missing", () => {
+  const state = buildDesignFormState(designSpec());
+  assert.equal(state.name, "坐姿小狐狸");
+  assert.equal(state.promptSummary, "橙色坐姿小狐狸，大头短肢。");
+  assert.equal(state.height, "220");
+  assert.equal(state.width, "150");
+  assert.equal(state.depth, "135");
+  assert.equal(state.style, "大头、短肢");
+  assert.equal(state.pose, "坐姿");
+  assert.equal(state.difficulty, "beginner");
+
+  const empty = buildDesignFormState(null);
+  assert.deepEqual(empty, {
+    name: "",
+    promptSummary: "",
+    height: "",
+    width: "",
+    depth: "",
+    style: "",
+    pose: "",
+    difficulty: "unspecified"
+  });
+});
+
+test("a draft may leave dimensions and style empty but still rejects malformed values", () => {
+  assert.deepEqual(validateDesignDraft(buildDesignFormState(null)).fieldErrors, []);
+
+  const bad = validateDesignDraft({ ...buildDesignFormState(null), name: "", height: "5", width: "abc" });
+  const paths = bad.fieldErrors.map((error) => error.path);
+  assert.ok(paths.includes("targetDimensionsMm.height"));
+  assert.ok(paths.includes("targetDimensionsMm.width"));
+  assert.equal(bad.ok, false);
+
+  const tooLongPose = validateDesignDraft({ ...buildDesignFormState(null), pose: "坐".repeat(81) });
+  assert.ok(tooLongPose.fieldErrors.some((error) => error.path === "pose"));
+
+  const tooManyStyles = validateDesignDraft({
+    ...buildDesignFormState(null),
+    style: Array.from({ length: 13 }, (_, index) => `风格${index}`).join("、")
+  });
+  assert.ok(tooManyStyles.fieldErrors.some((error) => error.path === "style"));
+});
+
+test("confirmation requires every field the server would demand, and reports them in form order", () => {
+  const complete = validateDesignConfirmation(buildDesignFormState(designSpec()), designSpec());
+  assert.equal(complete.ok, true);
+  assert.deepEqual(complete.fieldErrors, []);
+
+  const blank = validateDesignConfirmation(buildDesignFormState(null), designSpec({ palette: [], parts: [] }));
+  assert.equal(blank.ok, false);
+  assert.deepEqual(blank.fieldErrors.map((error) => error.path), [
+    "name",
+    "promptSummary",
+    "targetDimensionsMm.height",
+    "targetDimensionsMm.width",
+    "targetDimensionsMm.depth",
+    "style",
+    "pose",
+    "palette",
+    "parts"
+  ]);
+  assert.equal(blank.firstErrorPath, "name");
+});
+
+test("saving preserves palette, parts and accessories that this editor does not own", () => {
+  const base = designSpec();
+  const payload = buildDesignSpecPayload(
+    { ...buildDesignFormState(base), name: "改名后的狐狸", height: "260", style: "大头、短肢、长尾" },
+    base
+  );
+  assert.equal(payload.name, "改名后的狐狸");
+  assert.equal(payload.targetDimensionsMm.height, 260);
+  assert.deepEqual(payload.style, ["大头", "短肢", "长尾"]);
+  assert.deepEqual(payload.palette, base.palette);
+  assert.deepEqual(payload.parts, base.parts);
+  assert.deepEqual(payload.accessories, base.accessories);
+
+  for (const field of ["schemaVersion", "projectId", "revision", "status", "createdAt", "confirmedAt"]) {
+    assert.equal(Object.hasOwn(payload, field), false, `${field} 属于服务端，不应由客户端提交`);
+  }
+});
+
+test("edited fields are marked as user-entered while untouched fields keep their origin", () => {
+  const base = designSpec();
+  const payload = buildDesignSpecPayload({ ...buildDesignFormState(base), pose: "站姿" }, base);
+  assert.equal(payload.fieldSources.pose, "user-entered");
+  assert.equal(payload.fieldSources.name, "ai-suggested");
+  assert.equal(payload.fieldSources.parts, "ai-suggested");
+});
+
+test("an empty dimension is submitted as null rather than zero", () => {
+  const payload = buildDesignSpecPayload({ ...buildDesignFormState(null), name: "半成品" }, null);
+  assert.deepEqual(payload.targetDimensionsMm, { height: null, width: null, depth: null });
+  assert.deepEqual(payload.style, []);
+  assert.deepEqual(payload.palette, []);
+  assert.deepEqual(payload.parts, []);
+});
+
+test("field sources are labelled in Chinese so provenance is visible per field", () => {
+  assert.equal(describeFieldSource("user-entered"), "用户输入");
+  assert.equal(describeFieldSource("ai-suggested"), "AI 建议");
+  assert.equal(describeFieldSource("user-confirmed"), "用户确认");
+  assert.equal(describeFieldSource(undefined), "未标注");
+});
+
+test("confirmed and unconfirmed states differ by text, not only by colour", () => {
+  const draft = describeConfirmState(designSpec());
+  const confirmed = describeConfirmState(designSpec({ status: "confirmed", confirmedAt: "2026-08-23T11:00:00.000Z" }));
+  const none = describeConfirmState(null);
+
+  assert.notEqual(draft.label, confirmed.label);
+  assert.ok(draft.label.length > 0 && confirmed.label.length > 0 && none.label.length > 0);
+  assert.notEqual(draft.mark, confirmed.mark);
+  assert.equal(confirmed.confirmed, true);
+  assert.equal(draft.confirmed, false);
+  assert.match(confirmed.detail, /2026-08-23T11:00:00\.000Z/);
+});
+
+test("a successful save reports the exact revision and timestamp", () => {
+  assert.equal(
+    formatSavedAt(designSpec({ revision: 3, createdAt: "2026-08-23T12:34:56.000Z" })),
+    "已保存为修订 3 · 2026-08-23T12:34:56.000Z"
+  );
 });

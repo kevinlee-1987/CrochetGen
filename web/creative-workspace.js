@@ -172,6 +172,185 @@ async function creativeJson(response) {
   return body;
 }
 
+export const DESIGN_FIELD_SOURCES = [
+  "name",
+  "promptSummary",
+  "targetDimensionsMm",
+  "style",
+  "pose",
+  "difficulty",
+  "palette",
+  "parts",
+  "accessories"
+];
+
+const FIELD_SOURCE_LABELS = {
+  "user-entered": "用户输入",
+  "ai-suggested": "AI 建议",
+  "user-confirmed": "用户确认"
+};
+
+const DIMENSION_KEYS = ["height", "width", "depth"];
+const DIMENSION_LABELS = { height: "高度", width: "宽度", depth: "深度" };
+const STYLE_SEPARATOR = /[、,，\n]+/;
+
+export function describeFieldSource(source) {
+  return FIELD_SOURCE_LABELS[source] ?? "未标注";
+}
+
+export function buildDesignFormState(designSpec) {
+  const dimensions = designSpec?.targetDimensionsMm ?? {};
+  return {
+    name: designSpec?.name ?? "",
+    promptSummary: designSpec?.promptSummary ?? "",
+    height: dimensions.height === null || dimensions.height === undefined ? "" : String(dimensions.height),
+    width: dimensions.width === null || dimensions.width === undefined ? "" : String(dimensions.width),
+    depth: dimensions.depth === null || dimensions.depth === undefined ? "" : String(dimensions.depth),
+    style: (designSpec?.style ?? []).join("、"),
+    pose: designSpec?.pose ?? "",
+    difficulty: designSpec?.difficulty ?? "unspecified"
+  };
+}
+
+function parseStyle(value) {
+  return String(value ?? "").split(STYLE_SEPARATOR).map((entry) => entry.trim()).filter(Boolean);
+}
+
+function parseDimension(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return { ok: true, value: null };
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed)) return { ok: false, value: null };
+  return { ok: true, value: parsed };
+}
+
+export function validateDesignDraft(values) {
+  const fieldErrors = [];
+  const name = String(values?.name ?? "").trim();
+  if (name.length > 100) fieldErrors.push({ path: "name", message: "项目名称最多 100 个字符。" });
+  if (String(values?.promptSummary ?? "").trim().length > 2000) {
+    fieldErrors.push({ path: "promptSummary", message: "创意摘要最多 2,000 个字符。" });
+  }
+  for (const key of DIMENSION_KEYS) {
+    const parsed = parseDimension(values?.[key]);
+    if (!parsed.ok) {
+      fieldErrors.push({ path: `targetDimensionsMm.${key}`, message: `${DIMENSION_LABELS[key]}必须是数字。` });
+      continue;
+    }
+    if (parsed.value !== null && (parsed.value < 10 || parsed.value > 2000)) {
+      fieldErrors.push({
+        path: `targetDimensionsMm.${key}`,
+        message: `${DIMENSION_LABELS[key]}必须在 10 至 2,000 毫米之间。`
+      });
+    }
+  }
+  const style = parseStyle(values?.style);
+  if (style.length > 12) fieldErrors.push({ path: "style", message: "风格标签最多 12 个。" });
+  if (style.some((entry) => entry.length > 40)) {
+    fieldErrors.push({ path: "style", message: "每个风格标签最多 40 个字符。" });
+  }
+  if (String(values?.pose ?? "").trim().length > 80) {
+    fieldErrors.push({ path: "pose", message: "姿态最多 80 个字符。" });
+  }
+  return { ok: fieldErrors.length === 0, fieldErrors, firstErrorPath: fieldErrors[0]?.path ?? null };
+}
+
+export function validateDesignConfirmation(values, baseSpec) {
+  const draft = validateDesignDraft(values);
+  const fieldErrors = [...draft.fieldErrors];
+  const has = (path) => fieldErrors.some((error) => error.path === path);
+  const push = (path, message) => {
+    if (!has(path)) fieldErrors.push({ path, message });
+  };
+
+  if (!String(values?.name ?? "").trim()) push("name", "确认设计前必须填写项目名称。");
+  if (!String(values?.promptSummary ?? "").trim()) push("promptSummary", "确认设计前必须填写创意摘要。");
+  for (const key of DIMENSION_KEYS) {
+    const parsed = parseDimension(values?.[key]);
+    if (parsed.ok && parsed.value === null) {
+      push(`targetDimensionsMm.${key}`, `确认设计前必须填写${DIMENSION_LABELS[key]}。`);
+    }
+  }
+  if (!parseStyle(values?.style).length) push("style", "确认设计前至少需要 1 个风格标签。");
+  if (!String(values?.pose ?? "").trim()) push("pose", "确认设计前必须填写姿态。");
+  if (!(baseSpec?.palette ?? []).length) push("palette", "确认设计前至少需要 1 种颜色。");
+  if (!(baseSpec?.parts ?? []).length) push("parts", "确认设计前至少需要 1 个部件。");
+
+  const order = [
+    "name",
+    "promptSummary",
+    ...DIMENSION_KEYS.map((key) => `targetDimensionsMm.${key}`),
+    "style",
+    "pose",
+    "difficulty",
+    "palette",
+    "parts"
+  ];
+  fieldErrors.sort((left, right) => order.indexOf(left.path) - order.indexOf(right.path));
+  return { ok: fieldErrors.length === 0, fieldErrors, firstErrorPath: fieldErrors[0]?.path ?? null };
+}
+
+export function buildDesignSpecPayload(values, baseSpec) {
+  const previous = buildDesignFormState(baseSpec);
+  const style = parseStyle(values?.style);
+  const payload = {
+    name: String(values?.name ?? "").trim(),
+    promptSummary: String(values?.promptSummary ?? "").trim(),
+    targetDimensionsMm: Object.fromEntries(
+      DIMENSION_KEYS.map((key) => [key, parseDimension(values?.[key]).value])
+    ),
+    style,
+    pose: String(values?.pose ?? "").trim(),
+    difficulty: values?.difficulty ?? "unspecified",
+    palette: structuredClone(baseSpec?.palette ?? []),
+    parts: structuredClone(baseSpec?.parts ?? []),
+    accessories: structuredClone(baseSpec?.accessories ?? []),
+    fieldSources: {}
+  };
+
+  const editedFields = {
+    name: values?.name !== previous.name,
+    promptSummary: values?.promptSummary !== previous.promptSummary,
+    targetDimensionsMm: DIMENSION_KEYS.some((key) => values?.[key] !== previous[key]),
+    style: values?.style !== previous.style,
+    pose: values?.pose !== previous.pose,
+    difficulty: values?.difficulty !== previous.difficulty,
+    palette: false,
+    parts: false,
+    accessories: false
+  };
+  for (const field of DESIGN_FIELD_SOURCES) {
+    payload.fieldSources[field] = editedFields[field]
+      ? "user-entered"
+      : baseSpec?.fieldSources?.[field] ?? "user-entered";
+  }
+  return payload;
+}
+
+export function describeConfirmState(designSpec) {
+  if (!designSpec) {
+    return { confirmed: false, label: "尚无设计修订", mark: "—", detail: "先在创意工作区生成或手工保存一版设计。" };
+  }
+  if (designSpec.status === "confirmed") {
+    return {
+      confirmed: true,
+      label: "已确认",
+      mark: "✓",
+      detail: `修订 ${designSpec.revision} 已于 ${designSpec.confirmedAt} 锁定。`
+    };
+  }
+  return {
+    confirmed: false,
+    label: "草稿（未确认）",
+    mark: "○",
+    detail: `修订 ${designSpec.revision} 仍是草稿，确认后才会锁定。`
+  };
+}
+
+export function formatSavedAt(designSpec) {
+  return `已保存为修订 ${designSpec.revision} · ${designSpec.createdAt}`;
+}
+
 async function creativeFetch(url, init) {
   try {
     return await fetch(url, init);
@@ -234,12 +413,40 @@ export function mountCreativeWorkspace(root = document) {
   const messageSubmit = root.querySelector("#creative-message-submit");
   const messageStatus = root.querySelector("#creative-message-status");
 
+  const designEmpty = root.querySelector("#design-empty");
+  const designEditor = root.querySelector("#design-editor");
+  const designForm = root.querySelector("#design-form");
+  const designStatus = root.querySelector("#design-status");
+  const designSave = root.querySelector("#design-save");
+  const designConfirm = root.querySelector("#design-confirm");
+  const designConfirmPreview = root.querySelector("#design-confirm-preview");
+  const designConfirmSummary = root.querySelector("#design-confirm-summary");
+  const designConfirmLock = root.querySelector("#design-confirm-lock");
+  const designConfirmApply = root.querySelector("#design-confirm-apply");
+  const designConfirmCancel = root.querySelector("#design-confirm-cancel");
+  const designConfirmStateBox = root.querySelector("#design-confirm-state");
+  const designConfirmMark = root.querySelector("#design-confirm-mark");
+  const designConfirmLabel = root.querySelector("#design-confirm-label");
+  const designConfirmDetail = root.querySelector("#design-confirm-detail");
+  const designInputs = {
+    name: root.querySelector("#design-name"),
+    promptSummary: root.querySelector("#design-prompt-summary"),
+    height: root.querySelector("#design-height"),
+    width: root.querySelector("#design-width"),
+    depth: root.querySelector("#design-depth"),
+    style: root.querySelector("#design-style"),
+    pose: root.querySelector("#design-pose"),
+    difficulty: root.querySelector("#design-difficulty")
+  };
+
   let listState = { status: "loading", items: [], error: null };
   let activeProject = null;
   let activeWorkspace = "creative";
   let messages = [];
   let sending = false;
   let pendingAttempt = null;
+  let designBaseSpec = null;
+  let designSaving = false;
 
   function setProjectStatus(message, isError = false) {
     if (!projectStatus) return;
@@ -580,6 +787,242 @@ export function mountCreativeWorkspace(root = document) {
     messageStatus.append(" ", retry);
   }
 
+  function setDesignStatus(message, isError = false) {
+    if (!designStatus) return;
+    designStatus.textContent = message;
+    designStatus.classList.toggle("error", isError);
+  }
+
+  function readDesignForm() {
+    return Object.fromEntries(
+      Object.entries(designInputs).map(([key, input]) => [key, input?.value ?? ""])
+    );
+  }
+
+  function errorElementFor(path) {
+    return root.querySelector(`#design-error-${path.replace(/\./g, "-")}`);
+  }
+
+  function inputForPath(path) {
+    const key = path.startsWith("targetDimensionsMm.") ? path.slice("targetDimensionsMm.".length) : path;
+    return designInputs[key] ?? null;
+  }
+
+  function clearDesignErrors() {
+    for (const element of root.querySelectorAll(".design-field-error")) {
+      element.textContent = "";
+    }
+    for (const input of Object.values(designInputs)) {
+      input?.removeAttribute("aria-invalid");
+    }
+  }
+
+  function renderDesignErrors(fieldErrors) {
+    clearDesignErrors();
+    for (const error of fieldErrors) {
+      const element = errorElementFor(error.path);
+      if (element) element.textContent = error.message;
+      inputForPath(error.path)?.setAttribute("aria-invalid", "true");
+    }
+    const first = fieldErrors[0];
+    if (!first) return;
+    const target = inputForPath(first.path) ?? errorElementFor(first.path);
+    target?.focus?.();
+  }
+
+  function renderDesignEditor() {
+    if (!designEditor) return;
+    const spec = activeProject?.activeDesign ?? null;
+    designBaseSpec = spec;
+    const hasProject = Boolean(activeProject);
+    const isArchived = activeProject?.status === "archived";
+    if (designEmpty) {
+      designEmpty.hidden = hasProject && Boolean(spec);
+      designEmpty.textContent = hasProject
+        ? "还没有设计修订。先在创意工作区生成一版建议，或直接在这里填写并保存草稿。"
+        : "请先选择或创建一个创意项目。";
+    }
+    designEditor.hidden = !hasProject;
+    if (!hasProject) return;
+
+    const values = buildDesignFormState(spec);
+    for (const [key, input] of Object.entries(designInputs)) {
+      if (input) {
+        input.value = values[key];
+        input.disabled = isArchived;
+      }
+    }
+    for (const badge of root.querySelectorAll("[data-field-source]")) {
+      badge.textContent = describeFieldSource(spec?.fieldSources?.[badge.dataset.fieldSource]);
+    }
+
+    const state = describeConfirmState(spec);
+    if (designConfirmStateBox) designConfirmStateBox.dataset.confirmed = String(state.confirmed);
+    if (designConfirmMark) designConfirmMark.textContent = state.mark;
+    if (designConfirmLabel) designConfirmLabel.textContent = state.label;
+    if (designConfirmDetail) {
+      designConfirmDetail.textContent = state.confirmed
+        ? `${state.detail} 继续编辑会创建新的草稿修订，修订 ${spec.revision} 仍会保留。`
+        : state.detail;
+    }
+    syncDesignActionState();
+    hideConfirmPreview();
+    clearDesignErrors();
+  }
+
+  function syncDesignActionState() {
+    const isArchived = activeProject?.status === "archived";
+    if (designSave) designSave.disabled = !activeProject || isArchived || designSaving;
+    if (designConfirm) designConfirm.disabled = !designBaseSpec || isArchived || designSaving;
+  }
+
+  function hideConfirmPreview() {
+    if (designConfirmPreview) designConfirmPreview.hidden = true;
+  }
+
+  function showConfirmPreview(values) {
+    if (!designConfirmPreview || !designConfirmSummary || !designBaseSpec) return;
+    const rows = [
+      ["项目名称", values.name],
+      ["创意摘要", values.promptSummary],
+      ["总尺寸", `${values.height} × ${values.width} × ${values.depth} 毫米`],
+      ["风格", values.style],
+      ["姿态", values.pose],
+      ["难度", designInputs.difficulty?.selectedOptions?.[0]?.textContent ?? values.difficulty],
+      ["颜色", `${designBaseSpec.palette.length} 种`],
+      ["部件", `${designBaseSpec.parts.length} 个`]
+    ];
+    const nodes = [];
+    for (const [term, detail] of rows) {
+      const dt = document.createElement("dt");
+      dt.textContent = term;
+      const dd = document.createElement("dd");
+      dd.textContent = detail;
+      nodes.push(dt, dd);
+    }
+    designConfirmSummary.replaceChildren(...nodes);
+    if (designConfirmLock) {
+      designConfirmLock.textContent =
+        `确认会先把当前编辑保存为修订 ${designBaseSpec.revision + 1}，再锁定为修订 ${designBaseSpec.revision + 2}；此前的修订仍会保留。`;
+    }
+    designConfirmPreview.hidden = false;
+    designConfirmApply?.focus();
+  }
+
+  async function saveDesignDraft(values) {
+    const saved = await creativeJson(await creativeFetch(`/api/creative-projects/${activeProject.id}/design-spec`, {
+      method: "PUT",
+      cache: "no-store",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        baseRevision: activeProject.activeDesignRevision ?? null,
+        designSpec: buildDesignSpecPayload(values, designBaseSpec)
+      })
+    }));
+    return saved;
+  }
+
+  // 保存和确认失败时保留表单内容：只刷新项目元数据，不重绘输入框。
+  async function reloadProjectKeepingEdits() {
+    try {
+      activeProject = await creativeJson(
+        await fetch(`/api/creative-projects/${activeProject.id}`, { cache: "no-store" })
+      );
+      designBaseSpec = activeProject.activeDesign ?? designBaseSpec;
+      renderStatusBar();
+      renderProjectList();
+    } catch {
+      // 保留当前视图，错误信息已经由调用方显示。
+    }
+  }
+
+  function renderConflictAction() {
+    if (!designStatus) return;
+    const compare = document.createElement("button");
+    compare.type = "button";
+    compare.className = "creative-retry";
+    compare.textContent = "刷新比较最新修订";
+    compare.addEventListener("click", () => void reloadProjectKeepingEdits());
+    designStatus.append(" ", compare);
+  }
+
+  async function handleDesignSave(event) {
+    event.preventDefault();
+    if (!activeProject || designSaving) return;
+    const values = readDesignForm();
+    const validation = validateDesignDraft(values);
+    if (!validation.ok) {
+      renderDesignErrors(validation.fieldErrors);
+      setDesignStatus("请先修正标出的字段。", true);
+      return;
+    }
+    clearDesignErrors();
+    designSaving = true;
+    if (designSave) designSave.disabled = true;
+    setDesignStatus("正在保存草稿…");
+    try {
+      const saved = await saveDesignDraft(values);
+      setDesignStatus(formatSavedAt(saved));
+      await selectProject(activeProject.id);
+      setWorkspace("design", { persist: false });
+    } catch (error) {
+      const recovery = describeRecovery(error);
+      setDesignStatus(`${messageOf(error)} ${recovery.advice}`, true);
+      renderDesignErrors(error.fieldErrors ?? []);
+      if (recovery.retryMode === "refresh") {
+        await reloadProjectKeepingEdits();
+        renderConflictAction();
+      }
+    } finally {
+      designSaving = false;
+      syncDesignActionState();
+    }
+  }
+
+  async function handleDesignConfirm() {
+    if (!activeProject || !designBaseSpec || designSaving) return;
+    const values = readDesignForm();
+    const validation = validateDesignConfirmation(values, designBaseSpec);
+    if (!validation.ok) {
+      renderDesignErrors(validation.fieldErrors);
+      setDesignStatus("确认设计需要先补全标出的字段。", true);
+      return;
+    }
+    clearDesignErrors();
+    setDesignStatus("请核对下方摘要后确认。");
+    showConfirmPreview(values);
+  }
+
+  async function applyDesignConfirmation() {
+    if (!activeProject || designSaving) return;
+    designSaving = true;
+    if (designConfirmApply) designConfirmApply.disabled = true;
+    setDesignStatus("正在保存并确认设计…");
+    try {
+      const saved = await saveDesignDraft(readDesignForm());
+      const confirmed = await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/design-revisions/${saved.revision}/confirm`,
+        { method: "POST", cache: "no-store" }
+      ));
+      hideConfirmPreview();
+      setDesignStatus(`设计已确认并锁定为修订 ${confirmed.revision}。此前的修订仍会保留。`);
+      await selectProject(activeProject.id);
+      setWorkspace("design", { persist: false });
+    } catch (error) {
+      const recovery = describeRecovery(error);
+      setDesignStatus(`${messageOf(error)} ${recovery.advice}`, true);
+      renderDesignErrors(error.fieldErrors ?? []);
+      if (recovery.retryMode === "refresh") {
+        await reloadProjectKeepingEdits();
+        renderConflictAction();
+      }
+    } finally {
+      designSaving = false;
+      if (designConfirmApply) designConfirmApply.disabled = false;
+      syncDesignActionState();
+    }
+  }
+
   async function refreshProjects() {
     listState = { status: "loading", items: [], error: null };
     renderProjectList();
@@ -606,12 +1049,14 @@ export function mountCreativeWorkspace(root = document) {
       setSaveState(project.status === "archived" ? "已归档（只读）" : "已保存");
       renderStatusBar();
       renderProjectList();
+      renderDesignEditor();
       await loadMessages();
       return project;
     } catch (error) {
       activeProject = null;
       messages = [];
       renderMessageList();
+      renderDesignEditor();
       writeStoredProjectId(null);
       renderStatusBar();
       setSaveState(`项目不可用：${messageOf(error)}`, true);
@@ -631,6 +1076,7 @@ export function mountCreativeWorkspace(root = document) {
         activeProject = null;
         messages = [];
         renderMessageList();
+        renderDesignEditor();
         writeStoredProjectId(null);
         renderStatusBar();
         setSaveState("—");
@@ -703,6 +1149,15 @@ export function mountCreativeWorkspace(root = document) {
 
   messageInput?.addEventListener("input", updateMessageCount);
 
+  designForm?.addEventListener("submit", handleDesignSave);
+  designConfirm?.addEventListener("click", () => void handleDesignConfirm());
+  designConfirmApply?.addEventListener("click", () => void applyDesignConfirmation());
+  designConfirmCancel?.addEventListener("click", () => {
+    hideConfirmPreview();
+    setDesignStatus("已取消确认，编辑内容仍在表单里。");
+    designConfirm?.focus();
+  });
+
   messageInput?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     event.preventDefault();
@@ -717,6 +1172,7 @@ export function mountCreativeWorkspace(root = document) {
 
   setWorkspace("creative", { persist: false });
   renderStatusBar();
+  renderDesignEditor();
   void restoreProjects();
 
   return { refreshProjects, selectProject, setWorkspace };

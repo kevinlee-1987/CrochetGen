@@ -109,7 +109,100 @@
       </div>
 
       <div id="creative-panel-design" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-design" tabindex="-1" hidden>
-        <p class="history-empty">设计规格编辑将在 A-08 提供；当前可在状态条查看活动修订与推荐下一步。</p>
+        <div id="design-empty" class="history-empty">还没有设计修订。先在创意工作区生成一版建议，或直接在这里填写并保存草稿。</div>
+        <div id="design-editor" class="design-editor" hidden>
+          <div id="design-confirm-state" class="design-confirm-state" data-confirmed="false">
+            <span id="design-confirm-mark" class="design-confirm-mark" aria-hidden="true">○</span>
+            <div>
+              <strong id="design-confirm-label">草稿（未确认）</strong>
+              <p id="design-confirm-detail">修订 1 仍是草稿，确认后才会锁定。</p>
+            </div>
+          </div>
+
+          <form id="design-form" class="design-form" novalidate>
+            <div class="design-field">
+              <label for="design-name">项目名称</label>
+              <span class="design-field-source" data-field-source="name">未标注</span>
+              <input id="design-name" name="designName" type="text" maxlength="100" autocomplete="off" aria-describedby="design-error-name">
+              <p id="design-error-name" class="design-field-error" role="alert"></p>
+            </div>
+
+            <div class="design-field">
+              <label for="design-prompt-summary">创意摘要</label>
+              <span class="design-field-source" data-field-source="promptSummary">未标注</span>
+              <textarea id="design-prompt-summary" name="designPromptSummary" rows="3" maxlength="2000" aria-describedby="design-error-promptSummary"></textarea>
+              <p id="design-error-promptSummary" class="design-field-error" role="alert"></p>
+            </div>
+
+            <fieldset class="design-dimensions">
+              <legend>总尺寸（毫米）</legend>
+              <span class="design-field-source" data-field-source="targetDimensionsMm">未标注</span>
+              <div class="design-dimension-grid">
+                <div class="design-field">
+                  <label for="design-height">高度</label>
+                  <input id="design-height" name="designHeight" type="number" min="10" max="2000" step="1" inputmode="numeric" aria-describedby="design-error-targetDimensionsMm-height">
+                  <p id="design-error-targetDimensionsMm-height" class="design-field-error" role="alert"></p>
+                </div>
+                <div class="design-field">
+                  <label for="design-width">宽度</label>
+                  <input id="design-width" name="designWidth" type="number" min="10" max="2000" step="1" inputmode="numeric" aria-describedby="design-error-targetDimensionsMm-width">
+                  <p id="design-error-targetDimensionsMm-width" class="design-field-error" role="alert"></p>
+                </div>
+                <div class="design-field">
+                  <label for="design-depth">深度</label>
+                  <input id="design-depth" name="designDepth" type="number" min="10" max="2000" step="1" inputmode="numeric" aria-describedby="design-error-targetDimensionsMm-depth">
+                  <p id="design-error-targetDimensionsMm-depth" class="design-field-error" role="alert"></p>
+                </div>
+              </div>
+            </fieldset>
+
+            <div class="design-field">
+              <label for="design-style">风格标签</label>
+              <span class="design-field-source" data-field-source="style">未标注</span>
+              <input id="design-style" name="designStyle" type="text" autocomplete="off" placeholder="用顿号或逗号分隔，最多 12 个" aria-describedby="design-error-style">
+              <p id="design-error-style" class="design-field-error" role="alert"></p>
+            </div>
+
+            <div class="design-field">
+              <label for="design-pose">姿态</label>
+              <span class="design-field-source" data-field-source="pose">未标注</span>
+              <input id="design-pose" name="designPose" type="text" maxlength="80" autocomplete="off" aria-describedby="design-error-pose">
+              <p id="design-error-pose" class="design-field-error" role="alert"></p>
+            </div>
+
+            <div class="design-field">
+              <label for="design-difficulty">难度</label>
+              <span class="design-field-source" data-field-source="difficulty">未标注</span>
+              <select id="design-difficulty" name="designDifficulty" aria-describedby="design-error-difficulty">
+                <option value="unspecified">未指定</option>
+                <option value="beginner">入门</option>
+                <option value="intermediate">进阶</option>
+                <option value="advanced">高阶</option>
+              </select>
+              <p id="design-error-difficulty" class="design-field-error" role="alert"></p>
+            </div>
+
+            <p id="design-error-palette" class="design-field-error" role="alert"></p>
+            <p id="design-error-parts" class="design-field-error" role="alert"></p>
+
+            <div class="design-actions">
+              <button id="design-save" type="submit">保存草稿</button>
+              <button id="design-confirm" type="button">确认设计…</button>
+            </div>
+          </form>
+
+          <p id="design-status" class="project-status" role="status" aria-live="polite"></p>
+
+          <div id="design-confirm-preview" class="design-confirm-preview" hidden>
+            <h4 id="design-confirm-preview-title">确认前请核对</h4>
+            <dl id="design-confirm-summary" class="design-confirm-summary"></dl>
+            <p id="design-confirm-lock" class="design-confirm-lock"></p>
+            <div class="design-actions">
+              <button id="design-confirm-apply" type="button">确认并锁定</button>
+              <button id="design-confirm-cancel" type="button">取消</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div id="creative-panel-parts" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-parts" tabindex="-1" hidden>
