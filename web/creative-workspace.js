@@ -327,6 +327,189 @@ export function buildDesignSpecPayload(values, baseSpec) {
   return payload;
 }
 
+export const MAX_PARTS = 24;
+export const MAX_PALETTE_ENTRIES = 24;
+
+const SLUG_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
+const PART_AXES = ["x", "y", "z"];
+
+export const PART_TEMPLATES = [
+  { key: "head", name: "头部", quantity: 1, mainAxis: "y", startSide: "negative" },
+  { key: "body", name: "身体", quantity: 1, mainAxis: "y", startSide: "negative" },
+  { key: "arm", name: "手臂", quantity: 2, mainAxis: "y", startSide: "negative" },
+  { key: "leg", name: "腿部", quantity: 2, mainAxis: "y", startSide: "negative" },
+  { key: "ear", name: "耳朵", quantity: 2, mainAxis: "y", startSide: "negative" },
+  { key: "tail", name: "尾巴", quantity: 1, mainAxis: "z", startSide: "negative" }
+];
+
+export function makeUniqueSlug(name, existingIds = []) {
+  const taken = new Set(existingIds);
+  let base = String(name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/^[^a-z]+/, "")
+    .slice(0, 40);
+  if (!SLUG_PATTERN.test(base)) base = "part";
+  if (!taken.has(base)) return base;
+  for (let suffix = 2; suffix <= 999; suffix += 1) {
+    const candidate = `${base.slice(0, 40 - String(suffix).length - 1)}-${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${base.slice(0, 30)}-${taken.size + 1}`;
+}
+
+function makeUniqueName(name, existingNames = []) {
+  const taken = new Set(existingNames);
+  if (!taken.has(name)) return name;
+  for (let suffix = 2; suffix <= 999; suffix += 1) {
+    const candidate = `${name} ${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${name} ${taken.size + 1}`;
+}
+
+export function buildPartFromTemplate(template, parts = [], palette = []) {
+  const name = makeUniqueName(template.name, parts.map((item) => item.name));
+  return {
+    id: makeUniqueSlug(template.key, parts.map((item) => item.id)),
+    name,
+    quantity: template.quantity,
+    targetDimensionsMm: { x: null, y: null, z: null },
+    mainAxis: template.mainAxis,
+    startSide: template.startSide,
+    paletteId: palette[0]?.id ?? null,
+    construction: "crochet"
+  };
+}
+
+// 成对部件的默认建议是加数量而不是复制模型记录（PRD A-09 子任务 4）。
+// 这里只决定“默认建议”，界面同时保留另一个动作，用户可以推翻。
+const PAIRED_PART_HINTS = [
+  "arm", "leg", "ear", "hand", "foot", "wing", "horn", "paw",
+  "手臂", "手", "腿", "脚", "耳", "翅", "角", "爪"
+];
+
+function looksPaired(part) {
+  const haystack = `${part.id ?? ""} ${part.name ?? ""}`.toLowerCase();
+  return PAIRED_PART_HINTS.some((hint) => haystack.includes(hint));
+}
+
+export function planPartDuplication(source, parts = []) {
+  if (source.construction === "crochet" && looksPaired(source) && source.quantity < 20) {
+    return {
+      mode: "increase-quantity",
+      quantity: source.quantity + 1,
+      reason: `“${source.name}”是钩织部件，对称件用数量表达；数量将改为 ${source.quantity + 1}，不会创建第二条模型记录。`
+    };
+  }
+  const name = makeUniqueName(source.name, parts.map((item) => item.name));
+  return {
+    mode: "new-part",
+    reason: `已复制“${source.name}”为独立部件。`,
+    part: {
+      ...structuredClone(source),
+      id: makeUniqueSlug(source.id, parts.map((item) => item.id)),
+      name,
+      quantity: 1
+    }
+  };
+}
+
+export function planPaletteRemoval(paletteId, parts = []) {
+  const referencedBy = parts.filter((item) => item.paletteId === paletteId).map((item) => item.name);
+  if (!referencedBy.length) {
+    return { ok: true, referencedBy: [], message: "该颜色未被任何部件引用，可以直接删除。" };
+  }
+  return {
+    ok: false,
+    referencedBy,
+    message: `${referencedBy.join("、")} 仍在使用这种颜色，请先改成其他颜色或取消删除。`
+  };
+}
+
+export function normalizeHex(value) {
+  const text = String(value ?? "").trim().replace(/^#/, "");
+  if (/^[0-9a-f]{3}$/i.test(text)) {
+    return `#${text.toLowerCase().split("").map((channel) => channel + channel).join("")}`;
+  }
+  if (/^[0-9a-f]{6}$/i.test(text)) return `#${text.toLowerCase()}`;
+  return null;
+}
+
+export function validatePartsAndPalette({ parts = [], palette = [] } = {}) {
+  const fieldErrors = [];
+  if (palette.length > MAX_PALETTE_ENTRIES) {
+    fieldErrors.push({ path: "palette", message: `项目调色板最多 ${MAX_PALETTE_ENTRIES} 种颜色。` });
+  }
+  const colorIds = new Set();
+  palette.forEach((color, index) => {
+    if (!SLUG_PATTERN.test(color.id ?? "")) {
+      fieldErrors.push({ path: `palette[${index}].id`, message: "颜色 ID 必须以小写字母开头，只含小写字母、数字和连字符。" });
+    } else if (colorIds.has(color.id)) {
+      fieldErrors.push({ path: `palette[${index}].id`, message: "颜色 ID 不能重复。" });
+    } else {
+      colorIds.add(color.id);
+    }
+    const label = String(color.label ?? "");
+    if (label.length < 1 || label.length > 40) {
+      fieldErrors.push({ path: `palette[${index}].label`, message: "颜色名称必须为 1 至 40 个字符。" });
+    }
+    if (!normalizeHex(color.hex)) {
+      fieldErrors.push({ path: `palette[${index}].hex`, message: "颜色值必须使用 #RRGGBB 格式。" });
+    }
+  });
+
+  if (parts.length > MAX_PARTS) {
+    fieldErrors.push({ path: "parts", message: `项目最多 ${MAX_PARTS} 种部件。` });
+  }
+  const partIds = new Set();
+  const partNames = new Set();
+  parts.forEach((item, index) => {
+    if (!SLUG_PATTERN.test(item.id ?? "")) {
+      fieldErrors.push({ path: `parts[${index}].id`, message: "部件 ID 必须以小写字母开头，只含小写字母、数字和连字符。" });
+    } else if (partIds.has(item.id)) {
+      fieldErrors.push({ path: `parts[${index}].id`, message: "部件 ID 不能重复。" });
+    } else {
+      partIds.add(item.id);
+    }
+    const name = String(item.name ?? "");
+    if (name.length < 1 || name.length > 80) {
+      fieldErrors.push({ path: `parts[${index}].name`, message: "部件名称必须为 1 至 80 个字符。" });
+    } else if (partNames.has(name)) {
+      fieldErrors.push({ path: `parts[${index}].name`, message: "部件名称不能重复。" });
+    } else {
+      partNames.add(name);
+    }
+    if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 20) {
+      fieldErrors.push({ path: `parts[${index}].quantity`, message: "部件数量必须为 1 至 20 的整数。" });
+    }
+    for (const axis of PART_AXES) {
+      const dimension = item.targetDimensionsMm?.[axis] ?? null;
+      if (dimension !== null && (!Number.isFinite(dimension) || dimension < 10 || dimension > 2000)) {
+        fieldErrors.push({
+          path: `parts[${index}].targetDimensionsMm.${axis}`,
+          message: `部件 ${axis.toUpperCase()} 尺寸必须为空或 10 至 2,000 毫米。`
+        });
+      }
+    }
+    if (item.mainAxis !== null && !PART_AXES.includes(item.mainAxis)) {
+      fieldErrors.push({ path: `parts[${index}].mainAxis`, message: "主轴必须是 X、Y 或 Z。" });
+    }
+    if (item.startSide !== null && !["positive", "negative"].includes(item.startSide)) {
+      fieldErrors.push({ path: `parts[${index}].startSide`, message: "起针端必须是正向端或负向端。" });
+    }
+    if (item.paletteId !== null && !colorIds.has(item.paletteId)) {
+      fieldErrors.push({ path: `parts[${index}].paletteId`, message: "部件引用的项目颜色不存在。" });
+    }
+    if (!["crochet", "accessory"].includes(item.construction)) {
+      fieldErrors.push({ path: `parts[${index}].construction`, message: "部件类型必须是钩织部件或非钩织辅料。" });
+    }
+  });
+
+  return { ok: fieldErrors.length === 0, fieldErrors, firstErrorPath: fieldErrors[0]?.path ?? null };
+}
+
 export function describeConfirmState(designSpec) {
   if (!designSpec) {
     return { confirmed: false, label: "尚无设计修订", mark: "—", detail: "先在创意工作区生成或手工保存一版设计。" };
@@ -428,6 +611,18 @@ export function mountCreativeWorkspace(root = document) {
   const designConfirmMark = root.querySelector("#design-confirm-mark");
   const designConfirmLabel = root.querySelector("#design-confirm-label");
   const designConfirmDetail = root.querySelector("#design-confirm-detail");
+  const partsEmpty = root.querySelector("#parts-empty");
+  const partsEditor = root.querySelector("#parts-editor");
+  const paletteList = root.querySelector("#palette-list");
+  const paletteCount = root.querySelector("#palette-count");
+  const paletteAdd = root.querySelector("#palette-add");
+  const paletteError = root.querySelector("#palette-error");
+  const partsList = root.querySelector("#parts-list");
+  const partsCount = root.querySelector("#parts-count");
+  const partsTemplateButtons = root.querySelector("#parts-template-buttons");
+  const partsError = root.querySelector("#parts-error");
+  const partsSave = root.querySelector("#parts-save");
+  const partsStatus = root.querySelector("#parts-status");
   const designInputs = {
     name: root.querySelector("#design-name"),
     promptSummary: root.querySelector("#design-prompt-summary"),
@@ -447,6 +642,9 @@ export function mountCreativeWorkspace(root = document) {
   let pendingAttempt = null;
   let designBaseSpec = null;
   let designSaving = false;
+  let draftParts = [];
+  let draftPalette = [];
+  let partsSaving = false;
 
   function setProjectStatus(message, isError = false) {
     if (!projectStatus) return;
@@ -834,6 +1032,8 @@ export function mountCreativeWorkspace(root = document) {
     if (!designEditor) return;
     const spec = activeProject?.activeDesign ?? null;
     designBaseSpec = spec;
+    draftParts = structuredClone(spec?.parts ?? []);
+    draftPalette = structuredClone(spec?.palette ?? []);
     const hasProject = Boolean(activeProject);
     const isArchived = activeProject?.status === "archived";
     if (designEmpty) {
@@ -868,6 +1068,7 @@ export function mountCreativeWorkspace(root = document) {
     syncDesignActionState();
     hideConfirmPreview();
     clearDesignErrors();
+    renderPartsEditor();
   }
 
   function syncDesignActionState() {
@@ -1023,6 +1224,358 @@ export function mountCreativeWorkspace(root = document) {
     }
   }
 
+  function setPartsStatus(message, isError = false) {
+    if (!partsStatus) return;
+    partsStatus.textContent = message;
+    partsStatus.classList.toggle("error", isError);
+  }
+
+  function partsReadOnly() {
+    return !activeProject || activeProject.status === "archived";
+  }
+
+  function labelledField(labelText, control, id) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "part-field";
+    const label = document.createElement("label");
+    label.htmlFor = id;
+    label.textContent = labelText;
+    control.id = id;
+    control.disabled = partsReadOnly();
+    wrapper.append(label, control);
+    return wrapper;
+  }
+
+  function textInput(value, onChange, { maxLength } = {}) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.autocomplete = "off";
+    if (maxLength) input.maxLength = maxLength;
+    input.value = value ?? "";
+    input.addEventListener("change", () => onChange(input.value));
+    return input;
+  }
+
+  function numberInput(value, onChange, { min, max } = {}) {
+    const input = document.createElement("input");
+    input.type = "number";
+    input.inputMode = "numeric";
+    if (min !== undefined) input.min = String(min);
+    if (max !== undefined) input.max = String(max);
+    input.value = value === null || value === undefined ? "" : String(value);
+    input.addEventListener("change", () => {
+      const text = input.value.trim();
+      onChange(text === "" ? null : Number(text));
+    });
+    return input;
+  }
+
+  function selectInput(value, options, onChange) {
+    const select = document.createElement("select");
+    for (const [optionValue, optionLabel] of options) {
+      const option = document.createElement("option");
+      option.value = optionValue;
+      option.textContent = optionLabel;
+      select.append(option);
+    }
+    select.value = value === null ? "" : String(value);
+    select.addEventListener("change", () => onChange(select.value === "" ? null : select.value));
+    return select;
+  }
+
+  function renderPartsEditor() {
+    if (!partsEditor) return;
+    const hasSpec = Boolean(designBaseSpec);
+    if (partsEmpty) {
+      partsEmpty.hidden = hasSpec;
+      partsEmpty.textContent = activeProject
+        ? "还没有设计修订。先在创意工作区生成一版建议，或在设计工作区保存草稿。"
+        : "请先选择或创建一个创意项目。";
+    }
+    partsEditor.hidden = !hasSpec;
+    if (!hasSpec) return;
+    if (partsSave) partsSave.disabled = partsReadOnly() || partsSaving;
+    renderTemplateButtons();
+    renderPaletteList();
+    renderPartsList();
+    renderPartsValidation();
+  }
+
+  function renderTemplateButtons() {
+    if (!partsTemplateButtons) return;
+    partsTemplateButtons.replaceChildren(...PART_TEMPLATES.map((template) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "parts-template-button";
+      button.textContent = template.name;
+      button.disabled = partsReadOnly() || draftParts.length >= MAX_PARTS;
+      button.setAttribute("aria-label", `添加${template.name}部件`);
+      button.addEventListener("click", () => {
+        draftParts = [...draftParts, buildPartFromTemplate(template, draftParts, draftPalette)];
+        setPartsStatus(`已添加“${template.name}”，记得保存。`);
+        renderPartsEditor();
+      });
+      return button;
+    }));
+  }
+
+  function renderPaletteList() {
+    if (!paletteList) return;
+    if (paletteCount) paletteCount.textContent = `${draftPalette.length} / ${MAX_PALETTE_ENTRIES}`;
+    if (paletteAdd) paletteAdd.disabled = partsReadOnly() || draftPalette.length >= MAX_PALETTE_ENTRIES;
+    if (!draftPalette.length) {
+      const empty = document.createElement("p");
+      empty.className = "history-empty";
+      empty.textContent = "还没有项目颜色。确认设计前至少需要 1 种。";
+      paletteList.replaceChildren(empty);
+      return;
+    }
+    paletteList.replaceChildren(...draftPalette.map((color, index) => buildPaletteRow(color, index)));
+  }
+
+  function buildPaletteRow(color, index) {
+    const row = document.createElement("div");
+    row.className = "palette-row";
+    row.dataset.paletteId = color.id;
+
+    const swatch = document.createElement("span");
+    swatch.className = "palette-swatch";
+    swatch.style.backgroundColor = normalizeHex(color.hex) ?? "transparent";
+    // 色块只是辅助，标签和色值文本才是主要信息，不能只靠颜色区分。
+    swatch.setAttribute("aria-hidden", "true");
+
+    const label = labelledField("颜色名称", textInput(color.label, (value) => {
+      draftPalette = draftPalette.map((entry, position) => (
+        position === index ? { ...entry, label: value } : entry
+      ));
+      renderPartsValidation();
+    }, { maxLength: 40 }), `palette-label-${index}`);
+
+    const hex = labelledField("色值", textInput(color.hex, (value) => {
+      const normalized = normalizeHex(value) ?? value.trim();
+      draftPalette = draftPalette.map((entry, position) => (
+        position === index ? { ...entry, hex: normalized } : entry
+      ));
+      renderPaletteList();
+      renderPartsValidation();
+    }, { maxLength: 7 }), `palette-hex-${index}`);
+
+    const idText = document.createElement("span");
+    idText.className = "palette-id";
+    idText.textContent = `ID ${color.id}`;
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "palette-remove";
+    remove.textContent = "删除";
+    remove.disabled = partsReadOnly();
+    remove.setAttribute("aria-label", `删除颜色：${color.label}`);
+    remove.addEventListener("click", () => {
+      const plan = planPaletteRemoval(color.id, draftParts);
+      if (!plan.ok) {
+        if (paletteError) paletteError.textContent = plan.message;
+        setPartsStatus(plan.message, true);
+        return;
+      }
+      draftPalette = draftPalette.filter((_, position) => position !== index);
+      if (paletteError) paletteError.textContent = "";
+      setPartsStatus(`已删除颜色“${color.label}”，记得保存。`);
+      renderPartsEditor();
+    });
+
+    row.append(swatch, label, hex, idText, remove);
+    return row;
+  }
+
+  function renderPartsList() {
+    if (!partsList) return;
+    if (partsCount) partsCount.textContent = `${draftParts.length} / ${MAX_PARTS}`;
+    if (!draftParts.length) {
+      const empty = document.createElement("p");
+      empty.className = "history-empty";
+      empty.textContent = "还没有部件。用上面的模板快速添加头、身体、手臂和腿。";
+      partsList.replaceChildren(empty);
+      return;
+    }
+    partsList.replaceChildren(...draftParts.map((item, index) => buildPartCard(item, index)));
+  }
+
+  function updatePart(index, patch) {
+    draftParts = draftParts.map((item, position) => (position === index ? { ...item, ...patch } : item));
+    renderPartsValidation();
+  }
+
+  function buildPartCard(item, index) {
+    const card = document.createElement("details");
+    card.className = "part-card";
+    card.dataset.partId = item.id;
+    card.open = draftParts.length <= 3;
+
+    const summary = document.createElement("summary");
+    const title = document.createElement("strong");
+    title.textContent = item.name;
+    const meta = document.createElement("span");
+    meta.className = "part-summary-meta";
+    const color = draftPalette.find((entry) => entry.id === item.paletteId);
+    meta.textContent = `×${item.quantity} · ${item.construction === "crochet" ? "钩织" : "辅料"} · ${color?.label ?? "未指定颜色"}`;
+    summary.append(title, meta);
+    card.append(summary);
+
+    const grid = document.createElement("div");
+    grid.className = "part-grid";
+
+    grid.append(labelledField("部件名称", textInput(item.name, (value) => {
+      updatePart(index, { name: value });
+      renderPartsList();
+    }, { maxLength: 80 }), `part-name-${index}`));
+
+    grid.append(labelledField("数量", numberInput(item.quantity, (value) => {
+      updatePart(index, { quantity: value === null ? null : Math.trunc(value) });
+      renderPartsList();
+    }, { min: 1, max: 20 }), `part-quantity-${index}`));
+
+    for (const axis of ["x", "y", "z"]) {
+      grid.append(labelledField(`${axis.toUpperCase()} 尺寸（毫米）`, numberInput(
+        item.targetDimensionsMm?.[axis] ?? null,
+        (value) => updatePart(index, {
+          targetDimensionsMm: { ...item.targetDimensionsMm, [axis]: value }
+        }),
+        { min: 10, max: 2000 }
+      ), `part-${axis}-${index}`));
+    }
+
+    grid.append(labelledField("主轴", selectInput(item.mainAxis, [
+      ["", "未指定"], ["x", "X"], ["y", "Y"], ["z", "Z"]
+    ], (value) => updatePart(index, { mainAxis: value })), `part-axis-${index}`));
+
+    grid.append(labelledField("起针端", selectInput(item.startSide, [
+      ["", "未指定"], ["negative", "负向端"], ["positive", "正向端"]
+    ], (value) => updatePart(index, { startSide: value })), `part-start-${index}`));
+
+    grid.append(labelledField("主色", selectInput(item.paletteId, [
+      ["", "未指定"],
+      ...draftPalette.map((entry) => [entry.id, `${entry.label}（${entry.hex}）`])
+    ], (value) => {
+      updatePart(index, { paletteId: value });
+      renderPartsList();
+    }), `part-color-${index}`));
+
+    grid.append(labelledField("类型", selectInput(item.construction, [
+      ["crochet", "钩织部件"], ["accessory", "非钩织辅料"]
+    ], (value) => {
+      updatePart(index, { construction: value });
+      renderPartsList();
+    }), `part-construction-${index}`));
+
+    const actions = document.createElement("div");
+    actions.className = "part-actions";
+
+    const duplicate = document.createElement("button");
+    duplicate.type = "button";
+    duplicate.className = "part-duplicate";
+    const plan = planPartDuplication(item, draftParts);
+    duplicate.textContent = plan.mode === "increase-quantity" ? `数量 +1（建议）` : "复制为新部件（建议）";
+    duplicate.disabled = partsReadOnly();
+    duplicate.setAttribute("aria-label", `${duplicate.textContent}：${item.name}`);
+    duplicate.addEventListener("click", () => applyDuplication(item, index, plan));
+    actions.append(duplicate);
+
+    const alternative = document.createElement("button");
+    alternative.type = "button";
+    alternative.className = "part-duplicate-alt";
+    const altPlan = plan.mode === "increase-quantity"
+      ? { mode: "new-part", reason: `已复制“${item.name}”为独立部件。` }
+      : { mode: "increase-quantity", quantity: item.quantity + 1, reason: `“${item.name}”数量改为 ${item.quantity + 1}。` };
+    alternative.textContent = altPlan.mode === "increase-quantity" ? "数量 +1" : "复制为新部件";
+    alternative.disabled = partsReadOnly()
+      || (altPlan.mode === "new-part" && draftParts.length >= MAX_PARTS)
+      || (altPlan.mode === "increase-quantity" && item.quantity >= 20);
+    alternative.setAttribute("aria-label", `${alternative.textContent}：${item.name}`);
+    alternative.addEventListener("click", () => applyDuplication(item, index, altPlan));
+    actions.append(alternative);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "part-remove";
+    remove.textContent = "删除";
+    remove.disabled = partsReadOnly();
+    remove.setAttribute("aria-label", `删除部件：${item.name}`);
+    remove.addEventListener("click", () => {
+      draftParts = draftParts.filter((_, position) => position !== index);
+      setPartsStatus(`已删除“${item.name}”，记得保存。`);
+      renderPartsEditor();
+    });
+    actions.append(remove);
+
+    card.append(grid, actions);
+    return card;
+  }
+
+  function applyDuplication(item, index, plan) {
+    if (plan.mode === "increase-quantity") {
+      const quantity = plan.quantity ?? item.quantity + 1;
+      draftParts = draftParts.map((entry, position) => (
+        position === index ? { ...entry, quantity } : entry
+      ));
+    } else {
+      const created = plan.part ?? {
+        ...structuredClone(item),
+        id: makeUniqueSlug(item.id, draftParts.map((entry) => entry.id)),
+        name: `${item.name} 2`,
+        quantity: 1
+      };
+      draftParts = [...draftParts, created];
+    }
+    setPartsStatus(`${plan.reason} 记得保存。`);
+    renderPartsEditor();
+  }
+
+  function renderPartsValidation() {
+    const validation = validatePartsAndPalette({ parts: draftParts, palette: draftPalette });
+    const paletteMessages = validation.fieldErrors.filter((error) => error.path.startsWith("palette"));
+    const partMessages = validation.fieldErrors.filter((error) => error.path.startsWith("parts"));
+    if (paletteError) paletteError.textContent = paletteMessages.map((error) => error.message).join(" ");
+    if (partsError) partsError.textContent = partMessages.map((error) => error.message).join(" ");
+    if (partsSave) partsSave.disabled = partsReadOnly() || partsSaving || !validation.ok;
+    return validation;
+  }
+
+  async function savePartsAndPalette() {
+    if (!activeProject || !designBaseSpec || partsSaving) return;
+    const validation = renderPartsValidation();
+    if (!validation.ok) {
+      setPartsStatus("请先修正部件或颜色中的问题。", true);
+      return;
+    }
+    partsSaving = true;
+    if (partsSave) partsSave.disabled = true;
+    setPartsStatus("正在保存部件与颜色…");
+    try {
+      const payload = buildDesignSpecPayload(buildDesignFormState(designBaseSpec), designBaseSpec);
+      payload.palette = draftPalette.map((color) => ({ ...color, hex: normalizeHex(color.hex) ?? color.hex }));
+      payload.parts = structuredClone(draftParts);
+      payload.fieldSources = { ...payload.fieldSources, palette: "user-entered", parts: "user-entered" };
+      const saved = await creativeJson(await creativeFetch(`/api/creative-projects/${activeProject.id}/design-spec`, {
+        method: "PUT",
+        cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseRevision: activeProject.activeDesignRevision ?? null, designSpec: payload })
+      }));
+      setPartsStatus(formatSavedAt(saved));
+      await selectProject(activeProject.id);
+      setWorkspace("parts", { persist: false });
+    } catch (error) {
+      const recovery = describeRecovery(error);
+      setPartsStatus(`${messageOf(error)} ${recovery.advice}`, true);
+      if (partsError) {
+        partsError.textContent = (error.fieldErrors ?? []).map((entry) => entry.message).join(" ");
+      }
+    } finally {
+      partsSaving = false;
+      renderPartsValidation();
+    }
+  }
+
   async function refreshProjects() {
     listState = { status: "loading", items: [], error: null };
     renderProjectList();
@@ -1148,6 +1701,14 @@ export function mountCreativeWorkspace(root = document) {
   });
 
   messageInput?.addEventListener("input", updateMessageCount);
+
+  partsSave?.addEventListener("click", () => void savePartsAndPalette());
+  paletteAdd?.addEventListener("click", () => {
+    const id = makeUniqueSlug(`color-${draftPalette.length + 1}`, draftPalette.map((entry) => entry.id));
+    draftPalette = [...draftPalette, { id, label: `颜色 ${draftPalette.length + 1}`, hex: "#c96832" }];
+    setPartsStatus("已新增一种颜色，请填写名称和色值后保存。");
+    renderPartsEditor();
+  });
 
   designForm?.addEventListener("submit", handleDesignSave);
   designConfirm?.addEventListener("click", () => void handleDesignConfirm());

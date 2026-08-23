@@ -172,6 +172,18 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="design-confirm-cancel"/);
     assert.match(html, /<option value="unspecified">/);
     assert.match(html, /<option value="advanced">/);
+
+    assert.match(html, /id="parts-editor"[^>]*hidden/);
+    assert.match(html, /id="palette-list"/);
+    assert.match(html, /id="palette-add"/);
+    assert.match(html, /id="palette-error"[^>]*role="alert"/);
+    assert.match(html, /id="palette-count"/);
+    assert.match(html, /id="parts-template-buttons"/);
+    assert.match(html, /id="parts-list"/);
+    assert.match(html, /id="parts-count"/);
+    assert.match(html, /id="parts-error"[^>]*role="alert"/);
+    assert.match(html, /id="parts-save"/);
+    assert.match(html, /id="parts-status"[^>]*role="status"/);
     assert.doesNotMatch(html, /id="creative-panel-creative"[^>]*hidden/);
 
     const [
@@ -203,6 +215,9 @@ test("local web app serves the upload workflow", async () => {
     assert.match(creativeWorkspaceScript, /\/design-spec/);
     assert.match(creativeWorkspaceScript, /\/confirm/);
     assert.match(creativeWorkspaceScript, /buildDesignSpecPayload/);
+    assert.match(creativeWorkspaceScript, /PART_TEMPLATES/);
+    assert.match(creativeWorkspaceScript, /planPaletteRemoval/);
+    assert.match(creativeWorkspaceScript, /validatePartsAndPalette/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);

@@ -3,6 +3,15 @@ import test from "node:test";
 
 import {
   DESIGN_FIELD_SOURCES,
+  MAX_PALETTE_ENTRIES,
+  MAX_PARTS,
+  PART_TEMPLATES,
+  buildPartFromTemplate,
+  makeUniqueSlug,
+  normalizeHex,
+  planPartDuplication,
+  planPaletteRemoval,
+  validatePartsAndPalette,
   MESSAGE_MAX_LENGTH,
   WORKSPACES,
   buildDesignFormState,
@@ -401,4 +410,154 @@ test("a successful save reports the exact revision and timestamp", () => {
     formatSavedAt(designSpec({ revision: 3, createdAt: "2026-08-23T12:34:56.000Z" })),
     "已保存为修订 3 · 2026-08-23T12:34:56.000Z"
   );
+});
+
+function part(overrides = {}) {
+  return {
+    id: "head",
+    name: "头部",
+    quantity: 1,
+    targetDimensionsMm: { x: 92, y: 86, z: 88 },
+    mainAxis: "y",
+    startSide: "negative",
+    paletteId: "orange",
+    construction: "crochet",
+    ...overrides
+  };
+}
+
+const PALETTE = [
+  { id: "orange", label: "主体橙", hex: "#C96832" },
+  { id: "cream", label: "腹部米", hex: "#F2E4CE" }
+];
+
+test("part templates cover the six common doll parts and produce valid parts", () => {
+  assert.deepEqual(PART_TEMPLATES.map((template) => template.key), [
+    "head",
+    "body",
+    "arm",
+    "leg",
+    "ear",
+    "tail"
+  ]);
+  assert.equal(MAX_PARTS, 24);
+  assert.equal(MAX_PALETTE_ENTRIES, 24);
+
+  const arm = buildPartFromTemplate(PART_TEMPLATES.find((t) => t.key === "arm"), [], PALETTE);
+  assert.equal(arm.id, "arm");
+  assert.equal(arm.name, "手臂");
+  assert.equal(arm.quantity, 2, "成对部件用数量表达，不复制成两个部件");
+  assert.equal(arm.construction, "crochet");
+  assert.equal(arm.paletteId, "orange", "默认引用调色板第一种颜色");
+
+  const head = buildPartFromTemplate(PART_TEMPLATES.find((t) => t.key === "head"), [], []);
+  assert.equal(head.quantity, 1);
+  assert.equal(head.paletteId, null, "调色板为空时不能悬空引用");
+});
+
+test("adding a template twice produces unique ids and names instead of duplicates", () => {
+  const template = PART_TEMPLATES.find((t) => t.key === "ear");
+  const first = buildPartFromTemplate(template, [], PALETTE);
+  const second = buildPartFromTemplate(template, [first], PALETTE);
+  assert.notEqual(first.id, second.id);
+  assert.notEqual(first.name, second.name);
+  assert.match(second.id, /^[a-z][a-z0-9-]{0,39}$/);
+});
+
+test("slugs stay within the schema pattern even for Chinese or symbol-only names", () => {
+  assert.equal(makeUniqueSlug("Left Arm", []), "left-arm");
+  assert.equal(makeUniqueSlug("头部", []), "part");
+  assert.equal(makeUniqueSlug("头部", ["part"]), "part-2");
+  assert.equal(makeUniqueSlug("!!!", ["part", "part-2"]), "part-3");
+  assert.match(makeUniqueSlug("A".repeat(80), []), /^[a-z][a-z0-9-]{0,39}$/);
+  // 数字开头的名称去掉前导数字后仍然有意义，只要结果合法即可。
+  assert.equal(makeUniqueSlug("9lives", []), "lives");
+});
+
+test("duplicating a paired part raises its quantity rather than creating a second model part", () => {
+  const arm = part({ id: "arm", name: "手臂", quantity: 1, paletteId: "orange" });
+  const plan = planPartDuplication(arm, [arm]);
+  assert.equal(plan.mode, "increase-quantity");
+  assert.equal(plan.quantity, 2);
+  assert.match(plan.reason, /数量/);
+
+  const alreadyPaired = planPartDuplication(part({ id: "arm", name: "手臂", quantity: 2 }), []);
+  assert.equal(alreadyPaired.mode, "increase-quantity");
+  assert.equal(alreadyPaired.quantity, 3);
+
+  const head = part();
+  const headPlan = planPartDuplication(head, [head]);
+  assert.equal(headPlan.mode, "new-part");
+  assert.notEqual(headPlan.part.id, head.id);
+  assert.notEqual(headPlan.part.name, head.name);
+  assert.equal(headPlan.part.quantity, 1);
+});
+
+test("a colour still referenced by a part cannot be deleted until the mapping changes", () => {
+  const parts = [part({ paletteId: "orange" }), part({ id: "belly", name: "腹部", paletteId: "cream" })];
+
+  const blocked = planPaletteRemoval("orange", parts);
+  assert.equal(blocked.ok, false);
+  assert.deepEqual(blocked.referencedBy, ["头部"]);
+  assert.match(blocked.message, /头部/);
+
+  const free = planPaletteRemoval("unused", parts);
+  assert.equal(free.ok, true);
+  assert.deepEqual(free.referencedBy, []);
+});
+
+test("parts and palette validation catches duplicates, dangling colours and limits", () => {
+  assert.deepEqual(validatePartsAndPalette({ parts: [part()], palette: PALETTE }).fieldErrors, []);
+
+  const duplicateId = validatePartsAndPalette({
+    parts: [part(), part({ name: "另一个头" })],
+    palette: PALETTE
+  });
+  assert.ok(duplicateId.fieldErrors.some((error) => error.path === "parts[1].id"));
+
+  const duplicateName = validatePartsAndPalette({
+    parts: [part(), part({ id: "head-2" })],
+    palette: PALETTE
+  });
+  assert.ok(duplicateName.fieldErrors.some((error) => error.path === "parts[1].name"));
+
+  const dangling = validatePartsAndPalette({ parts: [part({ paletteId: "ghost" })], palette: PALETTE });
+  assert.ok(dangling.fieldErrors.some((error) => error.path === "parts[0].paletteId"));
+
+  const badQuantity = validatePartsAndPalette({ parts: [part({ quantity: 21 })], palette: PALETTE });
+  assert.ok(badQuantity.fieldErrors.some((error) => error.path === "parts[0].quantity"));
+
+  const badDimension = validatePartsAndPalette({
+    parts: [part({ targetDimensionsMm: { x: 5, y: 86, z: 88 } })],
+    palette: PALETTE
+  });
+  assert.ok(badDimension.fieldErrors.some((error) => error.path === "parts[0].targetDimensionsMm.x"));
+
+  const tooMany = validatePartsAndPalette({
+    parts: Array.from({ length: MAX_PARTS + 1 }, (_, index) => part({ id: `p${index}`, name: `部件${index}` })),
+    palette: PALETTE
+  });
+  assert.ok(tooMany.fieldErrors.some((error) => error.path === "parts"));
+
+  const tooManyColors = validatePartsAndPalette({
+    parts: [],
+    palette: Array.from({ length: MAX_PALETTE_ENTRIES + 1 }, (_, index) => ({
+      id: `c${index}`,
+      label: `颜色${index}`,
+      hex: "#C96832"
+    }))
+  });
+  assert.ok(tooManyColors.fieldErrors.some((error) => error.path === "palette"));
+
+  const badHex = validatePartsAndPalette({ parts: [], palette: [{ id: "x", label: "错", hex: "红色" }] });
+  assert.ok(badHex.fieldErrors.some((error) => error.path === "palette[0].hex"));
+});
+
+test("hex colours are normalised to lower-case #RRGGBB and shorthand is expanded", () => {
+  assert.equal(normalizeHex("#C96832"), "#c96832");
+  assert.equal(normalizeHex("c96832"), "#c96832");
+  assert.equal(normalizeHex("#ABC"), "#aabbcc");
+  assert.equal(normalizeHex("  #C96832  "), "#c96832");
+  assert.equal(normalizeHex("红色"), null);
+  assert.equal(normalizeHex(""), null);
 });

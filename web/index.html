@@ -206,7 +206,36 @@
       </div>
 
       <div id="creative-panel-parts" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-parts" tabindex="-1" hidden>
-        <p class="history-empty">部件与颜色编辑将在 A-09 提供；确认设计后可在这里规划部件。</p>
+        <div id="parts-empty" class="history-empty">还没有设计修订。先在创意工作区生成一版建议，或在设计工作区保存草稿。</div>
+        <div id="parts-editor" class="parts-editor" hidden>
+          <section class="palette-section" aria-labelledby="palette-title">
+            <div class="parts-section-heading">
+              <h3 id="palette-title">项目调色板</h3>
+              <span id="palette-count" class="parts-count">0 / 24</span>
+            </div>
+            <div id="palette-list" class="palette-list"></div>
+            <button id="palette-add" type="button" class="parts-add-action">新增颜色</button>
+            <p id="palette-error" class="design-field-error" role="alert"></p>
+          </section>
+
+          <section class="parts-section" aria-labelledby="parts-title">
+            <div class="parts-section-heading">
+              <h3 id="parts-title">部件清单</h3>
+              <span id="parts-count" class="parts-count">0 / 24</span>
+            </div>
+            <div class="parts-templates">
+              <span class="parts-templates-label">快速添加：</span>
+              <div id="parts-template-buttons" class="parts-template-buttons"></div>
+            </div>
+            <div id="parts-list" class="parts-list"></div>
+            <p id="parts-error" class="design-field-error" role="alert"></p>
+          </section>
+
+          <div class="design-actions">
+            <button id="parts-save" type="button">保存部件与颜色</button>
+          </div>
+          <p id="parts-status" class="project-status" role="status" aria-live="polite"></p>
+        </div>
       </div>
     </section>
 
