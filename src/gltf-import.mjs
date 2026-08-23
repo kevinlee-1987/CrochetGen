@@ -45,23 +45,6 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function identityMatrix() {
-  return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-}
-
-/** 列主序 4×4 相乘，与 glTF 的 matrix 约定一致。 */
-function multiply(a, b) {
-  const out = new Array(16).fill(0);
-  for (let column = 0; column < 4; column += 1) {
-    for (let row = 0; row < 4; row += 1) {
-      let sum = 0;
-      for (let k = 0; k < 4; k += 1) sum += a[k * 4 + row] * b[column * 4 + k];
-      out[column * 4 + row] = sum;
-    }
-  }
-  return out;
-}
-
 function fromTranslationRotationScale(node) {
   const [tx, ty, tz] = node.translation ?? [0, 0, 0];
   const [qx, qy, qz, qw] = node.rotation ?? [0, 0, 0, 1];
@@ -328,7 +311,9 @@ function collectMeshNodes(json) {
 
   const collected = [];
   const onPath = new Set();
-  const visit = (index, parentIndex) => {
+  // 祖先链上的每一个局部矩阵都要带出去，包括不带网格的空节点——
+  // 建模软件常用 Empty 当父节点，只沿"带网格的节点"往上找会把它的变换整个漏掉。
+  const visit = (index, parentIndex, ancestorMatrices) => {
     if (!Number.isInteger(index) || index < 0 || index >= nodes.length) {
       fail("GLTF_INVALID_NODE", `场景引用了不存在的节点 ${index}。`);
     }
@@ -337,14 +322,17 @@ function collectMeshNodes(json) {
 
     const node = nodes[index];
     if (!isPlainObject(node)) fail("GLTF_INVALID_NODE", `节点 ${index} 不是结构化对象。`);
+    const localMatrix = localMatrixOf(node, index);
     if (node.mesh !== undefined) {
-      collected.push({ nodeIndex: index, parentIndex, node });
+      collected.push({ nodeIndex: index, parentIndex, node, localMatrix, ancestorMatrices });
     }
-    for (const child of node.children ?? []) visit(child, index);
+    for (const child of node.children ?? []) {
+      visit(child, index, [...ancestorMatrices, localMatrix]);
+    }
 
     onPath.delete(index);
   };
-  for (const root of roots) visit(root, null);
+  for (const root of roots) visit(root, null, []);
   return collected;
 }
 
@@ -396,7 +384,7 @@ export function parseGltf(input, { fileName = "" } = {}) {
 
   const meshes = Array.isArray(json.meshes) ? json.meshes : [];
   let triangleCount = 0;
-  const objects = meshNodes.map(({ nodeIndex, parentIndex, node }) => {
+  const objects = meshNodes.map(({ nodeIndex, parentIndex, node, localMatrix, ancestorMatrices }) => {
     const mesh = meshes[node.mesh];
     if (!isPlainObject(mesh)) fail("GLTF_NO_MESH", `节点 ${nodeIndex} 指向了不存在的网格。`);
     const primitives = Array.isArray(mesh.primitives) ? mesh.primitives : [];
@@ -457,7 +445,9 @@ export function parseGltf(input, { fileName = "" } = {}) {
       // 读不到名字就是 null，不用索引编一个出来。
       name: typeof node.name === "string" && node.name.length ? node.name : null,
       meshIndex: node.mesh,
-      localMatrix: localMatrixOf(node, nodeIndex),
+      localMatrix,
+      // 从根到父节点的局部矩阵，按顺序排列。展平由标准化层做。
+      ancestorMatrices,
       primitives: parsed
     };
   });
