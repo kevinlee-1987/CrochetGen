@@ -433,7 +433,15 @@ export function inspectStlBuffer(input) {
 }
 
 export async function preflightStl(inputPath) {
-  const buffer = await readFile(inputPath);
+  return preflightStlBuffer(await readFile(inputPath));
+}
+
+/**
+ * 与 preflightStl 完全相同的检查，只是直接吃字节。
+ * Phase C 的标准化产物在内存里，没必要先落一个临时文件再读回来。
+ */
+export function preflightStlBuffer(input) {
+  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input);
   if (buffer.length > MAX_FILE_BYTES) {
     throw new Error("STL exceeds the 25 MB file limit");
   }

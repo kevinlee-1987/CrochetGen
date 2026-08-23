@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { createCrochetGenServer } from "../src/web-server.mjs";
-import { renderFixture } from "../scripts/glb-fixtures.mjs";
+import { boxMesh, buildGlb, holedMesh, renderFixture } from "../scripts/glb-fixtures.mjs";
 
 const PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a"
@@ -134,6 +134,63 @@ async function withServer(run) {
     await close(server);
   }
 }
+
+test("上传时就跑门禁，不留一个待判定的中间态", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { base } = await readyProject(baseUrl);
+    const created = await json(await upload(base, renderFixture("two-objects")));
+    for (const part of created.body.parts) {
+      assert.equal(part.gate.outcome, "generatable");
+      assert.deepEqual(part.gate.reasons, []);
+      assert.equal(part.gate.preflightVersion, "1.1.0", "必须记下门禁版本，结论才能复现");
+    }
+  });
+});
+
+test("门禁不通过的部件，即使人工确认过也永远不可试钩", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { base } = await readyProject(baseUrl);
+    // 名字能映射到 body，但网格缺一个面。
+    const leaky = buildGlb({ objects: [{ name: "Body", ...holedMesh() }], materials: [] });
+    const created = await json(await upload(base, leaky));
+    assert.equal(created.status, 201, created.text);
+    assert.equal(created.body.parts[0].gate.outcome, "repair-and-recheck");
+    assert.ok(created.body.parts[0].gate.reasons[0].length > 0);
+
+    const confirmed = await json(await fetch(`${base}/model-assets/${created.body.id}/confirm`, {
+      method: "POST"
+    }));
+    assert.equal(confirmed.status, 200, confirmed.text);
+    assert.equal(
+      confirmed.body.readyForPattern,
+      false,
+      "不通过门禁的模型 100% 不得产出可试钩图解"
+    );
+  });
+});
+
+test("一个对象里有多个连通体时判重新拆件", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { base } = await readyProject(baseUrl);
+    const twoShells = buildGlb({
+      objects: [{
+        name: "Body",
+        positions: [
+          ...boxMesh({ center: [-2, 0, 0] }).positions,
+          ...boxMesh({ center: [2, 0, 0] }).positions
+        ],
+        indices: [
+          ...boxMesh().indices,
+          ...boxMesh().indices.map((index) => index + 8)
+        ]
+      }],
+      materials: []
+    });
+    const created = await json(await upload(base, twoShells));
+    assert.equal(created.body.parts[0].gate.outcome, "resplit");
+    assert.match(created.body.parts[0].gate.reasons[0], /连通体/);
+  });
+});
 
 test("上传一个多对象 GLB，拿回按对象拆好的部件清单", async () => {
   await withServer(async ({ baseUrl }) => {
@@ -346,13 +403,8 @@ test("人工确认后资产才算可用，且写成新修订", async () => {
     assert.equal(response.status, 200, confirmed.text);
     assert.equal(confirmed.body.revision, 2);
     assert.ok(confirmed.body.confirmedAt);
-    // 人工确认只是三个前置条件之一。门禁（C-07）还没跑，所以仍然不能进入图解——
-    // 确认动作不该把一个未经检查的模型抬成"可试钩"。
-    assert.equal(confirmed.body.readyForPattern, false);
-    assert.ok(
-      confirmed.body.parts[0].gate.reasons.some((reason) => reason.includes("门禁")),
-      "界面要能看出卡在哪一步"
-    );
+    // 三个前置条件齐了：单位已定、门禁通过、人工确认。
+    assert.equal(confirmed.body.readyForPattern, true);
 
     const repeat = await json(await fetch(`${base}/model-assets/${created.body.id}/confirm`, { method: "POST" }));
     assert.equal(repeat.status, 409, "已确认的资产不能再确认一次");

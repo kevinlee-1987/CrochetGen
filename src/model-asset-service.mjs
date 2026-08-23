@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 
 import { GltfImportError, parseGltf } from "./gltf-import.mjs";
+import { gatePart } from "./model-gate.mjs";
 import { SOURCE_UNITS, isReadyForPattern } from "./model-asset.mjs";
 import { ModelAssetStoreError, sniffModelFormat } from "./model-asset-store.mjs";
 import { ModelNormalizeError, normalizeModel } from "./model-normalizer.mjs";
@@ -194,13 +195,13 @@ export function createModelAssetService({
             triangleCount: part.triangleCount,
             boundingBoxMm: part.boundingBoxMm,
             worldTransform: part.worldTransform,
-            // 门禁在 C-07 才跑。在那之前一律按"还没判定"处理，
-            // 而不是先给一个乐观的 generatable。
-            gate: {
-              outcome: "repair-and-recheck",
-              reasons: ["尚未运行可钩织性门禁。"],
-              preflightVersion: "pending"
-            }
+            // 门禁在上传时就跑完，不留一个"待判定"的中间态：
+            // 未经检查的部件绝不能以任何形式看起来可用。
+            gate: gatePart({
+              stl: part.stl,
+              part,
+              planPart: plan.parts.find((entry) => entry.id === assigned.get(part.objectName)) ?? null
+            })
           })),
           createdAt: now()
         }, {
