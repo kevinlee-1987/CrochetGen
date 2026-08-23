@@ -104,10 +104,12 @@ export function createConceptAssetService({
   };
 
   return {
+    // 返回项目下全部概念图，包括属于更早设计修订的。改设计不应让历史概念图消失；
+    // 由调用方按 designRevision 区分"当前"和"已过期"。
     async listAssets(projectId) {
-      const project = await projectStore.readProject(projectId);
+      await projectStore.readProject(projectId);
       try {
-        return await store.listAssets(projectId, { designRevision: project.confirmedDesignRevision });
+        return await store.listAssets(projectId);
       } catch (error) {
         return rethrowStoreError(error);
       }

@@ -276,3 +276,30 @@ test("an invalid role list is rejected before the provider runs", async () => {
     assert.equal(calls, 0, "非法请求不能到达 Provider");
   }, { conceptProvider: counting });
 });
+
+test("concept images from an earlier design revision remain listed after the design changes", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { projectId, designRevision } = await makeConfirmedProject(baseUrl);
+    const created = await json(await generate(baseUrl, projectId, { requestId: "gen-old", roles: ["primary"] }));
+    assert.equal(created.body.images[0].designRevision, designRevision);
+
+    // 编辑并重新确认设计，产生一个更新的确认修订。
+    const edited = await json(await fetch(`${baseUrl}/api/creative-projects/${projectId}/design-spec`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        baseRevision: designRevision,
+        designSpec: { ...COMPLETE_SPEC, pose: "站姿" }
+      })
+    }));
+    const reconfirmed = await json(await fetch(
+      `${baseUrl}/api/creative-projects/${projectId}/design-revisions/${edited.body.revision}/confirm`,
+      { method: "POST" }
+    ));
+    assert.notEqual(reconfirmed.body.revision, designRevision);
+
+    const listed = await json(await fetch(`${baseUrl}/api/creative-projects/${projectId}/concept-assets`));
+    assert.equal(listed.body.total, 1, "改设计不能让历史概念图从列表里消失");
+    assert.equal(listed.body.items[0].designRevision, designRevision, "它仍然标记着自己属于哪一版设计");
+  });
+});

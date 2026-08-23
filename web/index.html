@@ -110,6 +110,45 @@
 
       <div id="creative-panel-design" class="creative-workspace-view" role="tabpanel" aria-labelledby="creative-tab-design" tabindex="-1" hidden>
         <div id="design-empty" class="history-empty">还没有设计修订。先在创意工作区生成一版建议，或直接在这里填写并保存草稿。</div>
+        <section id="concept-gallery" class="concept-gallery" aria-labelledby="concept-gallery-title">
+          <div class="parts-section-heading">
+            <h3 id="concept-gallery-title">概念图</h3>
+            <span class="creative-provider-badge">本地研究模拟器 · 离线占位图，不调用公网服务</span>
+          </div>
+          <p id="concept-notice" class="concept-notice" role="status" aria-live="polite"></p>
+
+          <div id="concept-actions" class="concept-actions" hidden>
+            <form id="concept-upload-form" class="concept-upload-form">
+              <div class="part-field">
+                <label for="concept-upload-input">上传自己的设计图</label>
+                <input id="concept-upload-input" name="conceptImage" type="file" accept="image/png,image/jpeg,image/webp">
+              </div>
+              <div class="part-field">
+                <label for="concept-upload-role">视图角色</label>
+                <select id="concept-upload-role" name="conceptRole">
+                  <option value="primary">主参考图</option>
+                  <option value="front">正面视图</option>
+                  <option value="side">侧面视图</option>
+                  <option value="back">背面视图</option>
+                  <option value="other">其他视图</option>
+                </select>
+              </div>
+              <div class="part-field">
+                <label for="concept-upload-unclear">待确认区域（每行一条）</label>
+                <textarea id="concept-upload-unclear" name="conceptUnclear" rows="2" placeholder="图中看不清的结构，例如：背面未体现"></textarea>
+              </div>
+              <button id="concept-upload-submit" type="submit">上传概念图</button>
+            </form>
+            <div class="concept-generate">
+              <button id="concept-generate" type="button">生成候选概念图</button>
+              <p class="concept-generate-note">由本地研究模拟器离线生成配色占位图，不表现真实造型。</p>
+            </div>
+          </div>
+
+          <div id="concept-list" class="concept-list" data-state="loading" aria-live="polite"></div>
+          <p id="concept-status" class="project-status" role="status" aria-live="polite"></p>
+        </section>
+
         <section id="project-overview" class="project-overview" aria-labelledby="project-overview-title" hidden>
           <h3 id="project-overview-title">项目总览</h3>
           <dl class="project-overview-grid">

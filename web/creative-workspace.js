@@ -530,6 +530,71 @@ export function describeConfirmState(designSpec) {
   };
 }
 
+const CONCEPT_ROLE_LABELS = {
+  primary: "主参考图",
+  front: "正面视图",
+  side: "侧面视图",
+  back: "背面视图",
+  other: "其他视图"
+};
+
+const CONCEPT_STATUS_LABELS = {
+  candidate: { label: "候选", mark: "○", tone: "neutral" },
+  selected: { label: "已选择", mark: "✓", tone: "ready" },
+  rejected: { label: "已拒绝", mark: "×", tone: "muted" }
+};
+
+export function describeConceptRole(role) {
+  return CONCEPT_ROLE_LABELS[role] ?? CONCEPT_ROLE_LABELS.other;
+}
+
+export function describeConceptStatus(status) {
+  return CONCEPT_STATUS_LABELS[status] ?? { label: "未知状态", mark: "?", tone: "neutral" };
+}
+
+export function describeConceptSource(asset) {
+  if (asset?.source !== "provider" || !asset.provider) return "你上传的";
+  return `${describeProviderLabel(asset.provider)} · seed ${asset.provider.seed}`;
+}
+
+export function buildConceptGalleryView({ status, items = [], error = null, confirmedRevision = null } = {}) {
+  if (confirmedRevision === null) {
+    return {
+      kind: "needs-design",
+      message: "请先在下方确认一版设计规格，概念图需要挂在已确认的设计上。"
+    };
+  }
+  if (status === "loading") return { kind: "loading", message: "正在读取概念图…" };
+  if (status === "failed") {
+    return {
+      kind: "failed",
+      message: `无法读取概念图：${error instanceof Error ? error.message : String(error)}`,
+      retryable: true
+    };
+  }
+  if (!items.length) {
+    return { kind: "empty", message: "还没有概念图。可以上传自己的设计图，或让本地研究模拟器生成候选。" };
+  }
+  // 属于旧设计修订的图不再代表当前设计，单独归入过期分组而不是混在候选里。
+  const current = items.filter((item) => item.designRevision === confirmedRevision);
+  const stale = items.filter((item) => item.designRevision !== confirmedRevision);
+  const selected = current.filter((item) => item.status === "selected");
+  return {
+    kind: "ready",
+    selected,
+    candidates: current.filter((item) => item.status === "candidate"),
+    rejected: current.filter((item) => item.status === "rejected"),
+    stale,
+    hasSelection: selected.length > 0,
+    selectionNotice: selected.length
+      ? null
+      : "还没有选择主参考图；部件计划需要先确定用哪一张。",
+    staleNotice: stale.length
+      ? `有 ${stale.length} 张概念图属于更早的设计修订，已单独归类。`
+      : null
+  };
+}
+
 export const DOWNSTREAM_STAGES = [
   { key: "concept", label: "创意与设计" },
   { key: "partPlan", label: "部件方案" },
@@ -870,6 +935,17 @@ export function mountCreativeWorkspace(root = document) {
   const designConfirmMark = root.querySelector("#design-confirm-mark");
   const designConfirmLabel = root.querySelector("#design-confirm-label");
   const designConfirmDetail = root.querySelector("#design-confirm-detail");
+  const conceptGallery = root.querySelector("#concept-gallery");
+  const conceptNotice = root.querySelector("#concept-notice");
+  const conceptActions = root.querySelector("#concept-actions");
+  const conceptList = root.querySelector("#concept-list");
+  const conceptStatus = root.querySelector("#concept-status");
+  const conceptUploadForm = root.querySelector("#concept-upload-form");
+  const conceptUploadInput = root.querySelector("#concept-upload-input");
+  const conceptUploadRole = root.querySelector("#concept-upload-role");
+  const conceptUploadUnclear = root.querySelector("#concept-upload-unclear");
+  const conceptUploadSubmit = root.querySelector("#concept-upload-submit");
+  const conceptGenerate = root.querySelector("#concept-generate");
   const projectOverview = root.querySelector("#project-overview");
   const overviewStatus = root.querySelector("#overview-status");
   const overviewTrust = root.querySelector("#overview-trust");
@@ -924,6 +1000,8 @@ export function mountCreativeWorkspace(root = document) {
   let draftParts = [];
   let draftPalette = [];
   let partsSaving = false;
+  let conceptState = { status: "loading", items: [], error: null };
+  let conceptBusy = false;
   let revisionItems = [];
   let viewingRevision = null;
   let viewedSpec = null;
@@ -1356,6 +1434,7 @@ export function mountCreativeWorkspace(root = document) {
     renderPartsEditor();
     renderProjectOverview();
     renderRevisionHistory();
+    renderConceptGallery();
   }
 
   function syncDesignActionState() {
@@ -1508,6 +1587,250 @@ export function mountCreativeWorkspace(root = document) {
       designSaving = false;
       if (designConfirmApply) designConfirmApply.disabled = false;
       syncDesignActionState();
+    }
+  }
+
+  function setConceptStatus(message, isError = false) {
+    if (!conceptStatus) return;
+    conceptStatus.textContent = message;
+    conceptStatus.classList.toggle("error", isError);
+  }
+
+  function conceptReadOnly() {
+    return !activeProject || activeProject.status === "archived";
+  }
+
+  async function loadConceptAssets() {
+    if (!activeProject) {
+      conceptState = { status: "ready", items: [], error: null };
+      renderConceptGallery();
+      return;
+    }
+    conceptState = { status: "loading", items: [], error: null };
+    renderConceptGallery();
+    try {
+      const body = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/concept-assets`,
+        { cache: "no-store" }
+      ));
+      conceptState = { status: "ready", items: body.items ?? [], error: null };
+    } catch (error) {
+      conceptState = { status: "failed", items: [], error };
+    }
+    renderConceptGallery();
+  }
+
+  function renderConceptGallery() {
+    if (!conceptGallery || !conceptList) return;
+    conceptGallery.hidden = !activeProject;
+    if (!activeProject) return;
+
+    const view = buildConceptGalleryView({
+      ...conceptState,
+      confirmedRevision: activeProject.confirmedDesignRevision ?? null
+    });
+    conceptList.dataset.state = view.kind;
+
+    const readOnly = conceptReadOnly() || view.kind === "needs-design";
+    if (conceptActions) conceptActions.hidden = readOnly;
+    if (conceptUploadSubmit) conceptUploadSubmit.disabled = readOnly || conceptBusy;
+    if (conceptGenerate) conceptGenerate.disabled = readOnly || conceptBusy;
+
+    if (conceptNotice) {
+      const notices = [
+        view.kind === "needs-design" ? view.message : null,
+        view.selectionNotice ?? null,
+        view.staleNotice ?? null
+      ].filter(Boolean);
+      conceptNotice.textContent = notices.join(" ");
+      conceptNotice.hidden = notices.length === 0;
+    }
+
+    if (view.kind !== "ready") {
+      const nodes = [emptyLine(view.message, view.kind === "failed")];
+      if (view.retryable) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "creative-retry";
+        retry.textContent = "重试读取";
+        retry.addEventListener("click", () => void loadConceptAssets());
+        nodes.push(retry);
+      }
+      conceptList.replaceChildren(...nodes);
+      return;
+    }
+
+    const groups = [
+      ["已选择", view.selected],
+      ["候选", view.candidates],
+      ["已拒绝", view.rejected],
+      ["属于更早设计修订", view.stale]
+    ].filter(([, items]) => items.length);
+    conceptList.replaceChildren(...groups.map(([title, items]) => buildConceptGroup(title, items)));
+  }
+
+  function buildConceptGroup(title, items) {
+    const group = document.createElement("div");
+    group.className = "concept-group";
+    const heading = document.createElement("h4");
+    heading.className = "concept-group-title";
+    heading.textContent = `${title}（${items.length}）`;
+    group.append(heading);
+    const grid = document.createElement("div");
+    grid.className = "concept-grid";
+    for (const item of items) grid.append(buildConceptCard(item));
+    group.append(grid);
+    return group;
+  }
+
+  function buildConceptCard(asset) {
+    const card = document.createElement("article");
+    card.className = "concept-card";
+    card.dataset.conceptId = asset.id;
+    card.dataset.status = asset.status;
+
+    const image = document.createElement("img");
+    image.className = "concept-thumbnail";
+    image.src = `/api/creative-projects/${asset.projectId}/concept-assets/${asset.id}/image`;
+    image.alt = `${describeConceptRole(asset.role)}概念图，${describeConceptSource(asset)}`;
+    image.loading = "lazy";
+    image.width = 160;
+    image.height = 160;
+
+    const heading = document.createElement("div");
+    heading.className = "concept-card-heading";
+    const role = document.createElement("strong");
+    role.textContent = describeConceptRole(asset.role);
+    const state = describeConceptStatus(asset.status);
+    const badge = document.createElement("span");
+    badge.className = "concept-state";
+    badge.dataset.tone = state.tone;
+    // 文字标签是主要信息，符号和颜色只是辅助。
+    badge.textContent = `${state.mark} ${state.label}`;
+    heading.append(role, badge);
+
+    const source = document.createElement("p");
+    source.className = "concept-source";
+    source.textContent = describeConceptSource(asset);
+
+    const nodes = [image, heading, source];
+
+    if (asset.unclearRegions.length) {
+      const unclearLabel = document.createElement("p");
+      unclearLabel.className = "concept-unclear-label";
+      unclearLabel.textContent = "待确认：";
+      const unclear = document.createElement("ul");
+      unclear.className = "concept-unclear";
+      for (const region of asset.unclearRegions) {
+        const item = document.createElement("li");
+        item.textContent = region;
+        unclear.append(item);
+      }
+      nodes.push(unclearLabel, unclear);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "concept-card-actions";
+    for (const [label, status] of [["选为此视图", "selected"], ["拒绝", "rejected"], ["恢复为候选", "candidate"]]) {
+      if (asset.status === status) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "concept-action";
+      button.textContent = label;
+      button.disabled = conceptReadOnly() || conceptBusy;
+      button.setAttribute("aria-label", `${label}：${describeConceptRole(asset.role)}概念图`);
+      button.addEventListener("click", () => void updateConceptSelection(asset.id, status));
+      actions.append(button);
+    }
+    nodes.push(actions);
+
+    card.append(...nodes);
+    return card;
+  }
+
+  async function updateConceptSelection(assetId, status) {
+    if (!activeProject || conceptBusy) return;
+    conceptBusy = true;
+    setConceptStatus("正在更新概念图状态…");
+    try {
+      await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/concept-assets/${assetId}/selection`,
+        {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ status })
+        }
+      ));
+      setConceptStatus("概念图状态已更新。");
+      await loadConceptAssets();
+    } catch (error) {
+      setConceptStatus(`${messageOf(error)} ${describeRecovery(error).advice}`, true);
+    } finally {
+      conceptBusy = false;
+      renderConceptGallery();
+    }
+  }
+
+  async function uploadConceptAsset(event) {
+    event.preventDefault();
+    if (!activeProject || conceptBusy) return;
+    const file = conceptUploadInput?.files?.[0];
+    if (!file) {
+      setConceptStatus("请先选择一张 PNG、JPEG 或 WebP 图片。", true);
+      conceptUploadInput?.focus();
+      return;
+    }
+    const unclearRegions = String(conceptUploadUnclear?.value ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    conceptBusy = true;
+    if (conceptUploadSubmit) conceptUploadSubmit.disabled = true;
+    setConceptStatus("正在上传概念图…");
+    try {
+      const form = new FormData();
+      form.append("image", file);
+      form.append("role", conceptUploadRole?.value ?? "primary");
+      form.append("unclearRegions", JSON.stringify(unclearRegions));
+      await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/concept-assets`,
+        { method: "POST", cache: "no-store", body: form }
+      ));
+      conceptUploadForm?.reset();
+      setConceptStatus("概念图已上传，可以选为该视图的参考图。");
+      await loadConceptAssets();
+    } catch (error) {
+      setConceptStatus(`${messageOf(error)} ${describeRecovery(error).advice}`, true);
+    } finally {
+      conceptBusy = false;
+      renderConceptGallery();
+    }
+  }
+
+  async function generateConceptAssets() {
+    if (!activeProject || conceptBusy) return;
+    conceptBusy = true;
+    if (conceptGenerate) conceptGenerate.disabled = true;
+    setConceptStatus("正在让本地研究模拟器生成候选…");
+    try {
+      const body = await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/concept-assets/generate`,
+        {
+          method: "POST",
+          cache: "no-store",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ requestId: newRequestId(), roles: ["primary", "side", "back"] })
+        }
+      ));
+      setConceptStatus(`已生成 ${body.images.length} 张候选，请选择一张作为参考图。`);
+      await loadConceptAssets();
+    } catch (error) {
+      setConceptStatus(`${messageOf(error)} ${describeRecovery(error).advice}`, true);
+    } finally {
+      conceptBusy = false;
+      renderConceptGallery();
     }
   }
 
@@ -2165,6 +2488,7 @@ export function mountCreativeWorkspace(root = document) {
       renderProjectList();
       renderDesignEditor();
       await loadRevisionHistory();
+      await loadConceptAssets();
       await loadMessages();
       return project;
     } catch (error) {
@@ -2264,6 +2588,8 @@ export function mountCreativeWorkspace(root = document) {
 
   messageInput?.addEventListener("input", updateMessageCount);
 
+  conceptUploadForm?.addEventListener("submit", uploadConceptAsset);
+  conceptGenerate?.addEventListener("click", () => void generateConceptAssets());
   revisionCompareRun?.addEventListener("click", () => void compareRevisions());
   revisionDraftFrom?.addEventListener("click", () => void createDraftFromViewedRevision());
   revisionBackToActive?.addEventListener("click", () => {

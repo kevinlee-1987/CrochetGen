@@ -151,6 +151,16 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="creative-message-status"[^>]*role="status"/);
     assert.match(html, /本地研究模拟器/);
 
+    assert.match(html, /id="concept-gallery"/);
+    assert.match(html, /id="concept-notice"[^>]*role="status"/);
+    assert.match(html, /<label for="concept-upload-input">/);
+    assert.match(html, /<label for="concept-upload-role">/);
+    assert.match(html, /<label for="concept-upload-unclear">/);
+    assert.match(html, /id="concept-upload-input"[^>]*accept="image\/png,image\/jpeg,image\/webp"/);
+    assert.match(html, /id="concept-generate"/);
+    assert.match(html, /id="concept-list"/);
+    assert.match(html, /id="concept-status"[^>]*role="status"/);
+
     assert.match(html, /id="project-overview"[^>]*hidden/);
     for (const field of ["status", "trust", "confirmed", "draft", "next"]) {
       assert.match(html, new RegExp(`id="overview-${field}"`));
@@ -241,6 +251,8 @@ test("local web app serves the upload workflow", async () => {
     assert.match(creativeWorkspaceScript, /buildRevisionHistoryView/);
     assert.match(creativeWorkspaceScript, /DOWNSTREAM_STAGES/);
     assert.match(creativeWorkspaceScript, /diffDesignRevisions/);
+    assert.match(creativeWorkspaceScript, /\/concept-assets/);
+    assert.match(creativeWorkspaceScript, /buildConceptGalleryView/);
     assert.equal(styleResponse.status, 200);
     assert.equal(scriptResponse.status, 200);
     assert.equal(previewScriptResponse.status, 200);

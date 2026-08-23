@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildConceptGalleryView,
+  describeConceptRole,
+  describeConceptSource,
+  describeConceptStatus,
   diffDesignRevisions,
   DOWNSTREAM_STAGES,
   buildProjectOverview,
@@ -830,4 +834,113 @@ test("a colour that only differs in letter case is not reported as a change", ()
   const real = designSpec({ palette: [{ id: "orange", label: "主体橙", hex: "#b85a28" }] });
   const changed = entriesOf(diffDesignRevisions(upper, real), "palette");
   assert.deepEqual(changed.map((entry) => entry.path), ["palette.orange.hex"]);
+});
+
+function conceptAsset(overrides = {}) {
+  return {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    projectId: "11111111-1111-4111-8111-111111111111",
+    revision: 1,
+    designRevision: 3,
+    role: "primary",
+    source: "user-upload",
+    status: "candidate",
+    mediaType: "image/png",
+    byteLength: 1024,
+    sha256: "a".repeat(64),
+    unclearRegions: [],
+    provider: null,
+    referenceHashes: [],
+    createdAt: "2026-08-23T10:00:00.000Z",
+    selectedAt: null,
+    ...overrides
+  };
+}
+
+test("concept roles and statuses are labelled in Chinese and never rely on colour alone", () => {
+  for (const role of ["primary", "front", "side", "back", "other"]) {
+    assert.ok(describeConceptRole(role).length > 0, role);
+  }
+  assert.equal(describeConceptRole("primary"), "主参考图");
+  assert.equal(describeConceptRole("unknown-role"), "其他视图");
+
+  const labels = ["candidate", "selected", "rejected"].map((status) => describeConceptStatus(status));
+  assert.equal(new Set(labels.map((item) => item.label)).size, 3);
+  assert.equal(new Set(labels.map((item) => item.mark)).size, 3);
+  assert.equal(describeConceptStatus("whatever").label, "未知状态");
+});
+
+test("the source line names the uploader or the simulator and exposes the seed", () => {
+  assert.equal(describeConceptSource(conceptAsset()), "你上传的");
+  assert.equal(
+    describeConceptSource(conceptAsset({
+      source: "provider",
+      provider: { name: "fake", model: "fixture-v1", promptVersion: "concept-v1", seed: 12345 }
+    })),
+    "本地研究模拟器 · seed 12345"
+  );
+  assert.equal(
+    describeConceptSource(conceptAsset({
+      source: "provider",
+      provider: { name: "acme", model: "m", promptVersion: "v", seed: 7 }
+    })),
+    "acme · seed 7"
+  );
+});
+
+test("the gallery tells the user to confirm a design before anything else", () => {
+  const view = buildConceptGalleryView({ status: "ready", items: [], confirmedRevision: null });
+  assert.equal(view.kind, "needs-design");
+  assert.match(view.message, /确认/);
+});
+
+test("the gallery separates loading, failure, empty and ready states", () => {
+  assert.equal(buildConceptGalleryView({ status: "loading", confirmedRevision: 3 }).kind, "loading");
+
+  const failed = buildConceptGalleryView({ status: "failed", error: "HTTP 500", confirmedRevision: 3 });
+  assert.equal(failed.kind, "failed");
+  assert.equal(failed.retryable, true);
+  assert.match(failed.message, /HTTP 500/);
+
+  const empty = buildConceptGalleryView({ status: "ready", items: [], confirmedRevision: 3 });
+  assert.equal(empty.kind, "empty");
+  assert.match(empty.message, /上传|生成/);
+});
+
+test("the gallery groups selected, candidate and rejected assets separately", () => {
+  const selected = conceptAsset({ id: "s", status: "selected", selectedAt: "2026-08-23T11:00:00.000Z" });
+  const candidate = conceptAsset({ id: "c" });
+  const rejected = conceptAsset({ id: "r", status: "rejected" });
+  const view = buildConceptGalleryView({
+    status: "ready",
+    items: [candidate, rejected, selected],
+    confirmedRevision: 3
+  });
+
+  assert.equal(view.kind, "ready");
+  assert.deepEqual(view.selected.map((item) => item.id), ["s"]);
+  assert.deepEqual(view.candidates.map((item) => item.id), ["c"]);
+  assert.deepEqual(view.rejected.map((item) => item.id), ["r"]);
+  assert.equal(view.hasSelection, true);
+});
+
+test("a gallery with no selection says so, because part planning depends on it", () => {
+  const view = buildConceptGalleryView({
+    status: "ready",
+    items: [conceptAsset()],
+    confirmedRevision: 3
+  });
+  assert.equal(view.hasSelection, false);
+  assert.match(view.selectionNotice, /选择/);
+});
+
+test("assets belonging to an older design revision are treated as stale, not shown as current", () => {
+  const view = buildConceptGalleryView({
+    status: "ready",
+    items: [conceptAsset({ id: "old", designRevision: 2 }), conceptAsset({ id: "new", designRevision: 3 })],
+    confirmedRevision: 3
+  });
+  assert.deepEqual(view.candidates.map((item) => item.id), ["new"]);
+  assert.deepEqual(view.stale.map((item) => item.id), ["old"]);
+  assert.match(view.staleNotice, /设计/);
 });

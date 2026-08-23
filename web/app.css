@@ -568,6 +568,37 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .creative-message-controls button:hover { background: var(--coral-dark); }
 .creative-message-controls button:disabled { opacity: 0.58; cursor: wait; }
 
+.concept-gallery { margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--white); }
+.concept-notice { margin: 0 0 10px; padding: 9px 11px; border: 1px solid var(--coral); border-radius: 9px; background: rgba(173, 69, 47, 0.06); color: var(--coral-dark); font-size: 11px; line-height: 1.55; }
+.concept-notice:empty, .concept-notice[hidden] { display: none; }
+.concept-actions { display: grid; gap: 12px; margin-bottom: 14px; padding-bottom: 13px; border-bottom: 1px solid var(--line); }
+.concept-upload-form { display: grid; gap: 8px; }
+.concept-upload-form textarea { width: 100%; min-height: 52px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--white); font: inherit; font-size: 12px; resize: vertical; }
+.concept-upload-form button, .concept-generate button { justify-self: start; min-height: 44px; padding: 0 18px; border: 1px solid var(--moss); border-radius: 10px; color: var(--white); background: var(--moss); font-size: 12px; font-weight: 720; cursor: pointer; }
+.concept-upload-form button:hover, .concept-generate button:hover { background: #526149; }
+.concept-upload-form button:disabled, .concept-generate button:disabled { opacity: 0.55; cursor: not-allowed; }
+.concept-generate { display: grid; gap: 5px; }
+.concept-generate-note { margin: 0; color: var(--muted-on-deep); font-size: 10px; line-height: 1.5; }
+.concept-list { display: grid; gap: 14px; }
+.concept-group { display: grid; gap: 8px; min-width: 0; }
+.concept-group-title { margin: 0; font-family: inherit; font-size: 10px; font-weight: 720; letter-spacing: 0.1em; color: var(--muted); text-transform: uppercase; }
+.concept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+.concept-card { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); }
+.concept-card[data-status="selected"] { border-color: #3f7a52; }
+/* 已拒绝靠文字标签和描边区分，不用 opacity——降低透明度会把卡片内所有文字的对比度一起拉垮。 */
+.concept-card[data-status="rejected"] { border-style: dashed; background: var(--paper-deep); }
+.concept-thumbnail { width: 100%; height: auto; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--white); image-rendering: pixelated; }
+.concept-card-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; font-size: 11px; }
+.concept-state { padding: 2px 8px; border-radius: 999px; background: var(--paper-deep); color: var(--muted-on-deep); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 9px; font-weight: 720; white-space: nowrap; }
+.concept-state[data-tone="ready"] { background: rgba(63, 122, 82, 0.18); color: #2f6640; }
+.concept-source { margin: 0; color: var(--muted-on-deep); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 9px; overflow-wrap: anywhere; }
+.concept-unclear-label { margin: 2px 0 0; color: var(--coral-dark); font-size: 10px; font-weight: 720; }
+.concept-unclear { margin: 0; padding-left: 16px; color: var(--muted-on-deep); font-size: 10px; line-height: 1.5; }
+.concept-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
+.concept-action { min-height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--white); font-size: 10px; font-weight: 720; cursor: pointer; }
+.concept-action:hover { border-color: var(--moss); }
+.concept-action:disabled { opacity: 0.5; cursor: not-allowed; }
+
 .project-overview { margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--white); }
 .project-overview h3 { margin: 0 0 10px; font-size: 14px; }
 .project-overview h4 { margin: 14px 0 8px; font-family: inherit; font-size: 10px; font-weight: 720; letter-spacing: 0.1em; color: var(--muted); text-transform: uppercase; }
@@ -783,6 +814,9 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
   .downstream-item { align-items: flex-start; flex-direction: column; gap: 3px; }
   .revision-compare-controls { flex-direction: column; align-items: stretch; }
   .revision-compare-controls button { width: 100%; }
+  .concept-grid { grid-template-columns: 1fr; }
+  .concept-upload-form button, .concept-generate button { justify-self: stretch; width: 100%; }
+  .concept-action { flex: 1 1 auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {
