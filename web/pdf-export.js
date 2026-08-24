@@ -294,6 +294,187 @@ export function buildMultiPartPdfPagePlan(model) {
   return pages;
 }
 
+const CONFIDENCE_LABELS = {
+  D: "D · 规格不完整",
+  C: "C · 未校准",
+  B: "B · 档案已校准",
+  A: "A · 实物已验证"
+};
+
+const BOM_KIND_LABELS = { yarn: "线材", stuffing: "填充棉", notion: "辅料" };
+
+/**
+ * 从 `/package.json` 那一份项目包构建整套 PDF 的文档模型（D-11）。
+ *
+ * **不做任何计算**。所有数字都来自包里落盘的 BomRevision 与 AssemblyVersion，
+ * 这正是「三处消费同一份」那条对策的落点：PDF、JSON、ZIP 都从这一份包出发，
+ * 没有第二处算法可以和别处算出不同的结果。
+ *
+ * 缺口原样带到封面上。一份 PDF 打印出来会被当成可以照着开工的东西，
+ * 所以「这份包还缺什么」必须印在第一页，而不是藏在某个 JSON 字段里。
+ */
+export function buildProjectPackagePdfDocumentModel(pkg) {
+  if (!pkg?.project?.id || !Array.isArray(pkg.patterns)) {
+    throw new Error("项目包数据不完整，无法导出 PDF");
+  }
+  if (pkg.patterns.length === 0) {
+    throw new Error("这个项目还没有任何图解，导不出 PDF");
+  }
+
+  const partsById = new Map(pkg.partPlan.parts.map((part) => [part.id, part]));
+  const colorByPaletteId = new Map(
+    (pkg.palette?.entries ?? []).map((entry) => [entry.designPaletteId, entry.colorCode])
+  );
+
+  const parts = pkg.patterns.map((entry) => {
+    const parameters = entry.parameters ?? {};
+    const material = [parameters.yarnName, parameters.yarnWeight, parameters.fiber]
+      .filter(Boolean).join(" · ");
+    const planPart = partsById.get(entry.partId);
+    return {
+      id: entry.partId,
+      name: entry.name,
+      quantity: entry.quantity,
+      // 图解的来源版本用内容哈希标识，不用 jobId：同一份几何重跑一次 jobId 会变，
+      // 但那还是同一份图解。
+      fileName: `${entry.partId}.json`,
+      resultVersion: entry.patternSha256,
+      targetLongestMm: parameters.targetLongestMm ?? "未记录",
+      stitchesPer10cm: parameters.stitchesPer10cm ?? "未记录",
+      roundsPer10cm: parameters.roundsPer10cm ?? "未记录",
+      material: material || (planPart?.paletteId
+        ? `设计色 ${planPart.paletteId}${colorByPaletteId.get(planPart.paletteId)
+          ? ` · ${colorByPaletteId.get(planPart.paletteId)}` : ""}`
+        : "未填写（当前研究版）"),
+      hook: parameters.hookSizeMm ? `${parameters.hookSizeMm} mm` : "未填写（当前研究版）",
+      trialProfile: "—",
+      terminology: entry.pattern?.terminology ?? "US",
+      glossary: Object.entries(entry.pattern?.glossary ?? {}).map(([term, meaning]) => `${term}: ${meaning}`),
+      warnings: (entry.pattern?.warnings ?? []).map((warning) => `${warning.code}: ${warning.message}`),
+      rounds: (entry.pattern?.rounds ?? []).map((round) => ({
+        round: round.round,
+        instruction: round.instructionZh,
+        startCount: round.startCount,
+        endCount: round.endCount,
+        symbols: (round.tokens ?? []).map(symbolText).join("  ")
+      })),
+      finish: entry.pattern?.finish
+    };
+  });
+
+  const steps = [...(pkg.assembly?.steps ?? [])]
+    .sort((left, right) => left.order - right.order)
+    .map((step) => {
+      const part = partsById.get(step.partId);
+      const targetPart = partsById.get(step.targetPartId);
+      return {
+        order: step.order,
+        partName: part ? `${part.name} ×${part.quantity}` : step.partId,
+        targetPartName: targetPart ? `${targetPart.name} ×${targetPart.quantity}` : step.targetPartId,
+        targetRound: step.targetRound,
+        position: step.position,
+        orientation: PROJECT_ORIENTATION_LABELS[step.orientation] ?? step.orientation,
+        method: PROJECT_METHOD_LABELS[step.method] ?? step.method,
+        instructions: step.instructions
+      };
+    });
+
+  const basePart = pkg.assembly ? partsById.get(pkg.assembly.basePartId) : null;
+
+  return {
+    fileName: `crochetgen-${pkg.project.id.slice(0, 8)}`
+      + `-d${pkg.design.revision}-p${pkg.partPlan.revision}.pdf`,
+    title: "CrochetGen 完整项目包",
+    subtitle: pkg.design.name,
+    metadata: {
+      projectId: pkg.project.id,
+      projectRevision: pkg.design.revision,
+      assemblyRevision: pkg.assembly ? pkg.assembly.revision : "—",
+      createdAt: pkg.generatedAt,
+      updatedAt: pkg.generatedAt,
+      distinctPartCount: parts.length,
+      totalPieces: parts.reduce((total, part) => total + part.quantity, 0),
+      basePartName: basePart ? `${basePart.name} ×${basePart.quantity}` : "未规划"
+    },
+    parts,
+    // 缺口按严重程度分开：blocking 的要印在封面最显眼处。
+    blocking: pkg.completeness.missing.filter((gap) => gap.level === "blocking"),
+    advisories: pkg.completeness.missing.filter((gap) => gap.level === "advisory"),
+    complete: pkg.completeness.complete,
+    assembly: pkg.assembly
+      ? { steps, finishingNotes: pkg.assembly.finishingNotes || "无额外收尾说明。" }
+      : null,
+    bom: pkg.bom
+      ? {
+        revision: pkg.bom.revision,
+        formulaVersion: pkg.bom.bomFormulaVersion,
+        confidence: CONFIDENCE_LABELS[pkg.bom.confidence] ?? pkg.bom.confidence,
+        // 条目原样列出。数值为空就印「—」，绝不在这里补一个看起来合理的数字。
+        items: pkg.bom.items.map((item) => ({
+          kind: BOM_KIND_LABELS[item.kind] ?? item.kind,
+          name: item.colorCode ?? item.name ?? item.paletteId ?? "—",
+          detail: item.kind === "yarn"
+            ? (item.partIds ?? []).join("、")
+            : item.kind === "notion"
+              ? (item.specification || "—")
+              : (item.partIds ?? []).join("、"),
+          amount: item.kind === "notion"
+            ? `${item.quantity} 个`
+            : item.estimatedGrams === null || item.estimatedGrams === undefined
+              ? "—"
+              : `${item.estimatedGrams} g`,
+          units: item.purchaseUnits === null || item.purchaseUnits === undefined
+            ? "—"
+            : `${item.purchaseUnits} 团`,
+          confidence: item.confidence,
+          missing: item.missing ?? []
+        })),
+        missingSummary: pkg.bom.missingSummary ?? []
+      }
+      : null,
+    disclaimer: pkg.disclaimer
+  };
+}
+
+export function buildProjectPackagePdfPagePlan(model) {
+  const pages = [{ kind: "cover" }];
+  for (let index = 0; index < model.parts.length; index += 6) {
+    pages.push({ kind: "parts-overview", parts: model.parts.slice(index, index + 6) });
+  }
+  for (const part of model.parts) {
+    for (let index = 0; index < part.rounds.length; index += 9) {
+      pages.push({
+        kind: "part-rounds",
+        part,
+        rounds: part.rounds.slice(index, index + 9),
+        first: index === 0,
+        last: index + 9 >= part.rounds.length
+      });
+    }
+  }
+  if (model.assembly) {
+    for (let index = 0; index < model.assembly.steps.length; index += 4) {
+      pages.push({
+        kind: "assembly",
+        steps: model.assembly.steps.slice(index, index + 4),
+        first: index === 0,
+        last: index + 4 >= model.assembly.steps.length
+      });
+    }
+  }
+  if (model.bom) {
+    for (let index = 0; index < model.bom.items.length; index += 8) {
+      pages.push({
+        kind: "bom",
+        items: model.bom.items.slice(index, index + 8),
+        first: index === 0,
+        last: index + 8 >= model.bom.items.length
+      });
+    }
+  }
+  return pages;
+}
+
 function createPageCanvas() {
   const canvas = document.createElement("canvas");
   canvas.width = PAGE_WIDTH;
@@ -698,6 +879,174 @@ function drawAssemblyPage(model, page, pageNumber, pageCount) {
   return canvas;
 }
 
+/**
+ * 项目包封面。和多部件项目那张的区别只有一处，但那一处是关键：
+ * 缺口印在最显眼的位置。一份 PDF 打印出来会被当成可以照着开工的东西，
+ * 把「还缺装配说明」藏在末页，等于赌读的人会翻到最后。
+ */
+function drawPackageCover(model, pageNumber, pageCount) {
+  const { canvas, context } = createPageCanvas();
+  context.fillStyle = model.complete ? "#65745b" : "#a54635";
+  context.fillRect(0, 0, 24, PAGE_HEIGHT);
+  context.fillStyle = "#252824";
+  setFont(context, 53, 700);
+  context.fillText(model.title, PAGE_MARGIN, 92);
+  context.fillStyle = "#d7654c";
+  setFont(context, 34, 700);
+  drawWrapped(context, model.subtitle, PAGE_MARGIN, 170, PAGE_WIDTH - (PAGE_MARGIN * 2), 43, 2);
+  drawRule(context, 278);
+
+  const { metadata } = model;
+  let y = 325;
+  const columnWidth = 490;
+  y = Math.max(
+    drawLabelValue(context, "设计版本", `d${metadata.projectRevision} · 装配 v${metadata.assemblyRevision}`, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(context, "部件规模", `${metadata.distinctPartCount} 种 · ${metadata.totalPieces} 件`, 650, y, columnWidth)
+  ) + 38;
+  y = Math.max(
+    drawLabelValue(context, "主体部件", metadata.basePartName, PAGE_MARGIN, y, columnWidth),
+    drawLabelValue(
+      context,
+      "线材包",
+      model.bom ? `第 ${model.bom.revision} 版 · ${model.bom.confidence}` : "未计算",
+      650,
+      y,
+      columnWidth
+    )
+  ) + 38;
+  y = drawLabelValue(context, "导出时间", metadata.createdAt, PAGE_MARGIN, y, columnWidth) + 54;
+
+  if (model.blocking.length) {
+    const height = 90 + (model.blocking.length * 62);
+    context.fillStyle = "rgba(165,70,53,0.12)";
+    context.fillRect(PAGE_MARGIN, y, PAGE_WIDTH - (PAGE_MARGIN * 2), height);
+    context.fillStyle = "#a54635";
+    setFont(context, 27, 700);
+    context.fillText("这份项目包并不完整，照着它做不出完整成品", PAGE_MARGIN + 28, y + 28);
+    context.fillStyle = "#4f554d";
+    setFont(context, 21);
+    let gapY = y + 82;
+    for (const gap of model.blocking) {
+      gapY = drawWrapped(
+        context,
+        `· ${gap.reason}`,
+        PAGE_MARGIN + 28,
+        gapY,
+        PAGE_WIDTH - (PAGE_MARGIN * 2) - 56,
+        29,
+        2
+      );
+      gapY += 6;
+    }
+    y += height + 34;
+  } else {
+    context.fillStyle = "#65745b";
+    setFont(context, 27, 700);
+    context.fillText("内容完整：图解、装配说明与线材包齐全", PAGE_MARGIN, y);
+    y += 68;
+  }
+
+  if (model.advisories.length) {
+    context.fillStyle = "#252824";
+    setFont(context, 24, 700);
+    context.fillText("需要留意", PAGE_MARGIN, y);
+    y += 44;
+    context.fillStyle = "#4f554d";
+    setFont(context, 20);
+    for (const gap of model.advisories) {
+      y = drawWrapped(context, `· ${gap.reason}`, PAGE_MARGIN, y, PAGE_WIDTH - (PAGE_MARGIN * 2), 28, 2) + 6;
+    }
+  }
+
+  context.fillStyle = "rgba(215,101,76,0.10)";
+  context.fillRect(PAGE_MARGIN, 1400, PAGE_WIDTH - (PAGE_MARGIN * 2), 220);
+  context.fillStyle = "#a54635";
+  setFont(context, 25, 700);
+  context.fillText("实物验证要求", PAGE_MARGIN + 28, 1430);
+  context.fillStyle = "#4f554d";
+  setFont(context, 21);
+  drawWrapped(context, model.disclaimer, PAGE_MARGIN + 28, 1480, PAGE_WIDTH - (PAGE_MARGIN * 2) - 56, 31, 4);
+  drawFooter(context, pageNumber, pageCount, metadata.projectId);
+  return canvas;
+}
+
+/**
+ * 线材包页。数值为空一律印「—」并在旁边写明缺什么——
+ * 印一个看起来合理的数字，用户会照着去买。
+ */
+function drawBomPage(model, page, pageNumber, pageCount) {
+  const { canvas, context } = createPageCanvas();
+  context.fillStyle = "#252824";
+  setFont(context, 38, 700);
+  context.fillText("线材包 BOM", PAGE_MARGIN, 72);
+  context.fillStyle = "#74786f";
+  setFont(context, 20);
+  context.fillText(
+    `第 ${model.bom.revision} 版 · 公式 ${model.bom.formulaVersion} · 置信 ${model.bom.confidence}`,
+    PAGE_MARGIN,
+    125
+  );
+  drawRule(context, 170);
+
+  let y = 205;
+  for (const item of page.items) {
+    const height = item.missing.length ? 200 : 140;
+    context.fillStyle = "rgba(255,255,255,0.55)";
+    context.fillRect(PAGE_MARGIN, y, PAGE_WIDTH - (PAGE_MARGIN * 2), height);
+    context.fillStyle = "#d7654c";
+    setFont(context, 26, 700);
+    context.fillText(`${item.kind} · ${item.name}`, PAGE_MARGIN + 22, y + 20);
+    context.fillStyle = "#74786f";
+    setFont(context, 18);
+    drawWrapped(context, item.detail, PAGE_MARGIN + 22, y + 60, 700, 26, 1);
+    context.fillStyle = "#252824";
+    setFont(context, 24, 700);
+    context.fillText(item.amount, 790, y + 20);
+    context.fillText(item.units, 980, y + 20);
+    context.fillStyle = "#74786f";
+    setFont(context, 18, 600);
+    context.fillText(`置信 ${item.confidence}`, 790, y + 62);
+
+    if (item.missing.length) {
+      context.fillStyle = "#a54635";
+      setFont(context, 19);
+      drawWrapped(
+        context,
+        `缺少依据：${item.missing.join("；")}`,
+        PAGE_MARGIN + 22,
+        y + 108,
+        PAGE_WIDTH - (PAGE_MARGIN * 2) - 44,
+        27,
+        3
+      );
+    }
+    y += height + 20;
+  }
+
+  if (page.last && model.bom.missingSummary.length) {
+    y += 15;
+    context.fillStyle = "#252824";
+    setFont(context, 25, 700);
+    context.fillText("还缺什么", PAGE_MARGIN, y);
+    y += 46;
+    context.fillStyle = "#4f554d";
+    setFont(context, 20);
+    for (const gap of model.bom.missingSummary) {
+      y = drawWrapped(
+        context,
+        `· ${gap.reason}（影响 ${gap.affectedItems} 条）`,
+        PAGE_MARGIN,
+        y,
+        PAGE_WIDTH - (PAGE_MARGIN * 2),
+        28,
+        2
+      ) + 6;
+    }
+  }
+  drawFooter(context, pageNumber, pageCount, model.metadata.projectId);
+  return canvas;
+}
+
 function canvasJpeg(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(async (blob) => {
@@ -770,6 +1119,47 @@ export async function createMultiPartProjectPdf(input) {
 
 export async function downloadMultiPartProjectPdf(input) {
   const result = await createMultiPartProjectPdf(input);
+  const url = URL.createObjectURL(result.blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = result.fileName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return result;
+}
+
+/**
+ * 从 `/api/creative-projects/:id/package.json` 那一份包生成整套 PDF。
+ *
+ * 入参就是接口返回的那个对象——PDF 和 ZIP、JSON 消费的是同一份数据，
+ * 不存在第二处可以算出不同结果的地方。
+ */
+export async function createProjectPackagePdf(pkg) {
+  const model = buildProjectPackagePdfDocumentModel(pkg);
+  const pagePlan = buildProjectPackagePdfPagePlan(model);
+  const canvases = pagePlan.map((page, index) => {
+    const pageNumber = index + 1;
+    if (page.kind === "cover") return drawPackageCover(model, pageNumber, pagePlan.length);
+    if (page.kind === "parts-overview") {
+      return drawPartsOverviewPage(model, page.parts, pageNumber, pagePlan.length);
+    }
+    if (page.kind === "part-rounds") {
+      return drawProjectRoundsPage(model, page, pageNumber, pagePlan.length);
+    }
+    if (page.kind === "bom") return drawBomPage(model, page, pageNumber, pagePlan.length);
+    return drawAssemblyPage(model, page, pageNumber, pagePlan.length);
+  });
+  const imagePages = await Promise.all(canvases.map(canvasJpeg));
+  const bytes = buildImagePdf(imagePages);
+  return {
+    blob: new Blob([bytes], { type: "application/pdf" }),
+    pageCount: pagePlan.length,
+    fileName: model.fileName
+  };
+}
+
+export async function downloadProjectPackagePdf(pkg) {
+  const result = await createProjectPackagePdf(pkg);
   const url = URL.createObjectURL(result.blob);
   const anchor = document.createElement("a");
   anchor.href = url;

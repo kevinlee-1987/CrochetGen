@@ -57,3 +57,36 @@ The raw Pattern JSON remains available separately. The project envelope is the p
 - Warnings remain non-blocking but are included in the PDF and JSON.
 
 Automated coverage lives in `tests/pdf-export.test.mjs` and `tests/web-server.test.mjs`. Browser acceptance also verifies the PDF MIME type, header/footer markers, page count, artifact size, repeatable project JSON, mobile layout, and failure-state visibility.
+
+## Creative-project package (Phase D)
+
+A creative project exposes two server-side endpoints and one browser-side export. All three read the **same** package document:
+
+- `GET /api/creative-projects/:id/package.json` — the complete package model.
+- `GET /api/creative-projects/:id/package.zip` — a store-mode ZIP containing that same model plus the pieces split out of it.
+- **导出整套 PDF** in the creative workspace — `downloadProjectPackagePdf(pkg)` builds the PDF in the browser from the JSON returned by `package.json`.
+
+This is the single-engine rule from the Phase D plan §9: the BOM and assembly numbers are read verbatim from the stored `BomRevision` and `AssemblyVersion`. No layer recomputes them, so page, PDF, JSON and ZIP cannot disagree.
+
+### ZIP layout
+
+```
+project-package.json   the complete model, identical to GET /package.json
+README.txt             plain text; gaps are listed before the contents
+patterns/<partId>.json one file per part, the same Pattern JSON as in the model
+assembly.json          present only when an assembly version exists
+bom.json               present only when a BOM revision exists
+```
+
+The ZIP is written by `src/zip-store.mjs`: store mode (no compression), CRC-32 per entry, UTF-8 filenames with general-purpose bit 11 set, and a caller-supplied timestamp so the same inputs produce a byte-identical archive. There is no runtime dependency. Paths that are absolute, contain `..`, or use backslashes are rejected, and duplicate entry names are an error rather than a silent overwrite. The output has been verified against Python's `zipfile` module (`testzip()` reports no CRC errors; UTF-8 names, binary content and zero-byte entries all round-trip).
+
+### Incomplete packages
+
+A package can always be exported once at least one pattern exists. `completeness.missing` records every gap with a level:
+
+- `blocking` — the package cannot be worked from as-is: a part has no pattern, a pattern is stale, the assembly is missing or stale, the BOM is missing, stale, or graded D, or a design colour is not yet bound to a material.
+- `advisory` — worth knowing but not disqualifying, e.g. that `DesignSpec.accessories` records quantities but not lengths.
+
+`completeness.complete` is false whenever any `blocking` gap exists. The README lists blocking gaps **before** the contents, and the PDF prints them on the **cover**, because a printed PDF is read as something you can start working from.
+
+The download name is `crochetgen-<first 8 project-id characters>-d<design revision>-p<part-plan revision>.zip` (`.pdf` for the PDF). The project name is deliberately not copied into it: names can be edited, and two identically named files would then be different versions.

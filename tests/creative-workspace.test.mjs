@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildProjectPackageView,
   buildPartTaskView,
   describePlanInvalidation,
   buildTaskSubmissionSummary,
@@ -1223,4 +1224,63 @@ test("部件计划过期时给出可直接展示的横幅，未过期时没有�
     }
   });
   assert.match(banner, /概念图/);
+});
+
+test("项目包视图只摆不算——完整与否直接照包里的结论", () => {
+  const complete = buildProjectPackageView({
+    status: "ready",
+    package: {
+      patterns: [{ partId: "body" }, { partId: "head" }],
+      assembly: { revision: 1 },
+      bom: { revision: 2, confidence: "C" },
+      completeness: { complete: true, missing: [] }
+    }
+  });
+  assert.equal(complete.state, "内容完整");
+  assert.deepEqual(complete.rows, []);
+  assert.match(complete.summary, /图解 2 份/);
+  assert.match(complete.summary, /BOM 第 2 版/);
+  assert.equal(complete.canExport, true);
+});
+
+test("缺口在页面上按严重程度分开显示", () => {
+  const view = buildProjectPackageView({
+    status: "ready",
+    package: {
+      patterns: [{ partId: "body" }],
+      assembly: null,
+      bom: null,
+      completeness: {
+        complete: false,
+        missing: [
+          { area: "assembly", level: "blocking", reason: "还没有装配说明。" },
+          { area: "bom", level: "advisory", reason: "设计规格只记录数量。" }
+        ]
+      }
+    }
+  });
+  assert.equal(view.state, "缺 1 项");
+  assert.equal(view.rows[0].mark, "×");
+  assert.equal(view.rows[0].tone, "blocked");
+  assert.equal(view.rows[0].area, "装配说明");
+  assert.equal(view.rows[1].mark, "!");
+  assert.equal(view.rows[1].tone, "neutral");
+  // 不完整照样能导草稿——这是计划退出门槛第 14 条。
+  assert.equal(view.canExport, true);
+});
+
+test("一份图解都没有时不给导出", () => {
+  const view = buildProjectPackageView({
+    status: "ready",
+    package: { patterns: [], assembly: null, bom: null, completeness: { complete: false, missing: [] } }
+  });
+  assert.equal(view.canExport, false);
+});
+
+test("加载中与出错各有各的说法，不混成一句「暂无数据」", () => {
+  assert.equal(buildProjectPackageView({ status: "loading" }).state, "加载中");
+  const failed = buildProjectPackageView({ status: "error", error: new Error("读不到项目。") });
+  assert.equal(failed.state, "读不到");
+  assert.equal(failed.summary, "读不到项目。");
+  assert.equal(failed.canExport, false);
 });

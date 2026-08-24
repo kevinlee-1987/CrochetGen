@@ -784,6 +784,55 @@ export function buildPatternBatchView(result, { partNames = {} } = {}) {
   };
 }
 
+const PACKAGE_AREA_LABELS = {
+  patterns: "图解",
+  assembly: "装配说明",
+  bom: "线材包",
+  palette: "调色板"
+};
+
+/**
+ * 把 `/package.json` 那一份包摆成页面上的一小块（D-11）。
+ *
+ * 页面、PDF、ZIP 读的是同一份包，所以这里也只做「摆」，不做「算」：
+ * 一旦这里自己推一次「够不够完整」，页面就会有机会和 PDF 说得不一样。
+ */
+export function buildProjectPackageView({ status, package: pkg = null, error = null } = {}) {
+  if (status === "loading") return { state: "加载中", rows: [], summary: "正在检查项目包内容…", canExport: false };
+  if (status === "error") {
+    return {
+      state: "读不到",
+      rows: [],
+      summary: error?.message ?? "读取项目包失败。",
+      canExport: false
+    };
+  }
+  if (!pkg) return { state: "—", rows: [], summary: "还没有检查过项目包内容。", canExport: false };
+
+  const rows = (pkg.completeness?.missing ?? []).map((gap) => ({
+    area: PACKAGE_AREA_LABELS[gap.area] ?? gap.area,
+    level: gap.level,
+    // blocking 和 advisory 在页面上必须一眼分得开：前者是「照着做不出来」，
+    // 后者是「做得出来但有一处要留意」。
+    mark: gap.level === "blocking" ? "×" : "!",
+    tone: gap.level === "blocking" ? "blocked" : "neutral",
+    reason: gap.reason
+  }));
+
+  const blocking = rows.filter((row) => row.level === "blocking").length;
+  return {
+    state: pkg.completeness?.complete ? "内容完整" : `缺 ${blocking} 项`,
+    rows,
+    summary: pkg.completeness?.complete
+      ? `图解 ${pkg.patterns?.length ?? 0} 份`
+        + `${pkg.assembly ? `　装配第 ${pkg.assembly.revision} 版` : ""}`
+        + `${pkg.bom ? `　BOM 第 ${pkg.bom.revision} 版（置信 ${pkg.bom.confidence}）` : ""}`
+      : "这份项目包并不完整，导出的是草稿。",
+    // 一份图解都没有就没什么可导的；其余情况允许导草稿（计划退出门槛第 14 条）。
+    canExport: (pkg.patterns?.length ?? 0) > 0
+  };
+}
+
 const CONCEPT_ROLE_LABELS = {
   primary: "主参考图",
   front: "正面视图",
@@ -1227,6 +1276,13 @@ export function mountCreativeWorkspace(root = document) {
   const patternBatchSync = root.querySelector("#pattern-batch-sync");
   const patternBatchResult = root.querySelector("#pattern-batch-result");
   const patternBatchStatus = root.querySelector("#pattern-batch-status");
+  const projectPackageState = root.querySelector("#project-package-state");
+  const projectPackageNotice = root.querySelector("#project-package-notice");
+  const projectPackageRefresh = root.querySelector("#project-package-refresh");
+  const projectPackageZip = root.querySelector("#project-package-zip");
+  const projectPackagePdf = root.querySelector("#project-package-pdf");
+  const projectPackageGaps = root.querySelector("#project-package-gaps");
+  const projectPackageStatus = root.querySelector("#project-package-status");
 
   const partTasks = root.querySelector("#part-tasks");
   const partTasksProgress = root.querySelector("#part-tasks-progress");
@@ -3682,6 +3738,79 @@ export function mountCreativeWorkspace(root = document) {
     control.addEventListener("click", () => setWorkspace(control.dataset.creativeWorkspace));
   }
 
+  // 项目包（D-11）。页面、PDF、ZIP 都从 /package.json 那一份出发——
+  // 页面这里自己再推一次「够不够完整」，就会有机会和 PDF 说得不一样。
+  let projectPackage = null;
+
+  function renderProjectPackage(view) {
+    if (projectPackageState) projectPackageState.textContent = view.state;
+    if (projectPackageStatus) projectPackageStatus.textContent = view.summary;
+    if (projectPackageGaps) {
+      projectPackageGaps.replaceChildren(...view.rows.map((row) => {
+        const item = document.createElement("li");
+        item.className = "part-task-row";
+        item.dataset.tone = row.tone;
+        item.textContent = `${row.mark} ${row.area}：${row.reason}`;
+        return item;
+      }));
+    }
+    for (const button of [projectPackageZip, projectPackagePdf]) {
+      if (button) button.disabled = !view.canExport;
+    }
+  }
+
+  async function loadProjectPackage() {
+    if (!activeProject) {
+      renderProjectPackage(buildProjectPackageView({ status: "idle" }));
+      return null;
+    }
+    renderProjectPackage(buildProjectPackageView({ status: "loading" }));
+    try {
+      projectPackage = await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/package.json`,
+        { cache: "no-store" }
+      ));
+      renderProjectPackage(buildProjectPackageView({ status: "ready", package: projectPackage }));
+      return projectPackage;
+    } catch (error) {
+      projectPackage = null;
+      renderProjectPackage(buildProjectPackageView({ status: "error", error }));
+      return null;
+    }
+  }
+
+  projectPackageRefresh?.addEventListener("click", () => void loadProjectPackage());
+
+  projectPackageZip?.addEventListener("click", () => {
+    if (!activeProject) return;
+    // ZIP 由服务端打好，浏览器只负责触发下载：包的内容不在这里拼，
+    // 拼一次就多一份可能和 /package.json 不一致的真相。
+    const anchor = document.createElement("a");
+    anchor.href = `/api/creative-projects/${activeProject.id}/package.zip`;
+    anchor.download = "";
+    anchor.click();
+  });
+
+  projectPackagePdf?.addEventListener("click", async () => {
+    const pkg = projectPackage ?? await loadProjectPackage();
+    if (!pkg) return;
+    if (projectPackageNotice) {
+      projectPackageNotice.hidden = false;
+      projectPackageNotice.textContent = "正在生成 PDF…";
+    }
+    try {
+      const { downloadProjectPackagePdf } = await import("/pdf-export.js");
+      const result = await downloadProjectPackagePdf(pkg);
+      if (projectPackageNotice) {
+        projectPackageNotice.textContent = `已导出 ${result.fileName}（${result.pageCount} 页）。`;
+      }
+    } catch (error) {
+      if (projectPackageNotice) {
+        projectPackageNotice.textContent = error instanceof Error ? error.message : String(error);
+      }
+    }
+  });
+
   refreshButton?.addEventListener("click", () => void refreshProjects());
 
   setWorkspace("creative", { persist: false });
@@ -3689,7 +3818,9 @@ export function mountCreativeWorkspace(root = document) {
   renderDesignEditor();
   void restoreProjects();
 
-  return { refreshProjects, selectProject, setWorkspace };
+  renderProjectPackage(buildProjectPackageView({ status: "idle" }));
+
+  return { refreshProjects, selectProject, setWorkspace, loadProjectPackage };
 }
 
 if (typeof document !== "undefined") {

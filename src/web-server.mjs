@@ -24,6 +24,7 @@ import { hasCompletePackaging, validateMaterialSpec } from "./project-palette.mj
 import { createProjectPaletteService } from "./project-palette-service.mjs";
 import { createAssemblyService } from "./assembly-service.mjs";
 import { createBomService } from "./bom-service.mjs";
+import { createProjectPackageService } from "./project-package-service.mjs";
 import { loadCoefficientTable } from "./bom-coefficients.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -62,7 +63,7 @@ const PREVIEW_ASSETS = new Map([
 
 // charset 只对文本类型有意义。给 PNG、STL 这类二进制挂 charset 是错的，
 // 严格的客户端会据此尝试按文本解码。
-const TEXT_CONTENT_TYPE = /^text\/|^application\/(json|javascript|xml)|\+json$|\+xml$/;
+const TEXT_CONTENT_TYPE = /^text\/|^application\/(json|javascript|xml)$|\+json$|\+xml$/;
 
 function send(response, status, body, contentType) {
   response.writeHead(status, {
@@ -1664,6 +1665,15 @@ export function createCrochetGenServer({
     ),
     loadTable: () => loadCoefficientTable()
   });
+  const projectPackageService = createProjectPackageService({
+    store: creativeProjectStore,
+    partPlanService,
+    partTaskService,
+    paletteService: projectPaletteService,
+    assemblyService,
+    bomService,
+    readPatternJob
+  });
   const projectOverviewService = createProjectOverviewService({
     projectStore: creativeProjectStore,
     conceptStore: conceptAssetStore,
@@ -1903,6 +1913,39 @@ export function createCrochetGenServer({
             return;
           }
           sendJson(response, 201, await projectPaletteService.derivePalette(paletteMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const packageJsonMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/package\.json$/
+      );
+      if (request.method === "GET" && packageJsonMatch) {
+        try {
+          sendJson(response, 200, await projectPackageService.getPackage(packageJsonMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const packageZipMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/package\.zip$/
+      );
+      if (request.method === "GET" && packageZipMatch) {
+        try {
+          const { bytes, fileName } = await projectPackageService.getZip(packageZipMatch[1]);
+          response.writeHead(200, {
+            "content-type": "application/zip",
+            "content-length": String(bytes.length),
+            // 项目包是要保存下来的东西，不该在浏览器里就地打开。
+            "content-disposition": `attachment; filename="${fileName}"`,
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff"
+          });
+          response.end(Buffer.from(bytes));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

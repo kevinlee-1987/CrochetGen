@@ -1,0 +1,303 @@
+// D-11：项目包文档模型。
+//
+// 这一层要守两条：
+// 1. **只有一份真相**。包里的 BOM 数字必须逐字来自落盘的 BomRevision，
+//    不在这里重算——三处各算一遍是计划 §9 列的头号风险。
+// 2. **缺口要醒目**。一份看起来完整、实际没有装配说明的包，
+//    比一份明说「还没写」的草稿危险得多：前者会被当成可以直接开工的东西。
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { buildProjectPackage, packageEntries, renderReadme } from "../src/project-package.mjs";
+
+const GENERATED_AT = "2026-08-24T10:00:00.000Z";
+
+const PROJECT = { id: "11111111-1111-4111-8111-111111111111", name: "坐姿小狐狸", status: "draft" };
+
+const DESIGN = {
+  revision: 2,
+  name: "坐姿小狐狸",
+  promptSummary: "橙色坐姿小狐狸。",
+  targetDimensionsMm: { height: 220, width: 150, depth: 135 },
+  style: ["大头"],
+  pose: "坐姿",
+  difficulty: "beginner",
+  palette: [{ id: "orange", label: "主体橙", hex: "#c96832" }],
+  accessories: [{ id: "safety-eyes", name: "安全眼", quantity: 2, specification: "12mm 黑色" }]
+};
+
+const PART_PLAN = {
+  revision: 6,
+  conceptAssetId: "99999999-9999-4999-8999-999999999999",
+  parts: [
+    { id: "body", name: "身体", quantity: 1, construction: "crochet", paletteId: "orange", parentPartId: null },
+    { id: "head", name: "头", quantity: 1, construction: "crochet", paletteId: "orange", parentPartId: "body" }
+  ]
+};
+
+const PALETTE = {
+  revision: 3,
+  entries: [{
+    designPaletteId: "orange",
+    designHex: "#c96832",
+    materialProfileId: "33333333-3333-4333-8333-333333333333",
+    colorCode: "橙 402"
+  }]
+};
+
+const pattern = (rounds) => ({
+  status: "ready-for-physical-trial",
+  rounds: Array.from({ length: rounds }, (unused, index) => ({
+    round: index + 1,
+    tokens: [{ type: "sc", count: 12 }]
+  }))
+});
+
+const PATTERNS = [
+  { partId: "head", jobId: "55555555-5555-4555-8555-555555555555", patternSha256: "b".repeat(64), pattern: pattern(12) },
+  { partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64), pattern: pattern(20) }
+];
+
+const ASSEMBLY = {
+  revision: 1,
+  basePartId: "body",
+  steps: [{
+    id: "66666666-6666-4666-8666-666666666666",
+    order: 1,
+    partId: "head",
+    targetPartId: "body",
+    targetRound: 18,
+    position: "身体顶端居中",
+    orientation: "upward",
+    method: "sew",
+    instructions: "沿一圈藏针缝合。"
+  }],
+  finishingNotes: "缝合后整形。"
+};
+
+const BOM = {
+  revision: 1,
+  bomFormulaVersion: "1.0.0",
+  confidence: "C",
+  status: "uncalibrated",
+  lockedInputs: { partPlanRevision: 6, paletteRevision: 3, patterns: [], materialProfiles: [] },
+  items: [{
+    kind: "yarn",
+    paletteId: "orange",
+    materialProfileId: "33333333-3333-4333-8333-333333333333",
+    colorCode: "橙 402",
+    partIds: ["body", "head"],
+    baseMetres: 57.6,
+    seamAllowanceMetres: 0.6,
+    wasteMetres: 2.88,
+    totalMetres: 61.08,
+    estimatedGrams: 30.54,
+    purchaseUnits: 1,
+    confidence: "C",
+    missing: []
+  }]
+};
+
+function build(overrides = {}) {
+  return buildProjectPackage({
+    project: PROJECT,
+    designSpec: DESIGN,
+    partPlan: PART_PLAN,
+    palette: PALETTE,
+    patterns: PATTERNS,
+    assembly: ASSEMBLY,
+    bom: BOM,
+    generatedAt: GENERATED_AT,
+    ...overrides
+  });
+}
+
+const blockingAreas = (pkg) => pkg.completeness.missing
+  .filter((gap) => gap.level === "blocking")
+  .map((gap) => gap.area);
+
+test("齐全时是一份完整的包", () => {
+  const pkg = build();
+  assert.equal(pkg.completeness.complete, true);
+  assert.deepEqual(pkg.completeness.missing, []);
+});
+
+test("BOM 的数字逐字来自落盘修订，不在这里重算", () => {
+  const pkg = build();
+  assert.deepEqual(pkg.bom.items, BOM.items);
+  assert.equal(pkg.bom.revision, 1);
+  assert.equal(pkg.bom.bomFormulaVersion, "1.0.0");
+  assert.equal(pkg.bom.confidence, "C");
+  // lockedInputs 一起带上，拿到包的人才能复核这些数是怎么来的。
+  assert.deepEqual(pkg.bom.lockedInputs, BOM.lockedInputs);
+});
+
+test("装配说明原样带过来", () => {
+  const pkg = build();
+  assert.deepEqual(pkg.assembly.steps, ASSEMBLY.steps);
+  assert.equal(pkg.assembly.basePartId, "body");
+});
+
+test("没有装配说明时可以导出，但标成 blocking", () => {
+  const pkg = build({ assembly: null });
+  assert.equal(pkg.completeness.complete, false);
+  assert.deepEqual(blockingAreas(pkg), ["assembly"]);
+  assert.match(pkg.completeness.missing[0].reason, /装配说明/);
+});
+
+test("只有一个部件时没有装配可言，不算 blocking", () => {
+  const pkg = build({
+    partPlan: { ...PART_PLAN, parts: [PART_PLAN.parts[0]] },
+    patterns: [PATTERNS[1]],
+    assembly: null
+  });
+  assert.deepEqual(blockingAreas(pkg), [], "单件项目照样是完整的");
+  assert.equal(pkg.completeness.complete, true);
+  assert.equal(pkg.completeness.missing[0].level, "advisory");
+});
+
+test("装配说明过期时标成 blocking——圈号可能指向不存在的位置", () => {
+  const pkg = build({ assemblyStale: true });
+  assert.deepEqual(blockingAreas(pkg), ["assembly"]);
+  assert.match(pkg.completeness.missing[0].reason, /过期/);
+  assert.equal(pkg.assembly.stale, true, "包里也要看得见这一条");
+});
+
+test("没有 BOM 时可以导出，但明说没有任何用量", () => {
+  const pkg = build({ bom: null });
+  assert.equal(pkg.bom, null);
+  assert.deepEqual(blockingAreas(pkg), ["bom"]);
+  assert.match(pkg.completeness.missing[0].reason, /用量/);
+});
+
+test("D 级 BOM 能导出，但一眼看得见它没给数值", () => {
+  const pkg = build({
+    bom: { ...BOM, confidence: "D", status: "spec-incomplete" },
+    bomMissingSummary: [{ reason: "短针耗线系数（sc）尚无来源", affectedItems: 1, kinds: ["yarn"] }]
+  });
+  assert.deepEqual(blockingAreas(pkg), ["bom"]);
+  assert.match(pkg.completeness.missing[0].reason, /D|规格不完整/);
+  assert.equal(pkg.bom.missingSummary[0].reason, "短针耗线系数（sc）尚无来源");
+});
+
+test("BOM 过期时标成 blocking", () => {
+  const pkg = build({ bomStale: true });
+  assert.deepEqual(blockingAreas(pkg), ["bom"]);
+  assert.match(pkg.completeness.missing[0].reason, /过期/);
+});
+
+test("有部件缺图解时标成 blocking，并点名", () => {
+  const pkg = build({ patterns: [PATTERNS[1]] });
+  assert.ok(blockingAreas(pkg).includes("patterns"));
+  const gap = pkg.completeness.missing.find((entry) => entry.area === "patterns");
+  assert.match(gap.reason, /head/);
+});
+
+test("有未映射的设计色时标成 blocking，并点名", () => {
+  const pkg = build({
+    palette: {
+      revision: 3,
+      entries: [
+        PALETTE.entries[0],
+        { designPaletteId: "cream", designHex: "#f2e4ce", materialProfileId: null, colorCode: null }
+      ]
+    }
+  });
+  const gap = pkg.completeness.missing.find((entry) => entry.area === "palette");
+  assert.equal(gap.level, "blocking");
+  assert.match(gap.reason, /cream/);
+});
+
+test("项目级说明是 advisory，不把一份能用的包判成不完整", () => {
+  const note = "设计规格只记录数量，不记录长度。";
+  const pkg = build({ bomNotes: [note] });
+  assert.equal(pkg.completeness.complete, true, "说明不该拖垮完整性");
+  assert.deepEqual(
+    pkg.completeness.missing.map((gap) => gap.level),
+    ["advisory"]
+  );
+  assert.equal(pkg.completeness.missing[0].reason, note);
+});
+
+test("图解按部件 id 排序，同一组修订产出逐字段相同的包", () => {
+  const first = build();
+  const second = build();
+  assert.deepEqual(first, second);
+  assert.deepEqual(first.patterns.map((entry) => entry.partId), ["body", "head"]);
+});
+
+test("缺口清单是排过序的，不随输入顺序抖动", () => {
+  const a = build({ assembly: null, bom: null, patterns: [] });
+  const b = build({ bom: null, patterns: [], assembly: null });
+  assert.deepEqual(a.completeness.missing, b.completeness.missing);
+});
+
+test("图解带上部件名与件数——照着做的人要知道这一份要钩几个", () => {
+  const pkg = build();
+  const head = pkg.patterns.find((entry) => entry.partId === "head");
+  assert.equal(head.name, "头");
+  assert.equal(head.quantity, 1);
+  assert.equal(head.roundCount, 12);
+  assert.equal(head.patternSha256, "b".repeat(64));
+});
+
+test("生成时间必须由调用方传入，不在这里取当前时间", () => {
+  assert.throws(() => build({ generatedAt: undefined }), TypeError);
+  assert.equal(build().generatedAt, GENERATED_AT);
+});
+
+test("缺了设计规格或部件计划时直接拒绝，不产出一份空壳", () => {
+  assert.throws(() => build({ designSpec: null }), TypeError);
+  assert.throws(() => build({ partPlan: null }), TypeError);
+  assert.throws(() => build({ project: null }), TypeError);
+});
+
+test("每份包都带免责声明——这是研究工具的产物，没经过实物验证", () => {
+  assert.match(build().disclaimer, /未经过实物试钩验证/);
+});
+
+test("ZIP 条目就是从模型里拆出来的，不另行整理", () => {
+  const pkg = build();
+  const entries = packageEntries(pkg);
+  const names = entries.map((entry) => entry.name);
+  assert.deepEqual(names, [
+    "project-package.json",
+    "README.txt",
+    "patterns/body.json",
+    "patterns/head.json",
+    "assembly.json",
+    "bom.json"
+  ]);
+  // 拆出来的那一份必须和模型里那一段一模一样，否则 ZIP 和 JSON 就有两份真相。
+  const bomEntry = entries.find((entry) => entry.name === "bom.json");
+  assert.deepEqual(JSON.parse(bomEntry.data), pkg.bom);
+  const bodyEntry = entries.find((entry) => entry.name === "patterns/body.json");
+  assert.deepEqual(JSON.parse(bodyEntry.data), pkg.patterns[0].pattern);
+});
+
+test("没有装配或 BOM 时不放空文件，条目直接不出现", () => {
+  const names = packageEntries(build({ assembly: null, bom: null })).map((entry) => entry.name);
+  assert.ok(!names.includes("assembly.json"));
+  assert.ok(!names.includes("bom.json"));
+  assert.ok(names.includes("project-package.json"));
+});
+
+test("README 把缺口写在最前面，不赌读的人会读完", () => {
+  const text = renderReadme(build({ assembly: null }));
+  const warningAt = text.indexOf("并不完整");
+  const contentsAt = text.indexOf("【内容】");
+  assert.ok(warningAt > -1 && warningAt < contentsAt, "缺口必须在内容清单之前");
+  assert.match(text, /装配说明/);
+});
+
+test("README 在内容完整时明说完整", () => {
+  assert.match(renderReadme(build()), /内容完整/);
+});
+
+test("README 列出每一份图解与它的件数圈数", () => {
+  const text = renderReadme(build());
+  assert.match(text, /patterns\/body\.json/);
+  assert.match(text, /20 圈/);
+  assert.match(text, /置信等级 C/);
+});

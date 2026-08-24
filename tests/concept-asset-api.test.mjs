@@ -326,6 +326,20 @@ test("concept asset routes never leak stacks, paths or environment variables", a
   });
 });
 
+test("text responses do carry charset=utf-8 — the other half of the same rule", async () => {
+  // 这条和下面那条是一体两面。曾经因为正则里混进一个不可见控制字符，
+  // 「二进制不挂 charset」还在生效，「文本要挂 charset」却静默失效了半程，
+  // 而当时只测了前一半。两边都测，才不会再出现只坏一半的情况。
+  await withServer(async ({ baseUrl }) => {
+    const listing = await fetch(`${baseUrl}/api/creative-projects`);
+    assert.equal(listing.headers.get("content-type"), "application/json; charset=utf-8");
+    const page = await fetch(`${baseUrl}/`);
+    assert.equal(page.headers.get("content-type"), "text/html; charset=utf-8");
+    const script = await fetch(`${baseUrl}/app.js`);
+    assert.equal(script.headers.get("content-type"), "text/javascript; charset=utf-8");
+  });
+});
+
 test("binary downloads are not labelled with a text charset", async () => {
   await withServer(async ({ baseUrl }) => {
     const { projectId } = await makeConfirmedProject(baseUrl);
