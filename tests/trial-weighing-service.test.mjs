@@ -38,7 +38,26 @@ const paletteEntry = (designPaletteId, materialProfileId, colorCode) => ({
 
 const PALETTE = { revision: 4, entries: [paletteEntry("orange", ORANGE_PROFILE, "橙 402")] };
 
-const BOM_REPORT = { bom: { revision: 3, confidence: "D" }, missingSummary: [], notes: [] };
+// 当前仓库状态就是这样：系数没有来源，所以克数是 null。
+const BOM_REPORT = {
+  bom: {
+    revision: 3,
+    confidence: "D",
+    items: [{
+      kind: "yarn",
+      paletteId: "orange",
+      materialProfileId: ORANGE_PROFILE,
+      colorCode: "橙 402",
+      partIds: ["body"],
+      estimatedGrams: null,
+      purchaseUnits: null,
+      confidence: "D",
+      missing: ["短针耗线系数（sc）尚无来源"]
+    }]
+  },
+  missingSummary: [],
+  notes: []
+};
 
 const orangeColor = (overrides = {}) => ({
   paletteId: "orange",
@@ -124,7 +143,17 @@ async function withService(overrides = {}, run) {
     bomService: {
       getLatest: "bom" in overrides
         ? (overrides.bom === null ? rejecting("BOM_NOT_FOUND") : async () => overrides.bom)
-        : async () => BOM_REPORT
+        : async () => BOM_REPORT,
+      // 比较要拿的是记录当初对照的**那一版**，不是最新那一版。
+      getRevision: async (unused, revision) => {
+        const report = "bom" in overrides ? overrides.bom : BOM_REPORT;
+        if (!report || report.bom.revision !== revision) {
+          const error = new Error("BOM_NOT_FOUND");
+          error.code = "BOM_NOT_FOUND";
+          throw error;
+        }
+        return report;
+      }
     },
     readPatternJob: async () => ({ patternSha256: "a".repeat(64), pattern: { rounds: [{}] } }),
     newId: () => {
@@ -425,5 +454,58 @@ test("读历史修订时同样给出完整性判定", async () => {
     const first = await service.getRevision(PROJECT_ID, 1);
     assert.equal(first.weighing.revision, 1);
     assert.equal(first.completeness.complete, true);
+  });
+});
+
+// ---- E-04：三列 ----
+
+test("记录收下时就带上估算/实际/误差三列", async () => {
+  await withService({}, async ({ service }) => {
+    const result = await service.recordWeighing(PROJECT_ID, input());
+    assert.equal(result.comparison.comparable, true);
+    const row = result.comparison.colors[0];
+    assert.equal(row.actualGrams, 57.4, "实际值是量出来的，照给");
+    // 当前 BOM 是 D 级，克数为空——这时误差必须留空，不能倒推。
+    assert.equal(row.estimatedGrams, null);
+    assert.equal(row.errorPercent, null);
+    assert.ok(row.notes.some((note) => /尚无依据|D 级/.test(note)));
+  });
+});
+
+test("读记录时同样带三列，且比的是当初那一版 BOM", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    const latest = await service.getLatest(PROJECT_ID);
+    assert.equal(latest.comparison.comparable, true);
+    assert.equal(latest.weighing.lockedInputs.bomRevision, 3);
+  });
+});
+
+test("对照的那一版 BOM 读不到时如实说不可比，而不是当成零", async () => {
+  await withService({}, async ({ service, store }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    // 手工把锁定的版本号改成一个不存在的，模拟对照版本丢失。
+    const original = await store.readTrialWeighing(PROJECT_ID, 1);
+    await store.writeTrialWeighing(PROJECT_ID, {
+      ...original,
+      id: "99999999-9999-4999-8999-999999999999",
+      revision: 2,
+      lockedInputs: { ...original.lockedInputs, bomRevision: 99 }
+    });
+    const latest = await service.getLatest(PROJECT_ID);
+    assert.equal(latest.comparison.comparable, false);
+    assert.match(latest.comparison.reason, /第 99 版/);
+  });
+});
+
+test("清单里的误差概览只收已采信且可比的样本", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    const listed = await service.listWeighings(PROJECT_ID);
+    assert.equal(listed.acceptedCount, 1);
+    // 采信了，但估算是空的，所以还是没有可比样本——如实说 0，不给一个 0%。
+    assert.equal(listed.errors.sampleCount, 0);
+    assert.equal(listed.errors.meanAbsoluteErrorPercent, null);
   });
 });

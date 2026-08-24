@@ -16,6 +16,7 @@
 // 也答不了。它们可以留着当证据，但不能变成样本。
 
 import { validateTrialWeighing } from "./trial-weighing.mjs";
+import { compareWeighing, summariseErrors } from "./weighing-comparison.mjs";
 
 export class TrialWeighingServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -152,9 +153,26 @@ export function createTrialWeighingService({
     return { complete: missing.length === 0, missing };
   };
 
+  /**
+   * 取这条记录当初对照的**那一版** BOM。
+   *
+   * 不是最新那一版：拿最新的比，比出来的误差属于另一次估算。
+   */
+  const readComparedBom = async (projectId, weighing) => {
+    const revision = weighing?.lockedInputs?.bomRevision;
+    if (!Number.isInteger(revision)) return null;
+    const report = await bomService.getRevision(projectId, revision).catch(() => null);
+    return report?.bom ?? null;
+  };
+
   const decorate = async (projectId, weighing) => {
     const palette = await paletteService.getPalette(projectId).catch(() => null);
-    return { weighing, completeness: describeCompleteness(weighing, { palette }) };
+    return {
+      weighing,
+      completeness: describeCompleteness(weighing, { palette }),
+      // 估算/实际/误差三列读时推导，不落盘——和 missingSummary 同一条纪律。
+      comparison: compareWeighing({ weighing, bom: await readComparedBom(projectId, weighing) })
+    };
   };
 
   const nextRevision = async (projectId) => {
@@ -260,7 +278,8 @@ export function createTrialWeighingService({
       const stored = await persist(projectId, weighing);
       return {
         weighing: stored,
-        completeness: describeCompleteness(stored, { palette })
+        completeness: describeCompleteness(stored, { palette }),
+        comparison: compareWeighing({ weighing: stored, bom: bomReport.bom })
       };
     },
 
@@ -362,8 +381,15 @@ export function createTrialWeighingService({
       await store.readProject(projectId);
       const revisions = await store.listTrialWeighings(projectId);
       const items = [];
+      const accepted = [];
       for (const revision of revisions) {
         const weighing = await store.readTrialWeighing(projectId, revision);
+        if (weighing.status === "accepted") {
+          accepted.push(compareWeighing({
+            weighing,
+            bom: await readComparedBom(projectId, weighing)
+          }));
+        }
         items.push({
           revision,
           status: weighing.status,
@@ -377,7 +403,9 @@ export function createTrialWeighingService({
         items,
         // 只有 accepted 能进汇总。这个计数是「现在有几个样本」的唯一口径。
         acceptedCount: items.filter((entry) => entry.status === "accepted").length,
-        total: items.length
+        total: items.length,
+        // 误差概览也只收已采信且可比的那些（PRD 第 22 节的「平均绝对误差」）。
+        errors: summariseErrors(accepted)
       };
     },
 
