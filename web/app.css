@@ -852,3 +852,21 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+/* E-09：实物试钩与校准。误差用文字表达，颜色只是第二条线索——
+   只靠颜色的话，色觉障碍用户和黑白打印都读不出方向。 */
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.trial-weighing-table { margin-top: 12px; }
+.trial-weighing-table td { vertical-align: top; }
+.trial-weighing-error { display: inline-flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.trial-weighing-error[data-tone="over"] { color: #e2a08c; }
+.trial-weighing-error[data-tone="under"] { color: #8fb8cf; }
+.trial-weighing-error[data-tone="even"] { color: #a9c39a; }
+.trial-weighing-error[data-tone="muted"] { color: var(--muted); }
+.trial-weighing-error small { color: var(--muted); font-size: 11px; }
+.trial-weighing-note { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.trial-weighing-color-row { display: grid; gap: 8px; padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+.trial-weighing-color-row > strong { font-size: 13px; }
+.trial-weighing-color-fields { display: flex; flex-wrap: wrap; gap: 10px; }
+.trial-weighing-color-fields label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
+.trial-weighing-color-fields input, .trial-weighing-color-fields select { min-width: 108px; }

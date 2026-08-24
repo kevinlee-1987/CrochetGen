@@ -393,6 +393,109 @@
           <p id="pattern-batch-status" class="project-status" role="status" aria-live="polite"></p>
         </section>
 
+        <section id="trial-weighing" class="part-tasks" aria-labelledby="trial-weighing-title">
+          <div class="parts-section-heading">
+            <h3 id="trial-weighing-title">实物试钩与校准</h3>
+            <span id="trial-weighing-state" class="parts-count"></span>
+          </div>
+          <p id="trial-weighing-notice" class="concept-notice" role="status" aria-live="polite" hidden></p>
+
+          <div id="trial-weighing-actions" class="design-actions">
+            <button id="trial-weighing-refresh" type="button">读取称重记录</button>
+            <button id="trial-weighing-prepare" type="button">记录一次称重…</button>
+          </div>
+
+          <form id="trial-weighing-form" class="concept-upload-form" hidden>
+            <fieldset>
+              <legend>这次是谁、用什么称的</legend>
+              <div class="concept-upload-field">
+                <label for="trial-weighing-tester">称重人</label>
+                <input id="trial-weighing-tester" name="testerName" type="text" maxlength="80" required>
+              </div>
+              <div class="concept-upload-field">
+                <label for="trial-weighing-precision">秤的精度（克）</label>
+                <input id="trial-weighing-precision" name="precisionGrams" type="number" min="0.01" step="0.01" inputmode="decimal" required>
+                <p class="concept-upload-hint">没有精度就无法判断「差 0.3 克」是误差还是事实。</p>
+              </div>
+              <div class="concept-upload-field">
+                <label for="trial-weighing-scale-model">秤的型号</label>
+                <input id="trial-weighing-scale-model" name="scaleModel" type="text" maxlength="80">
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend>按颜色称重</legend>
+              <p class="concept-upload-hint">
+                消耗克数请自己填，系统只核对它和起止重量对不对得上——
+                自动相减会把一次抄错的剩余重量变成一个看起来正常的消耗量。
+              </p>
+              <div id="trial-weighing-colors"></div>
+            </fieldset>
+
+            <fieldset>
+              <legend>填充与结果</legend>
+              <div class="concept-upload-field">
+                <label for="trial-weighing-stuffing">填充棉消耗（克）</label>
+                <input id="trial-weighing-stuffing" name="stuffingGrams" type="number" min="0" step="0.1" inputmode="decimal">
+                <p class="concept-upload-hint">没称就留空。留空表示没记录，不是 0 克。</p>
+              </div>
+              <div class="concept-upload-field">
+                <label for="trial-weighing-stuffing-level">填充程度</label>
+                <select id="trial-weighing-stuffing-level" name="stuffingLevel">
+                  <option value="light">偏松</option>
+                  <option value="standard" selected>标准</option>
+                  <option value="firm">偏紧</option>
+                </select>
+              </div>
+              <div class="concept-upload-field">
+                <label for="trial-weighing-outcome">试钩结果</label>
+                <select id="trial-weighing-outcome" name="outcome">
+                  <option value="completed" selected>已钩完</option>
+                  <option value="blocked">中途停下</option>
+                </select>
+                <p class="concept-upload-hint">中途停下的记录照样保存，只是不能作为耗线样本。</p>
+              </div>
+              <div class="concept-upload-field">
+                <label for="trial-weighing-notes">备注</label>
+                <textarea id="trial-weighing-notes" name="notes" rows="2" maxlength="2000"></textarea>
+              </div>
+            </fieldset>
+
+            <div class="design-actions">
+              <button id="trial-weighing-submit" type="submit">保存这次称重</button>
+              <button id="trial-weighing-cancel" type="button">取消</button>
+            </div>
+          </form>
+
+          <div id="trial-weighing-comparison" class="design-confirm-preview" hidden>
+            <h4 id="trial-weighing-comparison-title">估算 · 实际 · 误差</h4>
+            <p id="trial-weighing-comparison-notice" class="design-confirm-lock"></p>
+            <table class="trial-weighing-table">
+              <caption class="visually-hidden">按颜色对照的估算值、实际值与误差百分比</caption>
+              <thead>
+                <tr>
+                  <th scope="col">项目</th>
+                  <th scope="col">估算</th>
+                  <th scope="col">实际</th>
+                  <th scope="col">误差</th>
+                </tr>
+              </thead>
+              <tbody id="trial-weighing-comparison-rows"></tbody>
+            </table>
+          </div>
+
+          <ul id="trial-weighing-list" class="part-tasks-list" aria-live="polite"></ul>
+
+          <div id="calibration-suggestion" class="design-confirm-preview">
+            <h4 id="calibration-suggestion-title">校准建议</h4>
+            <p id="calibration-suggestion-summary" class="design-confirm-lock"></p>
+            <ul id="calibration-suggestion-groups" class="part-tasks-list"></ul>
+            <p id="calibration-cannot-separate" class="design-confirm-lock"></p>
+          </div>
+
+          <p id="trial-weighing-status" class="project-status" role="status" aria-live="polite"></p>
+        </section>
+
         <section id="project-package" class="part-tasks" aria-labelledby="project-package-title">
           <div class="parts-section-heading">
             <h3 id="project-package-title">完整项目包</h3>

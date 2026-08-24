@@ -784,6 +784,235 @@ export function buildPatternBatchView(result, { partNames = {} } = {}) {
   };
 }
 
+const WEIGHING_STATUS_LABELS = {
+  "pending-review": { label: "待复核", mark: "○", tone: "neutral" },
+  accepted: { label: "已采信", mark: "✓", tone: "ready" },
+  rejected: { label: "已否决", mark: "×", tone: "muted" }
+};
+
+const OUTCOME_LABELS = { completed: "已钩完", blocked: "中途停下" };
+
+const SEAMING_LABELS = { true: "含缝合用线", false: "不含缝合用线" };
+
+/** 有符号百分比的**文字**表达。颜色只是冗余，符号和数字必须在文本里。 */
+function formatErrorPercent(value) {
+  if (value === null || value === undefined) return null;
+  const sign = value > 0 ? "+" : value < 0 ? "−" : "±";
+  return `${sign}${Math.abs(value).toFixed(2)}%`;
+}
+
+function formatGrams(value) {
+  return value === null || value === undefined ? null : `${value} g`;
+}
+
+/**
+ * 估算 / 实际 / 误差三列（E-09）。
+ *
+ * 页面**只摆不算**：每个数都直接来自 `/trial-weighings/:n` 返回的 comparison。
+ * 这里自己算一次误差，就等于给了页面、PDF、JSON 之外的第四份真相——
+ * 而计划 §9 把「三处各算一遍」列为头号风险。
+ *
+ * 空值一律用**文字**说明为什么空，不用一个「—」把两种完全不同的情况混在一起：
+ * 「还没有估算」和「口径对不上所以不给误差」对用户意味着不同的下一步。
+ */
+export function buildWeighingComparisonView(report) {
+  const comparison = report?.comparison ?? null;
+  if (!comparison) {
+    return { state: "—", comparable: false, rows: [], stuffing: null, total: null, notice: "还没有称重记录。" };
+  }
+  if (!comparison.comparable) {
+    return {
+      state: "无法比较",
+      comparable: false,
+      rows: [],
+      stuffing: null,
+      total: null,
+      notice: comparison.reason
+    };
+  }
+
+  const rows = comparison.colors.map((entry) => ({
+    label: entry.colorCode ?? entry.paletteId,
+    estimated: formatGrams(entry.estimatedGrams) ?? "尚无估算",
+    actual: formatGrams(entry.actualGrams) ?? "未称",
+    rework: entry.reworkGrams ? `返工另计 ${entry.reworkGrams} g` : null,
+    scope: SEAMING_LABELS[String(entry.includesSeaming)] ?? "口径未声明",
+    error: formatErrorPercent(entry.errorPercent) ?? "无法比较",
+    // 颜色只是冗余：偏高 / 偏低 / 持平这几个字已经在文本里了。
+    errorTone: entry.errorPercent === null || entry.errorPercent === undefined
+      ? "muted"
+      : entry.errorPercent > 0 ? "over" : entry.errorPercent < 0 ? "under" : "even",
+    errorLabel: entry.errorPercent === null || entry.errorPercent === undefined
+      ? "无法比较"
+      : entry.errorPercent > 0 ? "实际偏高" : entry.errorPercent < 0 ? "实际偏低" : "持平",
+    notes: entry.notes ?? []
+  }));
+
+  const stuffing = comparison.stuffing
+    ? {
+      label: `填充棉（${comparison.stuffing.stuffingLevel}）`,
+      estimated: formatGrams(comparison.stuffing.estimatedGrams) ?? "尚无估算",
+      actual: formatGrams(comparison.stuffing.actualGrams) ?? "未称",
+      error: formatErrorPercent(comparison.stuffing.errorPercent) ?? "无法比较",
+      notes: comparison.stuffing.notes ?? []
+    }
+    : null;
+
+  const total = {
+    estimated: formatGrams(comparison.total.estimatedGrams) ?? "尚无估算",
+    actual: formatGrams(comparison.total.actualGrams) ?? "未称",
+    error: formatErrorPercent(comparison.total.errorPercent) ?? "无法比较",
+    // 合计不完整时必须说出来：少一项的合计是另一个数。
+    partial: Boolean(comparison.total.partial)
+  };
+
+  return {
+    state: total.error,
+    comparable: true,
+    rows,
+    stuffing,
+    total,
+    notice: total.partial ? "有条目无法比较，合计只给出实际值。" : null
+  };
+}
+
+/** 称重记录清单。样本数只数已采信的——保存成功不等于采信。 */
+export function buildWeighingListView({ status, listing = null, error = null } = {}) {
+  if (status === "loading") return { state: "加载中", rows: [], summary: "正在读取称重记录…" };
+  if (status === "error") {
+    return { state: "读不到", rows: [], summary: error?.message ?? "读取称重记录失败。" };
+  }
+  const items = listing?.items ?? [];
+  const rows = items.map((item) => {
+    const badge = WEIGHING_STATUS_LABELS[item.status] ?? { label: item.status, mark: "?", tone: "neutral" };
+    return {
+      revision: item.revision,
+      mark: badge.mark,
+      statusLabel: badge.label,
+      tone: badge.tone,
+      outcomeLabel: OUTCOME_LABELS[item.outcome] ?? item.outcome,
+      testerName: item.testerName,
+      weighedAt: item.weighedAt,
+      bomRevision: item.bomRevision
+    };
+  });
+  const accepted = listing?.acceptedCount ?? 0;
+  const errors = listing?.errors ?? null;
+  return {
+    state: rows.length ? `${rows.length} 条 · 已采信 ${accepted}` : "尚无记录",
+    rows,
+    summary: rows.length === 0
+      ? "还没有称重记录。"
+      : errors && errors.sampleCount > 0
+        ? `已采信 ${accepted} 条，其中 ${errors.sampleCount} 条可比，`
+          + `平均绝对误差 ${errors.meanAbsoluteErrorPercent}%。`
+        : `已采信 ${accepted} 条；还没有可比的样本（估算尚无依据）。`
+  };
+}
+
+/**
+ * 校准建议的只读呈现。
+ *
+ * 最要紧的是把「推不出什么」摆在和「推出了什么」同样显眼的位置：
+ * 整件称重解不出四个针法系数，不写出来，读的人会以为是忘了做。
+ */
+export function buildCalibrationSuggestionView(suggestion) {
+  if (!suggestion) {
+    return { state: "—", groups: [], cannotSeparate: null, summary: "还没有校准建议。" };
+  }
+
+  const groups = (suggestion.groups ?? []).map((group) => ({
+    scope: SEAMING_LABELS[String(group.includesSeaming)],
+    materialProfileId: group.materialProfileId,
+    sampleCount: group.sampleCount,
+    blended: group.blendedGramsPerStitch
+      ? `${group.blendedGramsPerStitch.value} 克/针（${group.blendedGramsPerStitch.sampleCount} 个样本）`
+      : "样本不足，暂不给出",
+    correction: group.correctionFactor
+      ? `×${group.correctionFactor.value}（平均绝对误差 ${group.correctionFactor.meanAbsoluteErrorPercent}%）`
+      : "算不出（缺估算）",
+    missing: group.missing ?? []
+  }));
+
+  return {
+    state: groups.some((group) => group.sampleCount >= 2)
+      ? `${suggestion.basedOn?.sampleCount ?? 0} 个样本`
+      : "样本不足",
+    groups,
+    cannotSeparate: suggestion.cannotSeparate
+      ? {
+        keys: suggestion.cannotSeparate.keys.join("、"),
+        reason: suggestion.cannotSeparate.reason
+      }
+      : null,
+    // 采纳是人的动作：把建议抄进系数表并写上来源。页面只呈现，不提供「一键采纳」。
+    summary: "这些是建议，不是系数。要让它生效，需要人工把它填进系数表并写明来源。"
+  };
+}
+
+/**
+ * 称重表单的初始状态。
+ *
+ * 重量与口径一律留空——那几样只有拿着秤的人知道（ADR-006 第 1、2 条）。
+ * 尤其**不替用户从起止重量算消耗量**：自动相减会把一次抄错的剩余重量
+ * 变成一个看起来完全正常的消耗量，而那正是这份记录里唯一能发现抄错的地方。
+ */
+export function buildWeighingFormState(context) {
+  return {
+    lockedInputs: context?.lockedInputs ?? null,
+    unmappedColors: context?.unmappedColors ?? [],
+    colors: (context?.colors ?? []).map((entry) => ({
+      paletteId: entry.paletteId,
+      materialProfileId: entry.materialProfileId,
+      label: entry.colorCode ?? entry.paletteId,
+      startGrams: "",
+      remainingGrams: "",
+      consumedGrams: "",
+      includesSeaming: null,
+      reworkGrams: ""
+    }))
+  };
+}
+
+const numericField = (value) => {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/**
+ * 把表单值摆成请求体。**不做任何补全**：漏填的字段原样留空，
+ * 让服务端的契约去拒绝并说明缺什么——在这里补一个默认值，
+ * 等于替记录者声明了一件他没说过的事。
+ */
+export function buildWeighingPayload(form, meta = {}) {
+  return {
+    testerName: meta.testerName ?? "",
+    scale: {
+      precisionGrams: numericField(meta.precisionGrams ?? ""),
+      model: meta.scaleModel ?? ""
+    },
+    colors: (form?.colors ?? []).map((entry) => ({
+      paletteId: entry.paletteId,
+      materialProfileId: entry.materialProfileId,
+      startGrams: numericField(entry.startGrams),
+      remainingGrams: numericField(entry.remainingGrams),
+      consumedGrams: numericField(entry.consumedGrams),
+      consumedMetres: null,
+      includesSeaming: entry.includesSeaming,
+      reworkGrams: numericField(entry.reworkGrams)
+    })),
+    stuffing: numericField(meta.stuffingGrams ?? "") === null
+      ? null
+      : {
+        consumedGrams: numericField(meta.stuffingGrams),
+        stuffingLevel: meta.stuffingLevel ?? "standard"
+      },
+    outcome: meta.outcome ?? "completed",
+    notes: meta.notes ?? ""
+  };
+}
+
 const PACKAGE_AREA_LABELS = {
   patterns: "图解",
   assembly: "装配说明",
@@ -1276,6 +1505,29 @@ export function mountCreativeWorkspace(root = document) {
   const patternBatchSync = root.querySelector("#pattern-batch-sync");
   const patternBatchResult = root.querySelector("#pattern-batch-result");
   const patternBatchStatus = root.querySelector("#pattern-batch-status");
+  const weighingState = root.querySelector("#trial-weighing-state");
+  const weighingNotice = root.querySelector("#trial-weighing-notice");
+  const weighingRefresh = root.querySelector("#trial-weighing-refresh");
+  const weighingPrepare = root.querySelector("#trial-weighing-prepare");
+  const weighingFormElement = root.querySelector("#trial-weighing-form");
+  const weighingTester = root.querySelector("#trial-weighing-tester");
+  const weighingPrecision = root.querySelector("#trial-weighing-precision");
+  const weighingScaleModel = root.querySelector("#trial-weighing-scale-model");
+  const weighingColors = root.querySelector("#trial-weighing-colors");
+  const weighingStuffing = root.querySelector("#trial-weighing-stuffing");
+  const weighingStuffingLevel = root.querySelector("#trial-weighing-stuffing-level");
+  const weighingOutcome = root.querySelector("#trial-weighing-outcome");
+  const weighingNotes = root.querySelector("#trial-weighing-notes");
+  const weighingSubmit = root.querySelector("#trial-weighing-submit");
+  const weighingCancel = root.querySelector("#trial-weighing-cancel");
+  const weighingComparison = root.querySelector("#trial-weighing-comparison");
+  const weighingComparisonNotice = root.querySelector("#trial-weighing-comparison-notice");
+  const weighingComparisonRows = root.querySelector("#trial-weighing-comparison-rows");
+  const weighingList = root.querySelector("#trial-weighing-list");
+  const weighingStatus = root.querySelector("#trial-weighing-status");
+  const calibrationSummary = root.querySelector("#calibration-suggestion-summary");
+  const calibrationGroups = root.querySelector("#calibration-suggestion-groups");
+  const calibrationCannotSeparate = root.querySelector("#calibration-cannot-separate");
   const projectPackageState = root.querySelector("#project-package-state");
   const projectPackageNotice = root.querySelector("#project-package-notice");
   const projectPackageRefresh = root.querySelector("#project-package-refresh");
@@ -3762,6 +4014,8 @@ export function mountCreativeWorkspace(root = document) {
   async function loadProjectPackage() {
     if (!activeProject) {
       renderProjectPackage(buildProjectPackageView({ status: "idle" }));
+  renderWeighingList(buildWeighingListView({ status: "idle" }));
+  renderCalibrationSuggestion(buildCalibrationSuggestionView(null));
       return null;
     }
     renderProjectPackage(buildProjectPackageView({ status: "loading" }));
@@ -3811,6 +4065,260 @@ export function mountCreativeWorkspace(root = document) {
     }
   });
 
+  // 实物试钩与校准（E-09）。页面**只摆不算**：三列里的每个数都来自
+  // /trial-weighings/:n 返回的 comparison。这里自己算一次误差，
+  // 就等于给了页面、PDF、JSON 之外的第四份真相。
+  let weighingForm = null;
+
+  function renderWeighingComparison(view) {
+    if (!weighingComparison) return;
+    weighingComparison.hidden = !view.comparable && !view.notice;
+    if (weighingComparisonNotice) weighingComparisonNotice.textContent = view.notice ?? "";
+    if (!weighingComparisonRows) return;
+
+    const cell = (text) => {
+      const td = document.createElement("td");
+      td.textContent = text;
+      return td;
+    };
+
+    const errorCell = (text, tone, label, notes) => {
+      const td = document.createElement("td");
+      const span = document.createElement("span");
+      span.className = "trial-weighing-error";
+      span.dataset.tone = tone ?? "muted";
+      // 百分比和方向都在文本里；颜色只是冗余的第二条线索。
+      // 方向说明和数值相同时（例如两边都是「无法比较」）只说一遍。
+      span.append(text);
+      if (label && label !== text) {
+        span.append(Object.assign(document.createElement("small"), { textContent: label }));
+      }
+      td.append(span);
+      for (const note of notes ?? []) {
+        td.append(Object.assign(document.createElement("p"), {
+          className: "trial-weighing-note",
+          textContent: note
+        }));
+      }
+      return td;
+    };
+
+    const rows = view.rows.map((row) => {
+      const tr = document.createElement("tr");
+      const label = document.createElement("th");
+      label.scope = "row";
+      label.textContent = `${row.label}（${row.scope}）`;
+      tr.append(label, cell(row.estimated), cell(row.rework ? `${row.actual} · ${row.rework}` : row.actual));
+      tr.append(errorCell(row.error, row.errorTone, row.errorLabel, row.notes));
+      return tr;
+    });
+
+    if (view.stuffing) {
+      const tr = document.createElement("tr");
+      const label = document.createElement("th");
+      label.scope = "row";
+      label.textContent = view.stuffing.label;
+      tr.append(label, cell(view.stuffing.estimated), cell(view.stuffing.actual));
+      tr.append(errorCell(view.stuffing.error, "muted", "", view.stuffing.notes));
+      rows.push(tr);
+    }
+
+    if (view.total) {
+      const tr = document.createElement("tr");
+      const label = document.createElement("th");
+      label.scope = "row";
+      label.textContent = view.total.partial ? "合计（不完整）" : "合计";
+      tr.append(label, cell(view.total.estimated), cell(view.total.actual));
+      tr.append(errorCell(view.total.error, "muted", ""));
+      rows.push(tr);
+    }
+    weighingComparisonRows.replaceChildren(...rows);
+  }
+
+  function renderWeighingList(view) {
+    if (weighingState) weighingState.textContent = view.state;
+    if (weighingStatus) weighingStatus.textContent = view.summary;
+    if (!weighingList) return;
+    weighingList.replaceChildren(...view.rows.map((row) => {
+      const item = document.createElement("li");
+      item.className = "part-task-row";
+      item.dataset.tone = row.tone;
+      item.textContent = `${row.mark} 第 ${row.revision} 版 · ${row.statusLabel} · ${row.outcomeLabel}`
+        + ` · ${row.testerName} · 对照 BOM 第 ${row.bomRevision} 版`;
+      return item;
+    }));
+  }
+
+  function renderCalibrationSuggestion(view) {
+    if (calibrationSummary) calibrationSummary.textContent = view.summary;
+    if (calibrationCannotSeparate) {
+      calibrationCannotSeparate.textContent = view.cannotSeparate
+        ? `推不出 ${view.cannotSeparate.keys}：${view.cannotSeparate.reason}`
+        : "";
+    }
+    if (!calibrationGroups) return;
+    calibrationGroups.replaceChildren(...view.groups.map((group) => {
+      const item = document.createElement("li");
+      item.className = "part-task-row";
+      const lines = [
+        `${group.scope} · ${group.sampleCount} 个样本`,
+        `一针平均：${group.blended}`,
+        `修正系数：${group.correction}`,
+        ...group.missing
+      ];
+      item.textContent = lines.join("　");
+      return item;
+    }));
+  }
+
+  function renderWeighingForm(form) {
+    if (!weighingColors) return;
+    weighingColors.replaceChildren(...form.colors.map((entry, index) => {
+      const row = document.createElement("div");
+      row.className = "trial-weighing-color-row";
+      row.append(Object.assign(document.createElement("strong"), { textContent: entry.label }));
+
+      const fields = document.createElement("div");
+      fields.className = "trial-weighing-color-fields";
+      const numberField = (key, text, step) => {
+        const label = document.createElement("label");
+        const id = `trial-weighing-${key}-${index}`;
+        label.htmlFor = id;
+        label.append(text);
+        const input = document.createElement("input");
+        input.id = id;
+        input.type = "number";
+        input.step = step;
+        input.min = "0";
+        input.inputMode = "decimal";
+        input.addEventListener("input", () => { form.colors[index][key] = input.value; });
+        label.append(input);
+        return label;
+      };
+      fields.append(
+        numberField("startGrams", "开始重量（克）", "0.1"),
+        numberField("remainingGrams", "剩余重量（克）", "0.1"),
+        numberField("consumedGrams", "实际消耗（克）", "0.1"),
+        numberField("reworkGrams", "返工另用（克）", "0.1")
+      );
+
+      const scope = document.createElement("label");
+      const scopeId = `trial-weighing-scope-${index}`;
+      scope.htmlFor = scopeId;
+      scope.append("这次消耗含不含缝合用线");
+      const select = document.createElement("select");
+      select.id = scopeId;
+      // 没有默认值：给它默认「不含」等于替记录者声明了一件他没说过的事。
+      for (const [value, text] of [["", "请选择"], ["true", "含缝合用线"], ["false", "不含缝合用线"]]) {
+        select.append(Object.assign(document.createElement("option"), { value, textContent: text }));
+      }
+      select.addEventListener("change", () => {
+        form.colors[index].includesSeaming = select.value === "" ? null : select.value === "true";
+      });
+      scope.append(select);
+      fields.append(scope);
+
+      row.append(fields);
+      return row;
+    }));
+  }
+
+  async function loadWeighings() {
+    if (!activeProject) {
+      renderWeighingList(buildWeighingListView({ status: "idle" }));
+      renderCalibrationSuggestion(buildCalibrationSuggestionView(null));
+      renderWeighingComparison(buildWeighingComparisonView(null));
+      return;
+    }
+    renderWeighingList(buildWeighingListView({ status: "loading" }));
+    try {
+      const base = `/api/creative-projects/${activeProject.id}`;
+      const listing = await creativeJson(await creativeFetch(`${base}/trial-weighings`, { cache: "no-store" }));
+      renderWeighingList(buildWeighingListView({ status: "ready", listing }));
+
+      const suggestion = await creativeJson(
+        await creativeFetch(`${base}/calibration-suggestion`, { cache: "no-store" })
+      );
+      renderCalibrationSuggestion(buildCalibrationSuggestionView(suggestion));
+
+      const latest = listing.items.length ? listing.items[listing.items.length - 1] : null;
+      if (latest) {
+        const report = await creativeJson(
+          await creativeFetch(`${base}/trial-weighings/${latest.revision}`, { cache: "no-store" })
+        );
+        renderWeighingComparison(buildWeighingComparisonView(report));
+      } else {
+        renderWeighingComparison(buildWeighingComparisonView(null));
+      }
+    } catch (error) {
+      renderWeighingList(buildWeighingListView({ status: "error", error }));
+    }
+  }
+
+  weighingRefresh?.addEventListener("click", () => void loadWeighings());
+
+  weighingPrepare?.addEventListener("click", async () => {
+    if (!activeProject) return;
+    try {
+      const context = await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/trial-weighings/context`,
+        { cache: "no-store" }
+      ));
+      weighingForm = buildWeighingFormState(context);
+      renderWeighingForm(weighingForm);
+      if (weighingFormElement) weighingFormElement.hidden = false;
+      if (weighingNotice) {
+        weighingNotice.hidden = context.unmappedColors.length === 0;
+        weighingNotice.textContent = context.unmappedColors.length
+          ? `这些设计色还没绑定线材，称不了：${context.unmappedColors.join("、")}。`
+          : "";
+      }
+    } catch (error) {
+      if (weighingStatus) weighingStatus.textContent = error.message;
+    }
+  });
+
+  weighingCancel?.addEventListener("click", () => {
+    weighingForm = null;
+    if (weighingFormElement) weighingFormElement.hidden = true;
+  });
+
+  weighingFormElement?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!activeProject || !weighingForm) return;
+    const payload = buildWeighingPayload(weighingForm, {
+      testerName: weighingTester?.value ?? "",
+      precisionGrams: weighingPrecision?.value ?? "",
+      scaleModel: weighingScaleModel?.value ?? "",
+      stuffingGrams: weighingStuffing?.value ?? "",
+      stuffingLevel: weighingStuffingLevel?.value ?? "standard",
+      outcome: weighingOutcome?.value ?? "completed",
+      notes: weighingNotes?.value ?? ""
+    });
+    try {
+      const saved = await creativeJson(await creativeFetch(
+        `/api/creative-projects/${activeProject.id}/trial-weighings`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }
+      ));
+      weighingForm = null;
+      if (weighingFormElement) weighingFormElement.hidden = true;
+      if (weighingStatus) {
+        // 保存成功不等于采信：这句话要说出来，否则用户会以为已经算数了。
+        weighingStatus.textContent = saved.completeness.complete
+          ? `已保存第 ${saved.weighing.revision} 版，等待复核。`
+          : `已保存第 ${saved.weighing.revision} 版，但它还不完整：`
+            + `${saved.completeness.missing.join("　")}`;
+      }
+      await loadWeighings();
+    } catch (error) {
+      if (weighingStatus) {
+        weighingStatus.textContent = error.fieldErrors?.length
+          ? `${error.message}　${error.fieldErrors.map((entry) => entry.message).join("　")}`
+          : error.message;
+      }
+    }
+  });
+
   refreshButton?.addEventListener("click", () => void refreshProjects());
 
   setWorkspace("creative", { persist: false });
@@ -3820,7 +4328,7 @@ export function mountCreativeWorkspace(root = document) {
 
   renderProjectPackage(buildProjectPackageView({ status: "idle" }));
 
-  return { refreshProjects, selectProject, setWorkspace, loadProjectPackage };
+  return { refreshProjects, selectProject, setWorkspace, loadProjectPackage, loadWeighings };
 }
 
 if (typeof document !== "undefined") {

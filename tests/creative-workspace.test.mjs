@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildWeighingComparisonView,
+  buildWeighingListView,
+  buildCalibrationSuggestionView,
+  buildWeighingFormState,
+  buildWeighingPayload,
   buildProjectPackageView,
   buildPartTaskView,
   describePlanInvalidation,
@@ -1283,4 +1288,250 @@ test("加载中与出错各有各的说法，不混成一句「暂无数据」",
   assert.equal(failed.state, "读不到");
   assert.equal(failed.summary, "读不到项目。");
   assert.equal(failed.canExport, false);
+});
+
+// ---- E-09：称重与校准的页面视图 ----
+
+const comparisonReport = (overrides = {}) => ({
+  comparison: {
+    comparable: true,
+    reason: null,
+    colors: [{
+      paletteId: "orange",
+      materialProfileId: "33333333-3333-4333-8333-333333333333",
+      colorCode: "橙 402",
+      estimatedGrams: 50,
+      actualGrams: 57.4,
+      reworkGrams: 0,
+      includesSeaming: true,
+      errorPercent: 14.8,
+      notes: []
+    }],
+    stuffing: {
+      estimatedGrams: 27,
+      actualGrams: 31.2,
+      stuffingLevel: "standard",
+      errorPercent: 15.56,
+      notes: []
+    },
+    total: { estimatedGrams: 50, actualGrams: 57.4, errorPercent: 14.8, partial: false },
+    ...overrides
+  }
+});
+
+test("三列的每个数都直接来自服务端的 comparison，页面不自己算", () => {
+  const view = buildWeighingComparisonView(comparisonReport());
+  const row = view.rows[0];
+  assert.equal(row.estimated, "50 g");
+  assert.equal(row.actual, "57.4 g");
+  assert.equal(row.error, "+14.80%");
+  assert.equal(view.total.error, "+14.80%");
+});
+
+test("误差有**文字**表达，不只靠颜色——符号和方向都在文本里", () => {
+  const over = buildWeighingComparisonView(comparisonReport()).rows[0];
+  assert.match(over.error, /^\+/, "正负号必须在文本里");
+  assert.equal(over.errorLabel, "实际偏高");
+
+  const under = buildWeighingComparisonView(comparisonReport({
+    colors: [{ ...comparisonReport().comparison.colors[0], errorPercent: -20 }],
+    total: { estimatedGrams: 50, actualGrams: 40, errorPercent: -20, partial: false }
+  })).rows[0];
+  assert.match(under.error, /^−/);
+  assert.equal(under.errorLabel, "实际偏低");
+  // 颜色是冗余的第二条线索，不是唯一线索。
+  assert.equal(under.errorTone, "under");
+});
+
+test("估算为空时用文字说清楚，不和「口径对不上」混成同一个「—」", () => {
+  const view = buildWeighingComparisonView(comparisonReport({
+    colors: [{
+      ...comparisonReport().comparison.colors[0],
+      estimatedGrams: null,
+      errorPercent: null,
+      notes: ["估算尚无依据（BOM 这一项是 D 级，没有给出克数）。"]
+    }],
+    total: { estimatedGrams: null, actualGrams: 57.4, errorPercent: null, partial: true }
+  }));
+  const row = view.rows[0];
+  assert.equal(row.estimated, "尚无估算");
+  assert.equal(row.actual, "57.4 g", "实际值是量出来的，照给");
+  assert.equal(row.error, "无法比较");
+  // 两种「空」对用户意味着不同的下一步，所以原因要摆出来。
+  assert.match(row.notes[0], /尚无依据/);
+  assert.match(view.notice, /合计只给出实际值/);
+});
+
+test("口径与返工在行里各占一格，不混进实际值", () => {
+  const view = buildWeighingComparisonView(comparisonReport({
+    colors: [{ ...comparisonReport().comparison.colors[0], includesSeaming: false, reworkGrams: 6.3 }]
+  }));
+  assert.equal(view.rows[0].scope, "不含缝合用线");
+  assert.equal(view.rows[0].rework, "返工另计 6.3 g");
+  assert.equal(view.rows[0].actual, "57.4 g", "返工不并进实际值");
+});
+
+test("整份无法比较时只说原因，不摆一张空表", () => {
+  const view = buildWeighingComparisonView({
+    comparison: { comparable: false, reason: "找不到第 3 版 BOM。", colors: [], stuffing: null, total: {} }
+  });
+  assert.equal(view.comparable, false);
+  assert.deepEqual(view.rows, []);
+  assert.equal(view.notice, "找不到第 3 版 BOM。");
+});
+
+test("填充棉单独一行，没称时那一节就是空的", () => {
+  assert.equal(buildWeighingComparisonView(comparisonReport()).stuffing.error, "+15.56%");
+  assert.equal(
+    buildWeighingComparisonView(comparisonReport({ stuffing: null })).stuffing,
+    null
+  );
+});
+
+test("清单里的样本数只数已采信的", () => {
+  const view = buildWeighingListView({
+    status: "ready",
+    listing: {
+      items: [
+        { revision: 1, status: "pending-review", outcome: "completed", testerName: "王老师", weighedAt: "x", bomRevision: 3 },
+        { revision: 2, status: "accepted", outcome: "completed", testerName: "王老师", weighedAt: "x", bomRevision: 3 }
+      ],
+      acceptedCount: 1,
+      errors: { sampleCount: 0, meanAbsoluteErrorPercent: null }
+    }
+  });
+  assert.match(view.state, /已采信 1/);
+  assert.equal(view.rows[0].statusLabel, "待复核");
+  assert.equal(view.rows[1].statusLabel, "已采信");
+  // 采信了但没有可比样本时如实说，不给一个 0%。
+  assert.match(view.summary, /还没有可比的样本/);
+});
+
+test("有可比样本时清单给出平均绝对误差", () => {
+  const view = buildWeighingListView({
+    status: "ready",
+    listing: {
+      items: [{ revision: 1, status: "accepted", outcome: "completed", testerName: "王", weighedAt: "x", bomRevision: 3 }],
+      acceptedCount: 1,
+      errors: { sampleCount: 1, meanAbsoluteErrorPercent: 14.8 }
+    }
+  });
+  assert.match(view.summary, /14\.8%/);
+});
+
+test("中途停下的记录在清单里说得出来", () => {
+  const view = buildWeighingListView({
+    status: "ready",
+    listing: {
+      items: [{ revision: 1, status: "rejected", outcome: "blocked", testerName: "王", weighedAt: "x", bomRevision: 3 }],
+      acceptedCount: 0
+    }
+  });
+  assert.equal(view.rows[0].outcomeLabel, "中途停下");
+  assert.equal(view.rows[0].statusLabel, "已否决");
+});
+
+test("建议页把「推不出四个针法系数」摆在同样显眼的位置", () => {
+  const view = buildCalibrationSuggestionView({
+    basedOn: { weighings: [], sampleCount: 2 },
+    groups: [{
+      materialProfileId: "33333333-3333-4333-8333-333333333333",
+      includesSeaming: true,
+      sampleCount: 2,
+      blendedGramsPerStitch: { value: 0.0478, unit: "gram-per-stitch", sampleCount: 2 },
+      correctionFactor: null,
+      missing: ["这一组没有一个样本有估算值（BOM 是 D 级），算不出修正系数。"]
+    }],
+    cannotSeparate: { keys: ["mr", "sc", "inc", "dec"], reason: "一个方程解不出四个未知数。" }
+  });
+  assert.equal(view.cannotSeparate.keys, "mr、sc、inc、dec");
+  assert.match(view.cannotSeparate.reason, /解不出/);
+  assert.match(view.groups[0].blended, /0\.0478 克\/针/);
+  assert.match(view.groups[0].correction, /算不出/);
+  // 页面只呈现，不提供「一键采纳」——采纳是人工把它填进系数表。
+  assert.match(view.summary, /人工/);
+});
+
+test("样本不足时建议页明说暂不给出", () => {
+  const view = buildCalibrationSuggestionView({
+    basedOn: { weighings: [], sampleCount: 1 },
+    groups: [{
+      materialProfileId: "x",
+      includesSeaming: true,
+      sampleCount: 1,
+      blendedGramsPerStitch: null,
+      correctionFactor: null,
+      missing: ["样本不足：这一组有 1 个可用样本，还差 1 个。"]
+    }],
+    cannotSeparate: { keys: ["mr"], reason: "…" }
+  });
+  assert.equal(view.state, "样本不足");
+  assert.equal(view.groups[0].blended, "样本不足，暂不给出");
+  assert.match(view.groups[0].missing[0], /还差 1 个/);
+});
+
+test("表单初始状态一律留空——重量与口径只有拿着秤的人知道", () => {
+  const form = buildWeighingFormState({
+    lockedInputs: { bomRevision: 3 },
+    colors: [{ paletteId: "orange", materialProfileId: "x", colorCode: "橙 402" }],
+    unmappedColors: ["cream"]
+  });
+  const row = form.colors[0];
+  assert.equal(row.label, "橙 402");
+  assert.equal(row.startGrams, "");
+  assert.equal(row.consumedGrams, "");
+  assert.equal(row.includesSeaming, null, "口径没有默认值");
+  assert.deepEqual(form.unmappedColors, ["cream"]);
+});
+
+test("**表单不替用户算消耗量**——那是这份记录里唯一能发现抄错的地方", () => {
+  const form = buildWeighingFormState({
+    colors: [{ paletteId: "orange", materialProfileId: "x", colorCode: "橙 402" }]
+  });
+  form.colors[0].startGrams = "100";
+  form.colors[0].remainingGrams = "42.6";
+  const payload = buildWeighingPayload(form, { testerName: "王老师", precisionGrams: "0.1" });
+  // 自动相减会把一次抄错的剩余重量变成一个看起来完全正常的消耗量。
+  assert.equal(payload.colors[0].consumedGrams, null);
+  assert.equal(payload.colors[0].startGrams, 100);
+  assert.equal(payload.colors[0].remainingGrams, 42.6);
+});
+
+test("请求体不补任何默认值——漏填就留空，让服务端说缺什么", () => {
+  const form = buildWeighingFormState({
+    colors: [{ paletteId: "orange", materialProfileId: "x", colorCode: "橙 402" }]
+  });
+  const payload = buildWeighingPayload(form, {});
+  assert.equal(payload.colors[0].includesSeaming, null, "口径不能被补成 false");
+  assert.equal(payload.colors[0].reworkGrams, null, "返工不能被补成 0");
+  assert.equal(payload.scale.precisionGrams, null);
+  assert.equal(payload.stuffing, null, "没填填充就是没填，不是 0 克");
+});
+
+test("填了的值原样带过去，包括口径与返工", () => {
+  const form = buildWeighingFormState({
+    colors: [{ paletteId: "orange", materialProfileId: "x", colorCode: "橙 402" }]
+  });
+  Object.assign(form.colors[0], {
+    startGrams: "100",
+    remainingGrams: "42.6",
+    consumedGrams: "57.4",
+    includesSeaming: false,
+    reworkGrams: "6.3"
+  });
+  const payload = buildWeighingPayload(form, {
+    testerName: "王老师",
+    precisionGrams: "0.1",
+    scaleModel: "某电子秤",
+    stuffingGrams: "31.2",
+    stuffingLevel: "firm",
+    outcome: "blocked",
+    notes: "停在第 12 圈。"
+  });
+  assert.equal(payload.colors[0].consumedGrams, 57.4);
+  assert.equal(payload.colors[0].includesSeaming, false);
+  assert.equal(payload.colors[0].reworkGrams, 6.3);
+  assert.deepEqual(payload.stuffing, { consumedGrams: 31.2, stuffingLevel: "firm" });
+  assert.equal(payload.outcome, "blocked");
+  assert.equal(payload.notes, "停在第 12 圈。");
 });
