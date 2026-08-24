@@ -1664,7 +1664,21 @@ export function createCrochetGenServer({
         ? modelAssetStore.readPartStl(projectId, task.modelAssetId, task.modelPartObjectName)
         : null
     ),
-    loadTable: () => loadCoefficientTable()
+    loadTable: () => loadCoefficientTable(),
+    // 只把已采信的称重连同它的三列比较交出去。置信 A 是「这一版对上了」，
+    // 只有把 BOM 和称重放在一起才答得出来。
+    listVerifications: async (projectId) => {
+      const revisions = await creativeProjectStore.listTrialWeighings(projectId).catch(() => []);
+      const verifications = [];
+      for (const revision of revisions) {
+        const weighing = await creativeProjectStore.readTrialWeighing(projectId, revision)
+          .catch(() => null);
+        if (weighing?.status !== "accepted") continue;
+        const report = await trialWeighingService.getRevision(projectId, revision).catch(() => null);
+        if (report) verifications.push({ weighing, comparison: report.comparison });
+      }
+      return verifications;
+    }
   });
   const trialWeighingService = createTrialWeighingService({
     store: {

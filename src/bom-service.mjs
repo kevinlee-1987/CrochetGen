@@ -17,6 +17,7 @@
 import { assembleBom } from "./bom-assembly.mjs";
 import { coefficientTableSha256 } from "./bom-coefficients.mjs";
 import { bomInvalidation } from "./invalidation.mjs";
+import { deriveVerifiedConfidence } from "./verified-confidence.mjs";
 import { summariseStitches } from "./stitch-usage.mjs";
 import { computeNotionItems, computeStuffingItem } from "./stuffing-usage.mjs";
 import { computeYarnItems } from "./yarn-usage.mjs";
@@ -43,6 +44,9 @@ export function createBomService({
   readPatternJob,
   readPartStl,
   loadTable,
+  // 已采信的称重从外面给：BOM 服务不该知道称重是怎么存的，
+  // 但「这一版对没对上」只有把两边放在一起才答得出来。
+  listVerifications = async () => [],
   newId = () => globalThis.crypto.randomUUID(),
   now = () => new Date().toISOString()
 }) {
@@ -239,11 +243,21 @@ export function createBomService({
       notes: noteworthy(bom),
       createdAt: bom.createdAt
     });
+    const table = await loadTable().catch(() => null);
     return {
       bom,
       missingSummary,
       notes,
-      invalidation: bomInvalidation(bom, await currentInputs(projectId))
+      invalidation: bomInvalidation(bom, await currentInputs(projectId)),
+      // 置信 A 不落盘：它说的是「这一版的估算和实物对上了」，
+      // 是这份 BOM 与某次称重之间的关系，不是任何一方的属性。
+      // 存进去的话，图解改掉之后它会留在那里继续说「已验证」。
+      verified: deriveVerifiedConfidence({
+        bom,
+        verifications: await listVerifications(projectId).catch(() => []),
+        tolerance: table?.verificationTolerance ?? null,
+        referenceMaterialProfileId: table?.referenceConditions?.materialProfileId ?? null
+      })
     };
   };
 

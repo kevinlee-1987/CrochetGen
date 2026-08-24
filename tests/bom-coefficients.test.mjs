@@ -158,3 +158,65 @@ test("不合法的系数表一律算不出，且说清楚是表本身有问题",
     "表本身不合法时要说是表的问题，而不是逐项报缺来源"
   );
 });
+
+test("容许误差可以没有，有就必须带来源——没出处的阈值就是一个猜出来的数", async () => {
+  const base = await loadCoefficientTable();
+  assert.equal(validateCoefficientTable(base).ok, true, "占位表里没有容许误差，仍然合法");
+
+  const withoutSource = validateCoefficientTable({
+    ...base,
+    verificationTolerance: { maxMeanAbsoluteErrorPercent: 25, source: null }
+  });
+  assert.equal(withoutSource.ok, false);
+  assert.ok(withoutSource.errors.some((error) => error.path.startsWith("verificationTolerance.source")));
+
+  const outOfRange = validateCoefficientTable({
+    ...base,
+    verificationTolerance: {
+      maxMeanAbsoluteErrorPercent: 0,
+      source: { kind: "measured-swatch", reference: "x", sampleCount: 3 }
+    }
+  });
+  assert.equal(outOfRange.ok, false);
+
+  const valid = validateCoefficientTable({
+    ...base,
+    verificationTolerance: {
+      maxMeanAbsoluteErrorPercent: 25,
+      source: { kind: "research-baseline", reference: "PRD 第 22 节", sampleCount: null }
+    }
+  });
+  assert.equal(valid.ok, true, JSON.stringify(valid.errors));
+});
+
+test("仓库里那份占位表还没有容许误差——这一条同样等领域顾问", async () => {
+  const table = await loadCoefficientTable();
+  // 没有它就判不了置信 A，而不是退而求其次挑一个 25%。
+  assert.equal(table.verificationTolerance, undefined);
+});
+
+test("测量条件可以记下它是拿哪份材料档案量的，填了就必须是 UUID", async () => {
+  const base = await loadCoefficientTable();
+  const conditions = {
+    stitchesPer10cm: 20,
+    roundsPer10cm: 22,
+    hookSizeMm: 3,
+    source: { kind: "measured-swatch", reference: "x", sampleCount: 3 }
+  };
+  assert.equal(
+    validateCoefficientTable({ ...base, referenceConditions: conditions }).ok,
+    true,
+    "不填材料也合法——很多研究基线确实说不清是哪一团线"
+  );
+  assert.equal(
+    validateCoefficientTable({
+      ...base,
+      referenceConditions: { ...conditions, materialProfileId: "33333333-3333-4333-8333-333333333333" }
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCoefficientTable({ ...base, referenceConditions: { ...conditions, materialProfileId: "not-a-uuid" } }).ok,
+    false
+  );
+});

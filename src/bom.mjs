@@ -51,6 +51,8 @@ export const MAX_MISSING_REASONS = 20;
 export const MAX_MISSING_REASON_LENGTH = 200;
 export const MAX_BOM_ITEMS = 200;
 
+const VERIFICATION_TOLERANCE_FIELDS = new Set(["maxMeanAbsoluteErrorPercent", "source"]);
+
 const COEFFICIENT_TABLE_FIELDS = new Set([
   // $comment 是数据文件里唯一能让读到原始 JSON 的人明白
   // 「全部为空不是遗漏、而是当前事实」的地方，所以显式允许。
@@ -60,7 +62,10 @@ const COEFFICIENT_TABLE_FIELDS = new Set([
   "createdAt",
   "coefficients",
   "referenceConditions",
-  "stuffingReference"
+  "stuffingReference",
+  // 「误差多少算对上了」是 PRD 24.1 第 5 条。它是数据不是代码，
+  // 所以位置留在表里；没有它就判不了置信 A（见 src/verified-confidence.mjs）。
+  "verificationTolerance"
 ]);
 const COEFFICIENT_FIELDS = new Set(["value", "unit", "source"]);
 // 来源里刻意没有 confidence：置信等级是从来源推出来的结论，不是可以另行填写的字段。
@@ -235,6 +240,9 @@ const REFERENCE_CONDITION_FIELDS = new Set([
   "stitchesPer10cm",
   "roundsPer10cm",
   "hookSizeMm",
+  // PRD 13.5 的 B 要求「同材料」。系数表记不下这一点的话，B 只能说明
+  // 「来自实测样片」，说不出「拿同一团线量的」——所以留一个位置给它。
+  "materialProfileId",
   "source"
 ]);
 
@@ -265,6 +273,20 @@ function validateReferenceConditionsInto(conditions, addError) {
       );
     }
   }
+  // 材料档案可以不填——很多研究基线的系数确实说不清是哪一团线量的。
+  // 但填了就必须合法；填不出来的后果是 B 级只能声称「来自实测样片」，
+  // 不能声称「同材料」（见 src/verified-confidence.mjs 的提醒）。
+  if (Object.hasOwn(conditions, "materialProfileId")
+    && conditions.materialProfileId !== null
+    && (typeof conditions.materialProfileId !== "string"
+      || !UUID_PATTERN.test(conditions.materialProfileId))) {
+    addError(
+      "referenceConditions.materialProfileId",
+      "INVALID_UUID",
+      "材料档案 id 必须是 UUID 或 null。"
+    );
+  }
+
   // 条件本身也要有出处，否则它只是一句声称。
   if (!isUsableSource(conditions.source)) {
     validateSourceInto(
@@ -283,6 +305,40 @@ const STUFFING_REFERENCE_FIELDS = new Set(["stuffingLevel", "source"]);
  * 松填和紧填差的不是一点点，拿标准填的系数去算紧填需要一条换算规则，
  * 而那条规则和 gauge 修正一样还不存在——所以这里只记条件，由引擎在不匹配时拒绝。
  */
+/**
+ * 「误差多少算对上了」的阈值。可以没有——没有就判不了置信 A，
+ * 但绝不在代码里挑一个看起来合理的数替领域顾问做决定。
+ */
+function validateVerificationToleranceInto(tolerance, addError) {
+  if (tolerance === null || tolerance === undefined) return;
+  if (!isPlainObject(tolerance)) {
+    addError("verificationTolerance", "INVALID_TOLERANCE", "容许误差必须是结构化对象或 null。");
+    return;
+  }
+  for (const field of Object.keys(tolerance)) {
+    if (!VERIFICATION_TOLERANCE_FIELDS.has(field)) {
+      addError(`verificationTolerance.${field}`, "UNKNOWN_FIELD", "容许误差包含不支持的字段。");
+    }
+  }
+  if (!Number.isFinite(tolerance.maxMeanAbsoluteErrorPercent)
+    || tolerance.maxMeanAbsoluteErrorPercent <= 0
+    || tolerance.maxMeanAbsoluteErrorPercent > 100) {
+    addError(
+      "verificationTolerance.maxMeanAbsoluteErrorPercent",
+      "INVALID_TOLERANCE",
+      "容许误差必须是 0 到 100 之间的百分数。"
+    );
+  }
+  // 阈值和系数一样要带来源：一个没有出处的阈值就是一个猜出来的数。
+  if (!isUsableSource(tolerance.source)) {
+    validateSourceInto(
+      isPlainObject(tolerance.source) ? tolerance.source : {},
+      addError,
+      "verificationTolerance.source"
+    );
+  }
+}
+
 function validateStuffingReferenceInto(reference, addError) {
   if (reference === null || reference === undefined) return;
   if (!isPlainObject(reference)) {
@@ -394,6 +450,7 @@ export function validateCoefficientTable(input) {
 
   validateReferenceConditionsInto(value.referenceConditions, addError);
   validateStuffingReferenceInto(value.stuffingReference, addError);
+  validateVerificationToleranceInto(value.verificationTolerance, addError);
 
   return { ok: errors.length === 0, value, errors };
 }

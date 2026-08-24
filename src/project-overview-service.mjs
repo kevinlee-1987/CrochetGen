@@ -138,6 +138,10 @@ export function createProjectOverviewService({
               // 采纳一条校准建议之后走的是这一条：公式没变，但系数被填上了值，
               // 也就是说这份 D 级 BOM 现在可能算得出克数了。
               coefficientsNotice: bomReport.invalidation.coefficientsNotice,
+              // 有效置信等级：落盘的最高到 B，A 是「这一版对上了」，读时推。
+              effectiveConfidence: bomReport.verified?.level ?? bomReport.bom.confidence,
+              verifiedReasons: bomReport.verified?.reasons ?? [],
+              verifiedCaveats: bomReport.verified?.caveats ?? [],
               missing: bomReport.missingSummary.length
             }
             : null
