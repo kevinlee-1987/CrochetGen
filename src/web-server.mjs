@@ -20,6 +20,7 @@ import { createPartTaskService } from "./part-task-service.mjs";
 import { createModelAssetStore } from "./model-asset-store.mjs";
 import { createModelAssetService } from "./model-asset-service.mjs";
 import { createProjectOverviewService } from "./project-overview-service.mjs";
+import { hasCompletePackaging, validateMaterialSpec } from "./project-palette.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -430,7 +431,37 @@ function trialProfileFields(input) {
     hookSizeMm: profileNumber(input, "hookSizeMm", { minimum: 0.1, maximum: 30 }),
     stitchesPer10cm: profileNumber(input, "stitchesPer10cm", { minimum: 1, maximum: 1000 }),
     roundsPer10cm: profileNumber(input, "roundsPer10cm", { minimum: 1, maximum: 1000 }),
-    stuffingLevel
+    stuffingLevel,
+    // Phase D 的扩展字段独立成一块，不往顶层散：顶层那些是 Phase 0 就锁定的，
+    // 生成任务照着它们做快照，多一个字段都可能波及已经跑通的流程。
+    materialSpec: materialSpecField(input)
+  };
+}
+
+/**
+ * Phase D 新增的材料规格。没填不是错误，是「还没填」——
+ * 缺包装规格时下游据此拒绝给出购买团数，而不是在这里把整份档案判死。
+ * 但填了就必须合法，尤其建议损耗率必须带来源（ADR-005）。
+ */
+function materialSpecField(input) {
+  const spec = input?.materialSpec;
+  if (spec === undefined || spec === null) return null;
+  const validation = validateMaterialSpec(spec);
+  if (!validation.ok) {
+    const error = new Error(
+      `materialSpec 不合法：${validation.errors.map(({ path, message }) => `${path} ${message}`).join("；")}`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+  return validation.value;
+}
+
+/** 包装是否齐全是推导出来的展示字段，和 readyForPattern 同一类：不落盘也不会漂移。 */
+function decorateTrialProfile(profile) {
+  return {
+    ...profile,
+    packagingComplete: hasCompletePackaging(profile?.materialSpec)
   };
 }
 
@@ -447,7 +478,7 @@ async function listTrialProfiles(dataDir) {
     .filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.json$/.test(entry.name))
     .map((entry) => readFile(path.join(profileDir, entry.name), "utf8").then(JSON.parse)));
   items.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-  return { items, total: items.length };
+  return { items: items.map(decorateTrialProfile), total: items.length };
 }
 
 async function createTrialProfile(dataDir, input) {
@@ -467,7 +498,7 @@ async function createTrialProfile(dataDir, input) {
     `${JSON.stringify(profile, null, 2)}\n`,
     "utf8"
   );
-  return profile;
+  return decorateTrialProfile(profile);
 }
 
 async function readTrialProfile(dataDir, id) {
@@ -498,7 +529,7 @@ async function updateTrialProfile(dataDir, id, input) {
     `${JSON.stringify(updated, null, 2)}\n`,
     "utf8"
   );
-  return updated;
+  return decorateTrialProfile(updated);
 }
 
 function projectInputFields(input) {
