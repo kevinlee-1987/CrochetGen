@@ -1,0 +1,642 @@
+// BOM v2 数据契约。整份文件只服务一条规则（见 docs/phase-d-development-plan.md 第 2 节）：
+// 系数没有来源，就不许有数字。系数表和 BomRevision 分开校验，但两边都按这条规则收口。
+//
+// 之所以把它做成数据契约而不是引擎里的一个判断：领域顾问补上实测数据的那天
+// 必须是一次数据变更，而不是一次代码变更——否则总有人会顺手塞一个「差不多的」默认值。
+
+// 由弱到强排列。顺序本身是有意义的：整体置信等级取所有条目里最弱的一档。
+export const CONFIDENCE_LEVELS = ["D", "C", "B", "A"];
+
+// 与 CONFIDENCE_LEVELS 一一对应的展示状态，索引相同。
+export const BOM_STATUSES = [
+  "spec-incomplete",
+  "uncalibrated",
+  "profile-calibrated",
+  "physically-verified"
+];
+
+// 三种来源的可信度完全不同，必须显式区分：厂商标称和研究基线都没碰过这团线，
+// 只有实测样片是拿当前材料、钩针和 gauge 称出来的。
+export const SOURCE_KINDS = ["measured-swatch", "research-baseline", "vendor-spec"];
+
+export const COEFFICIENT_KEYS = [
+  "mr",
+  "sc",
+  "inc",
+  "dec",
+  "seamAllowanceMetres",
+  "wasteRate",
+  "stuffingDensityGramsPerCm3"
+];
+
+// 缺失项报告要指名道姓，用户才知道还差什么；只说「数据不足」等于让他自己猜。
+const COEFFICIENT_LABELS = {
+  mr: "魔术环",
+  sc: "短针",
+  inc: "加针",
+  dec: "减针",
+  seamAllowanceMetres: "缝合留线",
+  wasteRate: "损耗率",
+  stuffingDensityGramsPerCm3: "填充棉密度"
+};
+
+export const BOM_ITEM_KINDS = ["yarn", "stuffing", "notion"];
+
+// 一个样本称出来的结果是一次观测，不是一个系数。
+// 契约层的下限，不是统计意义上的门槛：一次观测不是一个结论。
+// 真正的样本量要求得等领域顾问给出采集规范（PRD 24.1），那时应当从数据里读，而不是这里。
+export const MIN_MEASURED_SAMPLE_COUNT = 2;
+export const MAX_REFERENCE_LENGTH = 200;
+export const MAX_MISSING_REASONS = 20;
+export const MAX_MISSING_REASON_LENGTH = 200;
+export const MAX_BOM_ITEMS = 200;
+
+const COEFFICIENT_TABLE_FIELDS = new Set([
+  "schemaVersion",
+  "bomFormulaVersion",
+  "createdAt",
+  "coefficients"
+]);
+const COEFFICIENT_FIELDS = new Set(["value", "unit", "source"]);
+// 来源里刻意没有 confidence：置信等级是从来源推出来的结论，不是可以另行填写的字段。
+// 允许它被写死，就等于允许一份研究基线自称 B 级。
+const SOURCE_FIELDS = new Set(["kind", "reference", "sampleCount"]);
+
+const BOM_FIELDS = new Set([
+  "schemaVersion",
+  "id",
+  "projectId",
+  "revision",
+  "bomFormulaVersion",
+  "lockedInputs",
+  "items",
+  "confidence",
+  "status",
+  "createdAt"
+]);
+const LOCKED_INPUT_FIELDS = new Set([
+  "partPlanRevision",
+  "patterns",
+  "materialProfiles",
+  "paletteRevision"
+]);
+const LOCKED_PATTERN_FIELDS = new Set(["partId", "jobId", "patternSha256"]);
+const LOCKED_PROFILE_FIELDS = new Set(["id", "revision"]);
+const BOM_ITEM_FIELDS = new Set([
+  "kind",
+  "materialProfileId",
+  "colorCode",
+  "baseMetres",
+  "seamAllowanceMetres",
+  "wasteMetres",
+  "totalMetres",
+  "estimatedGrams",
+  "purchaseUnits",
+  "confidence",
+  "missing"
+]);
+
+// 这几项是「算出来的量」。任何一项为空都必须有缺失说明，任何一项有值都不许再声称缺东西。
+const ITEM_QUANTITY_FIELDS = [
+  "baseMetres",
+  "seamAllowanceMetres",
+  "wasteMetres",
+  "totalMetres",
+  "estimatedGrams",
+  "purchaseUnits"
+];
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+const SLUG_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
+const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isIsoTimestamp(value) {
+  return typeof value === "string"
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)
+    && Number.isFinite(Date.parse(value));
+}
+
+function isNonNegativeNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function trimStrings(value) {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) return value.map(trimStrings);
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, trimStrings(item)]));
+  }
+  return value;
+}
+
+/**
+ * 深拷贝并去掉首尾空白。遇到函数等不可克隆的值时返回 null，
+ * 由调用方转成一条普通的校验错误——校验器的职责是给出可读的错误列表，
+ * 而不是把一个 DOMException 扔给调用方自己猜。
+ */
+function normalize(input) {
+  try {
+    return trimStrings(structuredClone(input));
+  } catch {
+    return null;
+  }
+}
+
+function labelOf(key) {
+  return COEFFICIENT_LABELS[key] ? `${key}（${COEFFICIENT_LABELS[key]}）` : key;
+}
+
+/**
+ * 来源本身是否成立。不成立与「没有来源」在下游是同一件事：都不能出数字。
+ * 导出是为了让材料档案里的建议损耗率复用同一套判定——同一个量不该有两套规矩。
+ */
+export function isUsableSource(source) {
+  if (!isPlainObject(source)) return false;
+  if (!SOURCE_KINDS.includes(source.kind)) return false;
+  if (typeof source.reference !== "string" || source.reference.trim().length < 1) return false;
+  if (source.kind === "measured-swatch") {
+    return Number.isInteger(source.sampleCount) && source.sampleCount >= MIN_MEASURED_SAMPLE_COUNT;
+  }
+  return true;
+}
+
+function validateSourceInto(source, addError, at) {
+  for (const field of Object.keys(source)) {
+    if (!SOURCE_FIELDS.has(field)) {
+      addError(`${at}.${field}`, "UNKNOWN_FIELD", "系数来源包含不支持的字段。");
+    }
+  }
+  if (!SOURCE_KINDS.includes(source.kind)) {
+    addError(`${at}.kind`, "INVALID_SOURCE_KIND", "来源类别必须是实测样片、研究基线或厂商标称之一。");
+  }
+  // 只写类别不写出处，这个系数将来无法被复核，等同于没有来源。
+  if (typeof source.reference !== "string" || source.reference.length < 1
+    || source.reference.length > MAX_REFERENCE_LENGTH) {
+    addError(
+      `${at}.reference`,
+      "INVALID_SOURCE_REFERENCE",
+      `来源出处必须是 1 至 ${MAX_REFERENCE_LENGTH} 个字符，且能据此追回原始记录。`
+    );
+  }
+  if (source.kind === "measured-swatch") {
+    if (!Number.isInteger(source.sampleCount) || source.sampleCount < MIN_MEASURED_SAMPLE_COUNT) {
+      addError(
+        `${at}.sampleCount`,
+        "INVALID_SAMPLE_COUNT",
+        `实测来源必须记录样本数量，且不少于 ${MIN_MEASURED_SAMPLE_COUNT} 个——单个样本是一次观测，不是结论。`
+      );
+    }
+  } else if (!Object.hasOwn(source, "sampleCount")) {
+    // 与数量字段同一条规矩：缺席和为空不是一回事，已发布的 Schema 也把它列为必需。
+    addError(
+      `${at}.sampleCount`,
+      "INVALID_SAMPLE_COUNT",
+      "非实测来源必须把样本数量显式写成 null，不能整键省略。"
+    );
+  } else if (source.sampleCount !== null) {
+    addError(
+      `${at}.sampleCount`,
+      "UNEXPECTED_SAMPLE_COUNT",
+      "非实测来源没有样本数量，必须显式写成 null，不能借样本数量制造可信感。"
+    );
+  }
+}
+
+export function validateCoefficientTable(input) {
+  const value = normalize(input);
+  const errors = [];
+  const addError = (path, code, message) => errors.push({ path, code, message });
+
+  if (!isPlainObject(value)) {
+    addError("$", "INVALID_COEFFICIENT_TABLE", "系数表必须是结构化对象。");
+    return { ok: false, value, errors };
+  }
+  for (const field of Object.keys(value)) {
+    if (!COEFFICIENT_TABLE_FIELDS.has(field)) {
+      addError(field, "UNKNOWN_FIELD", "系数表包含不支持的字段。");
+    }
+  }
+
+  if (value.schemaVersion !== "2.0.0") {
+    addError("schemaVersion", "INVALID_SCHEMA_VERSION", "系数表版本必须是 2.0.0。");
+  }
+  // 系数表不可变：改一个数值就是一个新的公式版本。版本号缺失时，算出来的 BOM 无从追溯。
+  if (typeof value.bomFormulaVersion !== "string" || !VERSION_PATTERN.test(value.bomFormulaVersion)) {
+    addError("bomFormulaVersion", "INVALID_FORMULA_VERSION", "公式版本必须是形如 1.0.0 的版本号。");
+  }
+  if (!isIsoTimestamp(value.createdAt)) {
+    addError("createdAt", "INVALID_TIMESTAMP", "创建时间必须是 ISO-8601 UTC 时间戳。");
+  }
+
+  if (!isPlainObject(value.coefficients)) {
+    addError("coefficients", "INVALID_COEFFICIENTS", "系数集合必须是结构化对象。");
+    return { ok: false, value, errors };
+  }
+  for (const key of Object.keys(value.coefficients)) {
+    if (!COEFFICIENT_KEYS.includes(key)) {
+      addError(`coefficients.${key}`, "UNKNOWN_FIELD", "系数集合包含不支持的系数键。");
+    }
+  }
+
+  for (const key of COEFFICIENT_KEYS) {
+    const at = `coefficients.${key}`;
+    const entry = value.coefficients[key];
+    // 少一项系数就意味着有一段公式无人认领，比填了空值更危险。
+    if (!isPlainObject(entry)) {
+      addError(at, "MISSING_COEFFICIENT", `缺少系数 ${labelOf(key)}，系数表必须列齐全部约定的系数键。`);
+      continue;
+    }
+    for (const field of Object.keys(entry)) {
+      if (!COEFFICIENT_FIELDS.has(field)) {
+        addError(`${at}.${field}`, "UNKNOWN_FIELD", "系数条目包含不支持的字段。");
+      }
+    }
+    if (typeof entry.unit !== "string" || entry.unit.length < 1) {
+      addError(`${at}.unit`, "INVALID_UNIT", "系数必须写明单位，否则数值无法解读。");
+    }
+
+    const hasValue = entry.value !== null && entry.value !== undefined;
+    if (hasValue && (typeof entry.value !== "number" || !Number.isFinite(entry.value) || entry.value <= 0)) {
+      addError(`${at}.value`, "INVALID_COEFFICIENT_VALUE", "系数数值必须是正的有限数，未知时必须是 null。");
+    }
+    const hasSource = entry.source !== null && entry.source !== undefined;
+    if (hasSource && !isPlainObject(entry.source)) {
+      addError(`${at}.source`, "INVALID_SOURCE", "系数来源必须是结构化对象或 null。");
+    } else if (hasSource) {
+      validateSourceInto(entry.source, addError, `${at}.source`);
+    }
+
+    // 这两条是整个 Phase D 的地基：有数值必须有来源，有来源必须有数值。
+    // 前者堵的是「填一个差不多的默认值让流程跑通」，后者堵的是来源与数值脱节的半成品。
+    if (hasValue && !hasSource) {
+      addError(
+        `${at}.source`,
+        "COEFFICIENT_WITHOUT_SOURCE",
+        `${labelOf(key)} 填了数值却没有来源。没有来源的数值不是估算，是猜测。`
+      );
+    }
+    if (!hasValue && hasSource) {
+      addError(
+        `${at}.value`,
+        "SOURCE_WITHOUT_VALUE",
+        `${labelOf(key)} 写了来源却没有数值，来源无从指向任何结论。`
+      );
+    }
+  }
+
+  return { ok: errors.length === 0, value, errors };
+}
+
+/**
+ * 取一个系数。来源为空时返回不可用并指名缺的是哪一项，让调用方把缺失原样报给用户。
+ * 系数键写错是程序错误，不是数据不足，所以直接抛——否则一个拼错的键会被当成
+ * 「暂时没有数据」静默吞掉，最后变成一份少算了一整项、却看起来很正常的 BOM。
+ */
+export function resolveCoefficient(table, key) {
+  if (!COEFFICIENT_KEYS.includes(key)) {
+    throw new Error(`未知的系数键：${key}`);
+  }
+  const entry = isPlainObject(table) && isPlainObject(table.coefficients)
+    ? table.coefficients[key]
+    : null;
+  // 判定必须和 validateCoefficientTable 完全一致，否则会出现「校验器判非法、
+  // 取数却说可用」的裂缝——一份连公式版本都没有的表就能吐出数字，
+  // 而 ADR-005 是拿「相同输入加相同公式版本」当可复算依据的。
+  // 表整体合法 + 这一项确实有来源。表合法时「有值」与「有来源」互为充要条件，
+  // 所以只看来源即可；但表本身不合法时，任何一项都不能拿来算。
+  const usable = validateCoefficientTable(table).ok
+    && isPlainObject(entry)
+    && isUsableSource(entry.source);
+
+  if (!usable) {
+    return {
+      key,
+      usable: false,
+      value: null,
+      unit: isPlainObject(entry) && typeof entry.unit === "string" ? entry.unit : null,
+      source: null,
+      missing: `${labelOf(key)} 系数尚无来源`
+    };
+  }
+  return {
+    key,
+    usable: true,
+    value: entry.value,
+    unit: entry.unit,
+    source: entry.source,
+    missing: null
+  };
+}
+
+/**
+ * 由一组来源推出整体置信等级，取最弱的一档。
+ * A 永远推不出来：A 的定义是「当前锁定项目版本已完成合格称重和复核」，
+ * 那是对成品的验证，不是对系数的验证，Phase E 才可能达到。
+ */
+export function confidenceForSources(sources) {
+  if (!Array.isArray(sources) || sources.length === 0) return "D";
+  // 按下标逐个取，不用 every——它会跳过数组空洞，于是一个来源都没有的
+  // new Array(n) 会被判成 B。而按系数键下标写 sources[i] 正是调用方最自然的写法。
+  const entries = [];
+  for (let index = 0; index < sources.length; index += 1) entries.push(sources[index]);
+  if (!entries.every((source) => isUsableSource(source))) return "D";
+  return entries.every((source) => source.kind === "measured-swatch") ? "B" : "C";
+}
+
+/** 置信等级对应的展示状态。二者必须同步，否则界面会说出与数据不符的话。 */
+export function statusForConfidence(level) {
+  const index = CONFIDENCE_LEVELS.indexOf(level);
+  return index === -1 ? null : BOM_STATUSES[index];
+}
+
+function confidenceRank(level) {
+  return CONFIDENCE_LEVELS.indexOf(level);
+}
+
+function validateLockedInputsInto(lockedInputs, addError) {
+  const at = "lockedInputs";
+  if (!isPlainObject(lockedInputs)) {
+    addError(at, "INVALID_LOCKED_INPUTS", "锁定输入必须是结构化对象，否则这份 BOM 无从复现。");
+    return;
+  }
+  for (const field of Object.keys(lockedInputs)) {
+    if (!LOCKED_INPUT_FIELDS.has(field)) {
+      addError(`${at}.${field}`, "UNKNOWN_FIELD", "锁定输入包含不支持的字段。");
+    }
+  }
+  for (const field of ["partPlanRevision", "paletteRevision"]) {
+    if (!Number.isInteger(lockedInputs[field]) || lockedInputs[field] < 1) {
+      addError(`${at}.${field}`, "INVALID_REVISION", `${field} 必须是不小于 1 的整数。`);
+    }
+  }
+
+  // 没有图解就没有针法计数，也就没有任何用量可言。
+  if (!Array.isArray(lockedInputs.patterns) || lockedInputs.patterns.length < 1) {
+    addError(`${at}.patterns`, "MISSING_LOCKED_PATTERNS", "锁定输入必须至少包含一份图解。");
+  } else {
+    lockedInputs.patterns.forEach((pattern, index) => {
+      const patternAt = `${at}.patterns[${index}]`;
+      if (!isPlainObject(pattern)) {
+        addError(patternAt, "INVALID_LOCKED_PATTERN", "锁定图解必须是结构化对象。");
+        return;
+      }
+      for (const field of Object.keys(pattern)) {
+        if (!LOCKED_PATTERN_FIELDS.has(field)) {
+          addError(`${patternAt}.${field}`, "UNKNOWN_FIELD", "锁定图解包含不支持的字段。");
+        }
+      }
+      if (typeof pattern.partId !== "string" || !SLUG_PATTERN.test(pattern.partId)) {
+        addError(`${patternAt}.partId`, "INVALID_PART_ID", "部件 id 必须是合法 id。");
+      }
+      if (typeof pattern.jobId !== "string" || !UUID_PATTERN.test(pattern.jobId)) {
+        addError(`${patternAt}.jobId`, "INVALID_UUID", "图解任务 id 必须是 UUID。");
+      }
+      // jobId 只指向一次生成，图解内容仍可能被重算；锁定的是内容，所以必须带哈希。
+      if (typeof pattern.patternSha256 !== "string" || !SHA256_PATTERN.test(pattern.patternSha256)) {
+        addError(`${patternAt}.patternSha256`, "INVALID_HASH", "图解哈希必须是 64 位十六进制 SHA-256。");
+      }
+    });
+  }
+
+  if (!Array.isArray(lockedInputs.materialProfiles)) {
+    addError(`${at}.materialProfiles`, "INVALID_LOCKED_PROFILES", "锁定材料档案必须是列表，可以为空但必须存在。");
+  } else {
+    lockedInputs.materialProfiles.forEach((profile, index) => {
+      const profileAt = `${at}.materialProfiles[${index}]`;
+      if (!isPlainObject(profile)) {
+        addError(profileAt, "INVALID_LOCKED_PROFILE", "锁定材料档案必须是结构化对象。");
+        return;
+      }
+      for (const field of Object.keys(profile)) {
+        if (!LOCKED_PROFILE_FIELDS.has(field)) {
+          addError(`${profileAt}.${field}`, "UNKNOWN_FIELD", "锁定材料档案包含不支持的字段。");
+        }
+      }
+      if (typeof profile.id !== "string" || !UUID_PATTERN.test(profile.id)) {
+        addError(`${profileAt}.id`, "INVALID_UUID", "材料档案 id 必须是 UUID。");
+      }
+      if (!Number.isInteger(profile.revision) || profile.revision < 1) {
+        addError(`${profileAt}.revision`, "INVALID_REVISION", "材料档案修订号必须是不小于 1 的整数。");
+      }
+    });
+  }
+}
+
+function validateBomItemInto(item, addError, at) {
+  if (!isPlainObject(item)) {
+    addError(at, "INVALID_BOM_ITEM", "BOM 条目必须是结构化对象。");
+    return null;
+  }
+  for (const field of Object.keys(item)) {
+    if (!BOM_ITEM_FIELDS.has(field)) {
+      addError(`${at}.${field}`, "UNKNOWN_FIELD", "BOM 条目包含不支持的字段。");
+    }
+  }
+
+  if (!BOM_ITEM_KINDS.includes(item.kind)) {
+    addError(`${at}.kind`, "INVALID_ITEM_KIND", `条目类别必须是 ${BOM_ITEM_KINDS.join("、")} 之一。`);
+  }
+  // 没有映射到材料档案时是 null；不能拿任意一个档案顶上，那会直接算错克数。
+  if (item.materialProfileId !== null
+    && (typeof item.materialProfileId !== "string" || !UUID_PATTERN.test(item.materialProfileId))) {
+    addError(`${at}.materialProfileId`, "INVALID_UUID", "材料档案 id 必须是 UUID 或 null。");
+  }
+  if (item.colorCode !== null && (typeof item.colorCode !== "string" || item.colorCode.length < 1)) {
+    addError(`${at}.colorCode`, "INVALID_COLOR_CODE", "色号必须是非空文本或 null。");
+  }
+
+  for (const field of ITEM_QUANTITY_FIELDS) {
+    const entry = item[field];
+    // 「缺席」和「为空」不是一回事：缺席的字段在 JSON 里看不见，
+    // 读的人无从判断它是没算还是被漏掉了。空值必须显式写成 null。
+    if (!Object.hasOwn(item, field)) {
+      addError(`${at}.${field}`, "MISSING_QUANTITY_FIELD", `${field} 必须存在，未知时显式写成 null。`);
+      continue;
+    }
+    if (entry === null || entry === undefined) continue;
+    if (field === "purchaseUnits") {
+      // 购买团数是「去店里买几团」，只能是向上取整后的正整数；小数或零都不是可执行的结论。
+      if (!Number.isInteger(entry) || entry < 1) {
+        addError(
+          `${at}.purchaseUnits`,
+          "INVALID_PURCHASE_UNITS",
+          "购买团数必须是向上取整后不小于 1 的整数，未知时为 null。"
+        );
+      }
+    } else if (!isNonNegativeNumber(entry)) {
+      addError(`${at}.${field}`, "INVALID_QUANTITY", `${field} 必须是非负的有限数，未知时为 null。`);
+    }
+  }
+
+  if (!CONFIDENCE_LEVELS.includes(item.confidence)) {
+    addError(`${at}.confidence`, "INVALID_CONFIDENCE", "条目置信等级必须是 D、C、B、A 之一。");
+  } else if (item.confidence === "A") {
+    // A 的定义是「当前锁定项目版本已完成合格称重和复核」，那是对成品的验证。
+    // confidenceForSources 推不出 A，契约也不能让它被直接填进来——
+    // 否则一份连实测来源都没有的 BOM 可以自称实物已验证。
+    addError(
+      `${at}.confidence`,
+      "CONFIDENCE_NOT_DERIVABLE",
+      "置信等级 A 需要实物称重与复核，本阶段无法得出，不能直接写入。"
+    );
+  }
+
+  let missingCount = null;
+  if (!Array.isArray(item.missing)) {
+    addError(`${at}.missing`, "INVALID_MISSING", "缺失项必须是文本列表，可以为空但必须存在。");
+  } else {
+    if (item.missing.length > MAX_MISSING_REASONS) {
+      addError(`${at}.missing`, "TOO_MANY_MISSING", `缺失项最多 ${MAX_MISSING_REASONS} 条。`);
+    }
+    item.missing.forEach((reason, index) => {
+      if (typeof reason !== "string" || reason.length < 1 || reason.length > MAX_MISSING_REASON_LENGTH) {
+        addError(
+          `${at}.missing[${index}]`,
+          "INVALID_MISSING",
+          `每条缺失说明必须是 1 至 ${MAX_MISSING_REASON_LENGTH} 个字符。`
+        );
+      }
+    });
+    missingCount = item.missing.length;
+  }
+
+  const hasNull = ITEM_QUANTITY_FIELDS.some((field) => item[field] === null || item[field] === undefined);
+  const hasValue = ITEM_QUANTITY_FIELDS.some((field) => item[field] !== null && item[field] !== undefined);
+
+  if (missingCount !== null) {
+    // 空位必须说明缺什么。一个不解释自己为什么是空的空位，用户只会当成「还没算完」。
+    if (hasNull && missingCount === 0) {
+      addError(`${at}.missing`, "MISSING_WITHOUT_REASON", "有数值为空却没有说明缺的是什么。");
+    }
+    // 反过来，算得出数值就说明依赖都齐了，此时还声称缺东西是自相矛盾。
+    if (hasValue && missingCount > 0) {
+      addError(`${at}.missing`, "VALUE_WITH_MISSING", "已经给出数值的条目不该同时声称缺少依据。");
+    }
+  }
+
+  // 计划第 2 节：任一系数来源为空，该项就必须降为 D。反过来说，
+  // 一个还在报缺失的条目不能自称「未校准估算」——界面会显示成已经算过一轮的样子。
+  if (missingCount !== null && missingCount > 0 && item.confidence !== "D") {
+    addError(
+      `${at}.confidence`,
+      "MISSING_REQUIRES_INCOMPLETE",
+      "还在报缺失依据的条目，置信等级必须是 D「规格不完整」。"
+    );
+  }
+
+  // 这是「加了免责声明照样显示购买量」的形态，必须在契约层就堵死：
+  // 用户不会读免责声明，他会照着克数和团数去买线。
+  if (item.confidence === "D"
+    && ((item.estimatedGrams !== null && item.estimatedGrams !== undefined)
+      || (item.purchaseUnits !== null && item.purchaseUnits !== undefined))) {
+    addError(
+      `${at}.confidence`,
+      "VALUE_AT_INCOMPLETE_CONFIDENCE",
+      "置信等级 D 表示规格不完整，此时不得给出克数或购买团数。"
+    );
+  }
+  // 包装取整得有一个被取整的对象。没有克数的团数是凭空来的。
+  const gramsMissing = item.estimatedGrams === null || item.estimatedGrams === undefined;
+  if (item.purchaseUnits !== null && item.purchaseUnits !== undefined && gramsMissing) {
+    addError(
+      `${at}.purchaseUnits`,
+      "UNITS_WITHOUT_GRAMS",
+      "有购买团数就必须有克数，团数由克数按包装规格向上取整而来。"
+    );
+  }
+
+  return CONFIDENCE_LEVELS.includes(item.confidence) ? item.confidence : null;
+}
+
+export function validateBomRevision(input) {
+  const value = normalize(input);
+  const errors = [];
+  const addError = (path, code, message) => errors.push({ path, code, message });
+
+  if (!isPlainObject(value)) {
+    addError("$", "INVALID_BOM_REVISION", "BOM 修订必须是结构化对象。");
+    return { ok: false, value, errors };
+  }
+  for (const field of Object.keys(value)) {
+    if (!BOM_FIELDS.has(field)) {
+      addError(field, "UNKNOWN_FIELD", "BOM 修订包含不支持的字段。");
+    }
+  }
+
+  if (value.schemaVersion !== "2.0.0") {
+    addError("schemaVersion", "INVALID_SCHEMA_VERSION", "BOM 修订版本必须是 2.0.0。");
+  }
+  for (const field of ["id", "projectId"]) {
+    if (typeof value[field] !== "string" || !UUID_PATTERN.test(value[field])) {
+      addError(field, "INVALID_UUID", `${field} 必须是 UUID。`);
+    }
+  }
+  if (!Number.isInteger(value.revision) || value.revision < 1) {
+    addError("revision", "INVALID_REVISION", "修订号必须是不小于 1 的整数。");
+  }
+  // 换了公式版本的 BOM 与旧的不可比较，所以版本号是复现链条上不能省的一环。
+  if (typeof value.bomFormulaVersion !== "string" || !VERSION_PATTERN.test(value.bomFormulaVersion)) {
+    addError("bomFormulaVersion", "INVALID_FORMULA_VERSION", "公式版本必须是形如 1.0.0 的版本号。");
+  }
+  if (!isIsoTimestamp(value.createdAt)) {
+    addError("createdAt", "INVALID_TIMESTAMP", "创建时间必须是 ISO-8601 UTC 时间戳。");
+  }
+
+  validateLockedInputsInto(value.lockedInputs, addError);
+
+  const itemLevels = [];
+  if (!Array.isArray(value.items)) {
+    addError("items", "INVALID_BOM_ITEMS", "BOM 条目必须是列表。");
+  } else if (value.items.length < 1) {
+    addError("items", "EMPTY_BOM", "一份 BOM 至少要有一个条目。");
+  } else {
+    if (value.items.length > MAX_BOM_ITEMS) {
+      addError("items", "TOO_MANY_BOM_ITEMS", `BOM 条目最多 ${MAX_BOM_ITEMS} 条。`);
+    }
+    value.items.forEach((item, index) => {
+      const level = validateBomItemInto(item, addError, `items[${index}]`);
+      if (level !== null) itemLevels.push(level);
+    });
+  }
+
+  if (value.confidence === "A") {
+    addError(
+      "confidence",
+      "CONFIDENCE_NOT_DERIVABLE",
+      "置信等级 A 需要实物称重与复核，本阶段无法得出，不能直接写入。"
+    );
+  }
+  if (!CONFIDENCE_LEVELS.includes(value.confidence)) {
+    addError("confidence", "INVALID_CONFIDENCE", "整体置信等级必须是 D、C、B、A 之一。");
+  } else if (itemLevels.length > 0) {
+    // 一项没校准，整份 BOM 就没校准。整体等级取最弱的一档，不允许被平均掉。
+    const weakest = itemLevels.reduce(
+      (lowest, level) => (confidenceRank(level) < confidenceRank(lowest) ? level : lowest)
+    );
+    if (confidenceRank(value.confidence) > confidenceRank(weakest)) {
+      addError(
+        "confidence",
+        "CONFIDENCE_ABOVE_WEAKEST",
+        `整体置信等级不得高于最弱的条目（${weakest} 级）。`
+      );
+    }
+  }
+
+  if (!BOM_STATUSES.includes(value.status)) {
+    addError("status", "INVALID_STATUS", `展示状态必须是 ${BOM_STATUSES.join("、")} 之一。`);
+  } else if (CONFIDENCE_LEVELS.includes(value.confidence)
+    && value.status !== statusForConfidence(value.confidence)) {
+    addError(
+      "status",
+      "STATUS_CONFIDENCE_MISMATCH",
+      `展示状态必须与置信等级一致，${value.confidence} 级对应「${statusForConfidence(value.confidence)}」。`
+    );
+  }
+
+  return { ok: errors.length === 0, value, errors };
+}

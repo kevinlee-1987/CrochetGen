@@ -1,0 +1,328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crochetgen.local/schemas/bom-revision-v2.schema.json",
+  "title": "CrochetGen BomRevision v2",
+  "description": "One immutable bill of materials computed from a locked set of inputs. A BomRevision is never rewritten: recalibration produces a new revision so that any purchase decision made from an older one stays traceable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "projectId",
+    "revision",
+    "bomFormulaVersion",
+    "lockedInputs",
+    "items",
+    "confidence",
+    "status",
+    "createdAt"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0.0"
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "projectId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "bomFormulaVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Version of the coefficient table this BOM was computed with. Recorded because numbers produced under different formula versions are not comparable, and existing revisions are never silently recomputed when the table changes."
+    },
+    "lockedInputs": {
+      "$ref": "#/$defs/lockedInputs",
+      "description": "The complete set of inputs this BOM was derived from. Same inputs plus same formula version must yield the same BOM."
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    },
+    "confidence": {
+      "enum": [
+        "D",
+        "C",
+        "B"
+      ],
+      "description": "A is unreachable in Phase D. See ADR-005 and the item-level note."
+    },
+    "status": {
+      "enum": [
+        "spec-incomplete",
+        "uncalibrated",
+        "profile-calibrated",
+        "physically-verified"
+      ],
+      "description": "Display status, positionally paired with confidence. Kept as an explicit field so stored data can be checked against its own label rather than trusting the UI to derive it consistently."
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "lockedInputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "partPlanRevision",
+        "patterns",
+        "materialProfiles",
+        "paletteRevision"
+      ],
+      "properties": {
+        "partPlanRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "patterns": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Stitch counts come only from locked patterns, so a BOM without at least one pattern has nothing to compute from.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "partId",
+              "jobId",
+              "patternSha256"
+            ],
+            "properties": {
+              "partId": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,39}$"
+              },
+              "jobId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "patternSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$",
+                "description": "Content hash of the pattern. A job id only names one generation run; the pattern behind it can be regenerated, so only the hash actually pins the content this BOM was computed from."
+              }
+            }
+          }
+        },
+        "materialProfiles": {
+          "type": "array",
+          "description": "Material profiles in effect. May be empty when no colour has been mapped to a real yarn yet, but the field itself is required so an unmapped BOM cannot be mistaken for a fully mapped one.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "revision"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "paletteRevision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "materialProfileId",
+        "colorCode",
+        "baseMetres",
+        "seamAllowanceMetres",
+        "wasteMetres",
+        "totalMetres",
+        "estimatedGrams",
+        "purchaseUnits",
+        "confidence",
+        "missing"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "yarn",
+            "stuffing",
+            "notion"
+          ]
+        },
+        "materialProfileId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when no material profile has been mapped. Substituting some other profile would silently change the gram figure, so the mapping gap is recorded instead of filled."
+        },
+        "colorCode": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseMetres": {
+          "$ref": "#/$defs/quantity"
+        },
+        "seamAllowanceMetres": {
+          "$ref": "#/$defs/quantity"
+        },
+        "wasteMetres": {
+          "$ref": "#/$defs/quantity"
+        },
+        "totalMetres": {
+          "$ref": "#/$defs/quantity"
+        },
+        "estimatedGrams": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null whenever any coefficient it depends on has no source. A coefficient without a source is a guess, and a guessed gram figure is the number the user takes to the shop, so it must be absent rather than qualified by a disclaimer. Forbidden entirely at confidence D."
+        },
+        "purchaseUnits": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Skeins to buy, already rounded up to whole packages. Requires estimatedGrams: rounding up needs something to round. Forbidden entirely at confidence D for the same reason as estimatedGrams."
+        },
+        "confidence": {
+          "enum": [
+            "D",
+            "C",
+            "B"
+          ],
+          "description": "A requires physical weighing and review of the locked project version. It cannot be derived in this phase and must not be written directly."
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": "Names exactly what is absent. Required to be non-empty whenever any quantity is null, and required to be empty once every quantity is present: an unexplained blank reads as 'still computing', which is the one thing it is not."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "confidence": {
+                "const": "D"
+              }
+            },
+            "required": [
+              "confidence"
+            ]
+          },
+          "then": {
+            "properties": {
+              "estimatedGrams": {
+                "type": "null"
+              },
+              "purchaseUnits": {
+                "type": "null"
+              }
+            },
+            "description": "Confidence D means the spec is incomplete. No grams, no skeins. Enforced."
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "purchaseUnits": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "purchaseUnits"
+            ]
+          },
+          "then": {
+            "properties": {
+              "estimatedGrams": {
+                "type": "number"
+              }
+            },
+            "description": "Skein count is grams rounded up against the packaging spec; without grams it comes from nowhere."
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "missing": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "missing"
+            ]
+          },
+          "then": {
+            "properties": {
+              "confidence": {
+                "const": "D"
+              }
+            },
+            "description": "An item still reporting missing inputs cannot claim to be calibrated."
+          }
+        }
+      ]
+    },
+    "quantity": {
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Untruncated computed length in metres, or null when a coefficient it depends on has no source. Rounding happens only at the purchase-package step."
+    }
+  }
+}

@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crochetgen.local/schemas/bom-coefficients-v1.schema.json",
+  "title": "CrochetGen BOM coefficient table v1",
+  "description": "The versioned, immutable coefficient table the BOM engine reads. Coefficients live in data rather than in code so that supplying real measured values is a data change, not a code change — which is what keeps a plausible-looking default from being typed into the engine just to make the pipeline produce numbers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "bomFormulaVersion",
+    "createdAt",
+    "coefficients"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0.0"
+    },
+    "bomFormulaVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "The table is immutable: changing any single value means a new formula version. Every BomRevision records the version it used, so results can always be traced back to the exact coefficients behind them."
+    },
+    "createdAt": {
+      "type": "string",
+      "pattern": "^d{4}-d{2}-d{2}Td{2}:d{2}:d{2}(.d{3})?Z$",
+      "description": "UTC only. The runtime validator rejects zone offsets such as +08:00, so format: date-time alone would let external producers through a door the engine keeps shut."
+    },
+    "coefficients": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Every agreed key must be present, even when it is still an empty placeholder. A missing key means some part of the formula has no owner, which is harder to notice than a null.",
+      "required": [
+        "mr",
+        "sc",
+        "inc",
+        "dec",
+        "seamAllowanceMetres",
+        "wasteRate",
+        "stuffingDensityGramsPerCm3"
+      ],
+      "properties": {
+        "mr": {
+          "$ref": "#/$defs/coefficient"
+        },
+        "sc": {
+          "$ref": "#/$defs/coefficient"
+        },
+        "inc": {
+          "$ref": "#/$defs/coefficient"
+        },
+        "dec": {
+          "$ref": "#/$defs/coefficient"
+        },
+        "seamAllowanceMetres": {
+          "$ref": "#/$defs/coefficient"
+        },
+        "wasteRate": {
+          "$ref": "#/$defs/coefficient"
+        },
+        "stuffingDensityGramsPerCm3": {
+          "$ref": "#/$defs/coefficient"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "coefficient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "unit",
+        "source"
+      ],
+      "description": "Value and source stand or fall together: a value without a source is a guess wearing a number, and a source without a value points at no conclusion. Both shapes are rejected.",
+      "properties": {
+        "value": {
+          "oneOf": [
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null until a real measurement exists. While it is null the engine must refuse to produce any figure that depends on it and drop that item to confidence D."
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Required even when value is null, because a number whose unit is unstated cannot be checked by the domain consultant who supplies it."
+        },
+        "source": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null means nobody has measured this yet. This is the single condition the whole BOM stage hangs on: no source, no number."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "source"
+            ]
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "null"
+              }
+            },
+            "description": "No source means no number. Enforced, not merely described."
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "value": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "value"
+            ]
+          },
+          "then": {
+            "properties": {
+              "source": {
+                "type": "null"
+              }
+            },
+            "description": "A source with no value points at no conclusion."
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reference",
+        "sampleCount"
+      ],
+      "description": "Deliberately carries no confidence field: confidence is derived from the source, never asserted alongside it, so a research baseline cannot declare itself calibrated.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "measured-swatch",
+            "research-baseline",
+            "vendor-spec"
+          ],
+          "description": "The three kinds are not interchangeable: only a measured swatch has touched this yarn, hook and gauge. Research baselines and vendor specs both yield confidence C at best."
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Must identify the record well enough to retrieve it later. A kind with no traceable reference cannot be reviewed, and so counts as no source at all."
+        },
+        "sampleCount": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 2
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required at 2 or more for measured swatches — a single weighing is one observation, not a coefficient. Must be null for the other kinds, so a sample count cannot be used to lend borrowed credibility to a figure nobody measured."
+        }
+      }
+    }
+  }
+}
