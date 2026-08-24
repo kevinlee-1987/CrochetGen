@@ -13,6 +13,7 @@
     "smoke:concept": "node scripts/smoke-concept-workflow.mjs",
     "smoke:model": "node scripts/smoke-model-workflow.mjs",
     "smoke:bom": "node scripts/smoke-bom-workflow.mjs",
+    "smoke:calibration": "node scripts/smoke-calibration-workflow.mjs",
     "test": "node --test",
     "benchmark:models": "node scripts/generate-benchmark-models.mjs",
     "benchmark:glb-models": "node scripts/generate-glb-fixtures.mjs",

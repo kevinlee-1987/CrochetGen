@@ -63,10 +63,13 @@ test("门槛：package.json 仍然是零 runtime 依赖", async () => {
   assert.equal(manifest.scripts["smoke:bom"], "node scripts/smoke-bom-workflow.mjs");
 });
 
-test("门槛：五个烟测都注册了，且脚本文件真的存在", async () => {
+test("门槛：Phase D 的五个烟测都还在，且每个烟测脚本都真的存在", async () => {
   const manifest = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
   const smokes = Object.entries(manifest.scripts).filter(([name]) => name.startsWith("smoke:"));
-  assert.equal(smokes.length, 5, "web / creative / concept / model / bom");
+  // 按名字点验而不是数个数：后续阶段加烟测是进展，不是 Phase D 的退化。
+  for (const name of ["smoke:web", "smoke:creative", "smoke:concept", "smoke:model", "smoke:bom"]) {
+    assert.ok(manifest.scripts[name], `${name} 不见了`);
+  }
   const scripts = await readdir(path.join(projectRoot, "scripts"));
   for (const [, command] of smokes) {
     const file = path.basename(command.replace("node scripts/", ""));

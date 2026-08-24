@@ -26,6 +26,7 @@ import { createAssemblyService } from "./assembly-service.mjs";
 import { createBomService } from "./bom-service.mjs";
 import { createProjectPackageService } from "./project-package-service.mjs";
 import { createTrialWeighingService } from "./trial-weighing-service.mjs";
+import { compareWeighing } from "./weighing-comparison.mjs";
 import { loadCoefficientTable } from "./bom-coefficients.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1674,8 +1675,12 @@ export function createCrochetGenServer({
         const weighing = await creativeProjectStore.readTrialWeighing(projectId, revision)
           .catch(() => null);
         if (weighing?.status !== "accepted") continue;
-        const report = await trialWeighingService.getRevision(projectId, revision).catch(() => null);
-        if (report) verifications.push({ weighing, comparison: report.comparison });
+        // 直接拿原始修订算比较。**不要**回头去调称重服务：那条路会再去读 BOM 报告，
+        // 而 BOM 报告又要读所有已采信的称重——两边互相调用，一个请求就挂死进程。
+        const comparedBom = await creativeProjectStore
+          .readBomRevision(projectId, weighing.lockedInputs?.bomRevision)
+          .catch(() => null);
+        verifications.push({ weighing, comparison: compareWeighing({ weighing, bom: comparedBom }) });
       }
       return verifications;
     }
@@ -1695,6 +1700,7 @@ export function createCrochetGenServer({
     partTaskService,
     paletteService: projectPaletteService,
     bomService,
+    readBomRevision: (id, revision) => creativeProjectStore.readBomRevision(id, revision),
     readPatternJob
   });
   const projectPackageService = createProjectPackageService({

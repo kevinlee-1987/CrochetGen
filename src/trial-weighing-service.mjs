@@ -40,6 +40,10 @@ export function createTrialWeighingService({
   partTaskService,
   paletteService,
   bomService,
+  // 读**未经装饰**的那一版 BOM。不能走 bomService.getRevision：
+  // 那条路会去推导置信 A，而置信 A 又要读所有已采信的称重——两边互相调用，
+  // 一个请求就能把进程挂死。这里只需要 items 与 revision，读原始的就够。
+  readBomRevision,
   readPatternJob,
   newId = () => globalThis.crypto.randomUUID(),
   now = () => new Date().toISOString()
@@ -160,10 +164,14 @@ export function createTrialWeighingService({
    * 取这条记录当初对照的**那一版** BOM。
    *
    * 不是最新那一版：拿最新的比，比出来的误差属于另一次估算。
+   * 读的是原始修订而不是装饰过的报告——见 readBomRevision 上的注释。
    */
   const readComparedBom = async (projectId, weighing) => {
     const revision = weighing?.lockedInputs?.bomRevision;
     if (!Number.isInteger(revision)) return null;
+    if (typeof readBomRevision === "function") {
+      return await readBomRevision(projectId, revision).catch(() => null);
+    }
     const report = await bomService.getRevision(projectId, revision).catch(() => null);
     return report?.bom ?? null;
   };
