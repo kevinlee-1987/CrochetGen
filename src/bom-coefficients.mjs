@@ -1,0 +1,133 @@
+// 系数表的加载与「这一项现在算不算得出来」的判定（D-02）。
+//
+// 这一层不算任何数字，只回答两个问题：这类条目依赖哪些系数、那些系数现在有没有来源。
+// 把它单独拎出来，是为了让 ADR-005 的那条规则只有一个实现——
+// 一旦「无来源即降级」散落在各处，早晚会有一处忘了判，而那一处会给出一个看起来正常的数字。
+
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { confidenceForSources, isUsableSource, validateCoefficientTable } from "./bom.mjs";
+
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+export const PLACEHOLDER_TABLE_PATH = path.join(projectRoot, "configs", "bom-coefficients-v1.json");
+
+/**
+ * 每类条目实际依赖哪些系数。写死在这里而不是由调用方临时传入，
+ * 是因为「牵连范围要与真实依赖一致」这条规矩一旦让调用方自己填，
+ * 就会有人为了让页面好看而少填一项。
+ */
+export const BOM_ITEM_REQUIREMENTS = Object.freeze({
+  // 线材：起针、短针、加针、减针各有各的耗线系数，外加缝合藏线余量与损耗率。
+  yarn: Object.freeze(["mr", "sc", "inc", "dec", "seamAllowanceMetres", "wasteRate"]),
+  // 填充棉：只看密度系数，与线材那边的系数互不牵连。
+  stuffing: Object.freeze(["stuffingDensityGramsPerCm3"]),
+  // 离散辅料按确认后的设计规格数个数，不经过任何系数。
+  notion: Object.freeze([])
+});
+
+const COEFFICIENT_LABELS = {
+  mr: "起针（魔术环）耗线系数",
+  sc: "短针耗线系数",
+  inc: "加针耗线系数",
+  dec: "减针耗线系数",
+  seamAllowanceMetres: "缝合与藏线余量",
+  wasteRate: "损耗率",
+  stuffingDensityGramsPerCm3: "填充棉密度系数"
+};
+
+export class CoefficientTableError extends Error {
+  constructor(code, message, options = {}) {
+    super(message, options);
+    this.name = "CoefficientTableError";
+    this.code = code;
+  }
+}
+
+/**
+ * 读入并当场校验系数表。不合法就抛，不让它流到下游——
+ * 一份半合法的表在下游只会变成一个来路不明的数字。
+ */
+export async function loadCoefficientTable(source = PLACEHOLDER_TABLE_PATH) {
+  const filePath = source instanceof URL ? fileURLToPath(source) : String(source);
+  let text;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new CoefficientTableError(
+        "COEFFICIENT_TABLE_NOT_FOUND",
+        "找不到系数表文件。",
+        { cause: error }
+      );
+    }
+    throw error;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new CoefficientTableError("COEFFICIENT_TABLE_CORRUPT", "系数表不是合法的 JSON。", { cause: error });
+  }
+
+  const validation = validateCoefficientTable(parsed);
+  if (!validation.ok) {
+    throw new CoefficientTableError(
+      "COEFFICIENT_TABLE_INVALID",
+      `系数表不合法：${validation.errors.map((error) => error.path).join("、")}`
+    );
+  }
+  return validation.value;
+}
+
+/**
+ * 判定某一类条目现在算不算得出来。
+ *
+ * 依赖里只要缺一项，整条就算不出——一个线材条目连基础米数都算不出来，
+ * 损耗和克数也就无从谈起。所以这里返回的是「整条」的结论，不是逐字段的。
+ * 部分降级发生在条目之间：缺填充棉密度不影响线材条目（ADR-005）。
+ */
+export function assessAvailability(table, kind) {
+  if (!Object.hasOwn(BOM_ITEM_REQUIREMENTS, kind)) {
+    throw new Error(`未知的 BOM 条目类型：${kind}`);
+  }
+  const required = BOM_ITEM_REQUIREMENTS[kind];
+
+  // 表本身不合法时，逐项报「缺来源」会误导——问题不在某一项，在整张表。
+  if (!validateCoefficientTable(table).ok) {
+    return {
+      kind,
+      usable: false,
+      confidence: "D",
+      missing: ["系数表不合法，无法据此计算。"],
+      sources: []
+    };
+  }
+
+  const missing = [];
+  const sources = [];
+  for (const key of required) {
+    const entry = table.coefficients[key];
+    if (isUsableSource(entry?.source)) {
+      sources.push(entry.source);
+    } else {
+      missing.push(`${COEFFICIENT_LABELS[key] ?? key}（${key}）尚无来源`);
+    }
+  }
+
+  if (missing.length > 0) {
+    return { kind, usable: false, confidence: "D", missing, sources };
+  }
+  return {
+    kind,
+    usable: true,
+    // 置信只看这一条实际依赖的那几项，不看整张表——
+    // 否则填充棉那项会被线材依赖里的研究基线无端拖低。
+    confidence: required.length === 0 ? "C" : confidenceForSources(sources),
+    missing: [],
+    sources
+  };
+}

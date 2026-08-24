@@ -52,6 +52,9 @@ export const MAX_MISSING_REASON_LENGTH = 200;
 export const MAX_BOM_ITEMS = 200;
 
 const COEFFICIENT_TABLE_FIELDS = new Set([
+  // $comment 是数据文件里唯一能让读到原始 JSON 的人明白
+  // 「全部为空不是遗漏、而是当前事实」的地方，所以显式允许。
+  "$comment",
   "schemaVersion",
   "bomFormulaVersion",
   "createdAt",

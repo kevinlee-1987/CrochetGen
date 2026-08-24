@@ -61,6 +61,10 @@
           "$ref": "#/$defs/coefficient"
         }
       }
+    },
+    "$comment": {
+      "type": "string",
+      "description": "Why this table is empty. The only place a reader of the raw JSON learns that all-null is the current fact rather than an oversight."
     }
   },
   "$defs": {
