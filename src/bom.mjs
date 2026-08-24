@@ -87,29 +87,45 @@ const LOCKED_INPUT_FIELDS = new Set([
 ]);
 const LOCKED_PATTERN_FIELDS = new Set(["partId", "jobId", "patternSha256"]);
 const LOCKED_PROFILE_FIELDS = new Set(["id", "revision"]);
-const BOM_ITEM_FIELDS = new Set([
-  "kind",
-  "materialProfileId",
-  "colorCode",
-  "baseMetres",
-  "seamAllowanceMetres",
-  "wasteMetres",
-  "totalMetres",
-  "estimatedGrams",
-  "purchaseUnits",
-  "confidence",
-  "missing"
-]);
+// 三类条目携带的字段本来就不一样：辅料没有米数，填充棉没有购买团数
+// （填充棉的袋重属于材料档案，本阶段还没建模，不替它假设一个）。
+// 用一套通用字段去套三类条目，会逼出「为了通过校验而填的 null」——
+// 那种 null 和「算不出来」看起来一模一样。
+const BOM_ITEM_BASE_FIELDS = ["kind", "confidence", "missing"];
 
-// 这几项是「算出来的量」。任何一项为空都必须有缺失说明，任何一项有值都不许再声称缺东西。
-const ITEM_QUANTITY_FIELDS = [
-  "baseMetres",
-  "seamAllowanceMetres",
-  "wasteMetres",
-  "totalMetres",
-  "estimatedGrams",
-  "purchaseUnits"
-];
+const BOM_ITEM_FIELDS_BY_KIND = {
+  yarn: new Set([
+    ...BOM_ITEM_BASE_FIELDS,
+    "materialProfileId",
+    "colorCode",
+    // 下面两项是可追溯性附加信息：哪几个部件、对应哪个设计色。
+    "paletteId",
+    "partIds",
+    "baseMetres",
+    "seamAllowanceMetres",
+    "wasteMetres",
+    "totalMetres",
+    "estimatedGrams",
+    "purchaseUnits"
+  ]),
+  stuffing: new Set([...BOM_ITEM_BASE_FIELDS, "partIds", "volumeCm3", "estimatedGrams"]),
+  notion: new Set([...BOM_ITEM_BASE_FIELDS, "accessoryId", "name", "quantity", "specification"])
+};
+
+// 「算出来的量」：任何一项为空都必须有缺失说明，任何一项有值都不许再声称缺东西。
+// 辅料的 quantity 不在其中——它是从已确认设计里数出来的个数，不是估算量。
+const ITEM_QUANTITY_FIELDS_BY_KIND = {
+  yarn: [
+    "baseMetres",
+    "seamAllowanceMetres",
+    "wasteMetres",
+    "totalMetres",
+    "estimatedGrams",
+    "purchaseUnits"
+  ],
+  stuffing: ["volumeCm3", "estimatedGrams"],
+  notion: []
+};
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
@@ -519,25 +535,52 @@ function validateBomItemInto(item, addError, at) {
     addError(at, "INVALID_BOM_ITEM", "BOM 条目必须是结构化对象。");
     return null;
   }
+  if (!BOM_ITEM_KINDS.includes(item.kind)) {
+    addError(`${at}.kind`, "INVALID_ITEM_KIND", `条目类别必须是 ${BOM_ITEM_KINDS.join("、")} 之一。`);
+    return null;
+  }
+  const allowed = BOM_ITEM_FIELDS_BY_KIND[item.kind];
   for (const field of Object.keys(item)) {
-    if (!BOM_ITEM_FIELDS.has(field)) {
-      addError(`${at}.${field}`, "UNKNOWN_FIELD", "BOM 条目包含不支持的字段。");
+    if (!allowed.has(field)) {
+      addError(`${at}.${field}`, "UNKNOWN_FIELD", `${item.kind} 条目不该有 ${field} 这个字段。`);
     }
   }
 
-  if (!BOM_ITEM_KINDS.includes(item.kind)) {
-    addError(`${at}.kind`, "INVALID_ITEM_KIND", `条目类别必须是 ${BOM_ITEM_KINDS.join("、")} 之一。`);
-  }
   // 没有映射到材料档案时是 null；不能拿任意一个档案顶上，那会直接算错克数。
-  if (item.materialProfileId !== null
+  if (Object.hasOwn(item, "materialProfileId") && item.materialProfileId !== null
     && (typeof item.materialProfileId !== "string" || !UUID_PATTERN.test(item.materialProfileId))) {
     addError(`${at}.materialProfileId`, "INVALID_UUID", "材料档案 id 必须是 UUID 或 null。");
   }
-  if (item.colorCode !== null && (typeof item.colorCode !== "string" || item.colorCode.length < 1)) {
+  if (Object.hasOwn(item, "colorCode") && item.colorCode !== null
+    && (typeof item.colorCode !== "string" || item.colorCode.length < 1)) {
     addError(`${at}.colorCode`, "INVALID_COLOR_CODE", "色号必须是非空文本或 null。");
   }
+  if (item.kind === "notion") {
+    if (typeof item.accessoryId !== "string" || !SLUG_PATTERN.test(item.accessoryId)) {
+      addError(`${at}.accessoryId`, "INVALID_ACCESSORY_ID", "辅料必须指明它对应设计里的哪一项。");
+    }
+    if (typeof item.name !== "string" || item.name.length < 1) {
+      addError(`${at}.name`, "INVALID_ACCESSORY_NAME", "辅料名称必须是非空文本。");
+    }
+    // 数出来的个数是确定的，所以它必须是个数，不能是 null。
+    if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+      addError(`${at}.quantity`, "INVALID_ACCESSORY_QUANTITY", "辅料数量必须是正整数。");
+    }
+    if (typeof item.specification !== "string") {
+      addError(`${at}.specification`, "INVALID_ACCESSORY_SPEC", "辅料规格必须是文本，可以为空串。");
+    }
+  }
+  if (Object.hasOwn(item, "partIds")
+    && (!Array.isArray(item.partIds) || item.partIds.some((id) => !SLUG_PATTERN.test(String(id))))) {
+    addError(`${at}.partIds`, "INVALID_PART_IDS", "部件清单必须是部件 id 的列表。");
+  }
+  if (Object.hasOwn(item, "paletteId") && item.paletteId !== null
+    && !SLUG_PATTERN.test(String(item.paletteId))) {
+    addError(`${at}.paletteId`, "INVALID_PALETTE_ID", "设计色 id 不合法。");
+  }
 
-  for (const field of ITEM_QUANTITY_FIELDS) {
+  const quantityFields = ITEM_QUANTITY_FIELDS_BY_KIND[item.kind];
+  for (const field of quantityFields) {
     const entry = item[field];
     // 「缺席」和「为空」不是一回事：缺席的字段在 JSON 里看不见，
     // 读的人无从判断它是没算还是被漏掉了。空值必须显式写成 null。
@@ -592,8 +635,8 @@ function validateBomItemInto(item, addError, at) {
     missingCount = item.missing.length;
   }
 
-  const hasNull = ITEM_QUANTITY_FIELDS.some((field) => item[field] === null || item[field] === undefined);
-  const hasValue = ITEM_QUANTITY_FIELDS.some((field) => item[field] !== null && item[field] !== undefined);
+  const hasNull = quantityFields.some((field) => item[field] === null || item[field] === undefined);
+  const hasValue = quantityFields.some((field) => item[field] !== null && item[field] !== undefined);
 
   if (missingCount !== null) {
     // 空位必须说明缺什么。一个不解释自己为什么是空的空位，用户只会当成「还没算完」。

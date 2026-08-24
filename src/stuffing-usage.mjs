@@ -62,11 +62,9 @@ export function meshVolumeCm3(stl, { targetLongestMm = null } = {}) {
 function blockedStuffing(partIds, missing) {
   return {
     kind: "stuffing",
-    materialProfileId: null,
     partIds: [...partIds].sort(),
     volumeCm3: null,
     estimatedGrams: null,
-    purchaseUnits: null,
     confidence: "D",
     missing
   };
@@ -112,12 +110,9 @@ export function computeStuffingItem({ parts = [], table, stuffingLevel }) {
 
   return {
     kind: "stuffing",
-    materialProfileId: null,
     partIds: [...partIds].sort(),
     volumeCm3,
     estimatedGrams: volumeCm3 * density.value,
-    // 填充棉按包装买，但包装规格属于材料档案；本阶段不替它假设一个袋重。
-    purchaseUnits: null,
     // PRD 13.3：P0 的填充估算始终不高于中置信，直至该材料与填充程度有足够实物样本。
     // 所以这里写死 C，不跟随系数来源升到 B——填充手感的个体差异不是多测样本能收敛的。
     confidence: "C",

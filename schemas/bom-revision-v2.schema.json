@@ -145,169 +145,271 @@
       }
     },
     "item": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "materialProfileId",
-        "colorCode",
-        "baseMetres",
-        "seamAllowanceMetres",
-        "wasteMetres",
-        "totalMetres",
-        "estimatedGrams",
-        "purchaseUnits",
-        "confidence",
-        "missing"
-      ],
-      "properties": {
-        "kind": {
-          "enum": [
-            "yarn",
-            "stuffing",
-            "notion"
-          ]
-        },
-        "materialProfileId": {
-          "oneOf": [
-            {
-              "type": "string",
-              "format": "uuid"
-            },
-            {
-              "type": "null"
-            }
+      "description": "Three kinds carry genuinely different fields: notions have no metres, stuffing has no skein count (stuffing packaging is not modelled in this phase). Forcing one shape on all three would breed nulls written only to satisfy the schema, and such a null is indistinguishable from \"could not be computed\".",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "materialProfileId",
+            "colorCode",
+            "baseMetres",
+            "seamAllowanceMetres",
+            "wasteMetres",
+            "totalMetres",
+            "estimatedGrams",
+            "purchaseUnits",
+            "confidence",
+            "missing"
           ],
-          "description": "Null when no material profile has been mapped. Substituting some other profile would silently change the gram figure, so the mapping gap is recorded instead of filled."
+          "properties": {
+            "kind": {
+              "const": "yarn"
+            },
+            "materialProfileId": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "colorCode": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "paletteId": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "partIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,39}$"
+              }
+            },
+            "baseMetres": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Stitch counts times per-stitch coefficients. Null until every coefficient it needs has a source."
+            },
+            "seamAllowanceMetres": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Counted per part, not once per group."
+            },
+            "wasteMetres": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Base metres times the waste rate."
+            },
+            "totalMetres": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Base + seam allowance + waste. Never rounded."
+            },
+            "estimatedGrams": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Total metres converted by the packaging spec. Never rounded."
+            },
+            "purchaseUnits": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The only rounded figure in the whole item: yarn is sold by the skein."
+            },
+            "confidence": {
+              "enum": [
+                "D",
+                "C",
+                "B"
+              ],
+              "description": "A requires physical weighing and review; it cannot be derived in this phase."
+            },
+            "missing": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Why this item has no figures. Must be non-empty whenever a quantity is null, and empty whenever one is not."
+            }
+          }
         },
-        "colorCode": {
-          "oneOf": [
-            {
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "partIds",
+            "volumeCm3",
+            "estimatedGrams",
+            "confidence",
+            "missing"
+          ],
+          "properties": {
+            "kind": {
+              "const": "stuffing"
+            },
+            "partIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,39}$"
+              }
+            },
+            "volumeCm3": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Closed-mesh volume scaled to the target size. Null when any part failed the watertightness check."
+            },
+            "estimatedGrams": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Volume times density. Confidence is capped at C by PRD 13.3 however good the source is."
+            },
+            "confidence": {
+              "enum": [
+                "D",
+                "C",
+                "B"
+              ],
+              "description": "A requires physical weighing and review; it cannot be derived in this phase."
+            },
+            "missing": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Why this item has no figures. Must be non-empty whenever a quantity is null, and empty whenever one is not."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "accessoryId",
+            "name",
+            "quantity",
+            "specification",
+            "confidence",
+            "missing"
+          ],
+          "properties": {
+            "kind": {
+              "const": "notion"
+            },
+            "accessoryId": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,39}$"
+            },
+            "name": {
               "type": "string",
               "minLength": 1
             },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "baseMetres": {
-          "$ref": "#/$defs/quantity"
-        },
-        "seamAllowanceMetres": {
-          "$ref": "#/$defs/quantity"
-        },
-        "wasteMetres": {
-          "$ref": "#/$defs/quantity"
-        },
-        "totalMetres": {
-          "$ref": "#/$defs/quantity"
-        },
-        "estimatedGrams": {
-          "oneOf": [
-            {
-              "type": "number",
-              "minimum": 0
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Null whenever any coefficient it depends on has no source. A coefficient without a source is a guess, and a guessed gram figure is the number the user takes to the shop, so it must be absent rather than qualified by a disclaimer. Forbidden entirely at confidence D."
-        },
-        "purchaseUnits": {
-          "oneOf": [
-            {
+            "quantity": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "description": "Counted from the confirmed design, so it is a fact rather than an estimate and can never be null."
             },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Skeins to buy, already rounded up to whole packages. Requires estimatedGrams: rounding up needs something to round. Forbidden entirely at confidence D for the same reason as estimatedGrams."
-        },
-        "confidence": {
-          "enum": [
-            "D",
-            "C",
-            "B"
-          ],
-          "description": "A requires physical weighing and review of the locked project version. It cannot be derived in this phase and must not be written directly."
-        },
-        "missing": {
-          "type": "array",
-          "maxItems": 20,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "description": "Names exactly what is absent. Required to be non-empty whenever any quantity is null, and required to be empty once every quantity is present: an unexplained blank reads as 'still computing', which is the one thing it is not."
-        }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "confidence": {
-                "const": "D"
-              }
+            "specification": {
+              "type": "string",
+              "description": "Carried through verbatim. The system never interprets it: reading the mm in \"12mm black\" as a length would turn a pair of safety eyes into a length of wire."
             },
-            "required": [
-              "confidence"
-            ]
-          },
-          "then": {
-            "properties": {
-              "estimatedGrams": {
-                "type": "null"
+            "confidence": {
+              "enum": [
+                "D",
+                "C",
+                "B"
+              ],
+              "description": "A requires physical weighing and review; it cannot be derived in this phase."
+            },
+            "missing": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
               },
-              "purchaseUnits": {
-                "type": "null"
-              }
-            },
-            "description": "Confidence D means the spec is incomplete. No grams, no skeins. Enforced."
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "purchaseUnits": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "purchaseUnits"
-            ]
-          },
-          "then": {
-            "properties": {
-              "estimatedGrams": {
-                "type": "number"
-              }
-            },
-            "description": "Skein count is grams rounded up against the packaging spec; without grams it comes from nowhere."
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "missing": {
-                "minItems": 1
-              }
-            },
-            "required": [
-              "missing"
-            ]
-          },
-          "then": {
-            "properties": {
-              "confidence": {
-                "const": "D"
-              }
-            },
-            "description": "An item still reporting missing inputs cannot claim to be calibrated."
+              "description": "Why this item has no figures. Must be non-empty whenever a quantity is null, and empty whenever one is not."
+            }
           }
         }
       ]
