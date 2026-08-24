@@ -22,6 +22,8 @@ import { createModelAssetService } from "./model-asset-service.mjs";
 import { createProjectOverviewService } from "./project-overview-service.mjs";
 import { hasCompletePackaging, validateMaterialSpec } from "./project-palette.mjs";
 import { createProjectPaletteService } from "./project-palette-service.mjs";
+import { createBomService } from "./bom-service.mjs";
+import { loadCoefficientTable } from "./bom-coefficients.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1625,12 +1627,42 @@ export function createCrochetGenServer({
       return profile ? decorateTrialProfile(profile) : null;
     }
   });
+  const bomService = createBomService({
+    store: creativeProjectStore,
+    partPlanService,
+    partTaskService,
+    paletteService: projectPaletteService,
+    readDesignRevision: (projectId, revision) => creativeProjectStore.readDesignRevision(projectId, revision),
+    readMaterialProfile: async (id) => {
+      const profile = await readTrialProfile(dataDir, id);
+      return profile ? decorateTrialProfile(profile) : null;
+    },
+    // 图解按内容哈希锁定，不按 job id：同一份几何重跑一次产出相同图解，
+    // 那时报「BOM 过期」只会让用户白重算一遍。
+    readPatternJob: async (jobId) => {
+      const job = await resolveJob(jobs, dataDir, jobId);
+      if (!job || job.status !== "succeeded") return null;
+      const bytes = await readFile(path.join(job.resultPath, "crochetgen-pattern.json"));
+      return {
+        pattern: JSON.parse(bytes.toString("utf8")),
+        patternSha256: createHash("sha256").update(bytes).digest("hex"),
+        parameters: job.parameters ?? {}
+      };
+    },
+    readPartStl: async (projectId, task) => (
+      task.modelAssetId && task.modelPartObjectName
+        ? modelAssetStore.readPartStl(projectId, task.modelAssetId, task.modelPartObjectName)
+        : null
+    ),
+    loadTable: () => loadCoefficientTable()
+  });
   const projectOverviewService = createProjectOverviewService({
     projectStore: creativeProjectStore,
     conceptStore: conceptAssetStore,
     partPlanService,
     modelAssetService,
-    partTaskService
+    partTaskService,
+    bomService
   });
   const conceptAssetService = createConceptAssetService({
     store: conceptAssetStore,
@@ -1862,6 +1894,35 @@ export function createCrochetGenServer({
             return;
           }
           sendJson(response, 201, await projectPaletteService.derivePalette(paletteMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const bomRevisionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/bom\/revisions\/([1-9][0-9]{0,5})$/
+      );
+      if (request.method === "GET" && bomRevisionMatch) {
+        try {
+          sendJson(response, 200, await bomService.getRevision(
+            bomRevisionMatch[1],
+            Number(bomRevisionMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const bomMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/bom$/);
+      if (["GET", "POST"].includes(request.method ?? "") && bomMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await bomService.getLatest(bomMatch[1]));
+            return;
+          }
+          sendJson(response, 201, await bomService.computeBom(bomMatch[1]));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

@@ -12,6 +12,10 @@ export const PART_PLAN_STALE = "PART_PLAN_STALE";
 export const PART_REMOVED = "PART_REMOVED";
 export const MODEL_STALE = "MODEL_STALE";
 export const MODEL_SUPERSEDED = "MODEL_SUPERSEDED";
+export const PATTERN_CHANGED = "PATTERN_CHANGED";
+export const PATTERN_SET_CHANGED = "PATTERN_SET_CHANGED";
+export const PALETTE_CHANGED = "PALETTE_CHANGED";
+export const MATERIAL_PROFILE_CHANGED = "MATERIAL_PROFILE_CHANGED";
 
 const REASON_MESSAGES = {
   [DESIGN_CHANGED]: "设计规格已经改动，这一项是照着更早的设计做的，需要重新确认。",
@@ -20,7 +24,11 @@ const REASON_MESSAGES = {
   [PART_PLAN_STALE]: "上游部件计划已过期，这个任务的结果不再可信。",
   [PART_REMOVED]: "该部件已经不在最新确认的部件计划里。",
   [MODEL_STALE]: "这个任务用的标准化模型已经过期，图解需要照新模型重新生成。",
-  [MODEL_SUPERSEDED]: "这个部件已经有更新的已确认模型，图解是照旧模型生成的。"
+  [MODEL_SUPERSEDED]: "这个部件已经有更新的已确认模型，图解是照旧模型生成的。",
+  [PATTERN_CHANGED]: "有部件的图解已经重新生成，用量要照新图解重算。",
+  [PATTERN_SET_CHANGED]: "参与计算的部件集合已经变化，用量要重算。",
+  [PALETTE_CHANGED]: "颜色到线材的映射已经改动，用量与购买数量要重算。",
+  [MATERIAL_PROFILE_CHANGED]: "材料档案已经改版，包装规格变了购买团数也会变。"
 };
 
 export function describeStaleReason(reason) {
@@ -150,6 +158,68 @@ export function modelPartInvalidation(part, {
 }
 
 /**
+ * BOM 的失效判定。
+ *
+ * 它锁的不是一个上游版本号，而是一整组 lockedInputs——那正是「这份 BOM 是怎么来的」。
+ * 所以判定就是把当初锁的那组和现在的那组逐项比，哪一项对不上就说哪一项。
+ *
+ * 图解按内容哈希比而不是按 jobId：同一份几何重跑一次产出相同图解，
+ * 没有任何东西需要重算，这时报过期只会让用户白重算一遍。
+ *
+ * 系数表升版单独处理：它不是失效。旧 BOM 是当时那份公式下的事实，
+ * 自动重写它等于抹掉历史；标明「按旧公式算的」，由用户决定要不要重算。
+ */
+export function bomInvalidation(bom, current = {}) {
+  if (!bom) return { ...summarize([]), recomputedFormula: false, formulaNotice: null };
+
+  const locked = bom.lockedInputs ?? {};
+  const reasons = [];
+  const details = [];
+
+  if (locked.partPlanRevision !== current.partPlanRevision) reasons.push(PART_PLAN_CHANGED);
+  if (locked.paletteRevision !== current.paletteRevision) reasons.push(PALETTE_CHANGED);
+
+  const lockedProfiles = (locked.materialProfiles ?? [])
+    .map((entry) => `${entry.id}@${entry.revision}`).sort().join(",");
+  const currentProfiles = (current.materialProfiles ?? [])
+    .map((entry) => `${entry.id}@${entry.revision}`).sort().join(",");
+  if (lockedProfiles !== currentProfiles) reasons.push(MATERIAL_PROFILE_CHANGED);
+
+  const lockedParts = (locked.patterns ?? []).map((entry) => entry.partId).sort();
+  const currentParts = (current.patterns ?? []).map((entry) => entry.partId).sort();
+  if (lockedParts.join(",") !== currentParts.join(",")) {
+    reasons.push(PATTERN_SET_CHANGED);
+  } else {
+    const currentByPart = new Map((current.patterns ?? []).map((entry) => [entry.partId, entry]));
+    const changed = (locked.patterns ?? [])
+      .filter((entry) => currentByPart.get(entry.partId)?.patternSha256 !== entry.patternSha256)
+      .map((entry) => entry.partId);
+    if (changed.length) {
+      reasons.push(PATTERN_CHANGED);
+      details.push(`已重新生成图解的部件：${changed.join("、")}。`);
+    }
+  }
+
+  const formulaChanged = current.bomFormulaVersion !== undefined
+    && current.bomFormulaVersion !== bom.bomFormulaVersion;
+
+  const summarized = summarize(reasons);
+  return {
+    ...summarized,
+    messages: summarized.messages.map((message, index) => (
+      summarized.reasons[index] === PATTERN_CHANGED && details.length
+        ? `${message}${details[0]}`
+        : message
+    )),
+    recomputedFormula: formulaChanged,
+    formulaNotice: formulaChanged
+      ? `这份 BOM 是按公式版本 ${bom.bomFormulaVersion} 算的，当前是 ${current.bomFormulaVersion}。`
+        + "旧结果不会被自动重写；要用新公式请重新计算。"
+      : null
+  };
+}
+
+/**
  * 项目级阶段状态，读时推导。
  *
  * B-11 把实体级失效改成了推导，但 downstreamState 的 partPlan 与 models
@@ -165,7 +235,9 @@ export function deriveDownstreamState({
   partPlan = null,
   partPlanStale = false,
   modelParts = [],
-  patternTasks = []
+  patternTasks = [],
+  bomRevisions = 0,
+  bomStale = false
 } = {}) {
   const concept = !hasDesignDraft
     ? "not-started"
@@ -201,13 +273,21 @@ export function deriveDownstreamState({
         // 失败的部件还能重来，整个阶段说成已过期会让用户以为要从头再来。
         : "in-progress";
 
+  const bom = bomRevisions === 0
+    ? "not-started"
+    // 上游图解还在动的时候，已经算出来的 BOM 就不再可信——
+    // 它锁的是当时那一版图解，而那一版正在被替换。
+    : (bomStale || patterns !== "ready")
+      ? "stale"
+      : "ready";
+
   return {
     concept,
     partPlan: planStage,
     models,
     patterns,
-    // 装配与 BOM 是 Phase D 的范围，本阶段永远没有产出。
+    // 装配版本化是 D-10 的事，本阶段还没有产出。
     assembly: "not-started",
-    bom: "not-started"
+    bom
   };
 }

@@ -1,7 +1,7 @@
 // 项目级状态总览（C-11）：把 V2-FR-12 的版本链摆成一份可读的东西。
 //
-// 设计版本 → 概念版本 → 部件方案 → 模型版本 → 图解版本。
-// 装配与 BOM 是 Phase D 的范围，这里如实留空而不是显示成"未开始的下一步"。
+// 设计版本 → 概念版本 → 部件方案 → 模型版本 → 图解版本 → BOM 版本。
+// 装配版本化还在 D-10，这里如实留空而不是显示成"未开始的下一步"。
 //
 // 全部读时推导，一个字节都不落盘。downstreamState 也在这里收口：
 // B-11 把实体级失效改成了推导，但项目级阶段还留着 Phase A 的粗粒度规则，
@@ -18,7 +18,8 @@ export function createProjectOverviewService({
   conceptStore,
   partPlanService,
   modelAssetService,
-  partTaskService
+  partTaskService,
+  bomService = null
 }) {
   if (!projectStore) throw new TypeError("projectStore is required");
 
@@ -67,6 +68,12 @@ export function createProjectOverviewService({
           reasons: task.invalidation?.messages ?? []
         }));
 
+      // BOM 这一环和别的不一样：它锁的是一整组输入，所以过期判定要拿当前那一组去比。
+      // 取不到就是「还没算过」，不是「算过但没问题」。
+      const bomReport = bomService
+        ? await bomService.getLatest(projectId).catch(() => null)
+        : null;
+
       return {
         // 完整版本链，从上到下。每一环都指明它是照着上一环的哪一版做的。
         chain: {
@@ -103,7 +110,20 @@ export function createProjectOverviewService({
             failed: patternTasks.filter((task) => task.status === "failed").length,
             stale: patternTasks.filter((task) => task.stale).length,
             items: patternTasks
-          }
+          },
+          bom: bomReport
+            ? {
+              revision: bomReport.bom.revision,
+              confidence: bomReport.bom.confidence,
+              status: bomReport.bom.status,
+              bomFormulaVersion: bomReport.bom.bomFormulaVersion,
+              stale: bomReport.invalidation.stale,
+              reasons: bomReport.invalidation.messages,
+              // 系数表升版不是失效，是「这份是按旧公式算的」，单独说。
+              formulaNotice: bomReport.invalidation.formulaNotice,
+              missing: bomReport.missingSummary.length
+            }
+            : null
         },
         downstreamState: deriveDownstreamState({
           hasDesignDraft: project.activeDesignRevision !== null,
@@ -112,7 +132,9 @@ export function createProjectOverviewService({
           partPlan,
           partPlanStale: Boolean(confirmedPlan?.invalidation?.stale),
           modelParts,
-          patternTasks
+          patternTasks,
+          bomRevisions: bomReport ? 1 : 0,
+          bomStale: Boolean(bomReport?.invalidation?.stale)
         })
       };
     }

@@ -1,0 +1,182 @@
+// D-09：BOM 的失效传播。
+//
+// BOM 的过期判定和别处不太一样：它锁的不是一个上游版本号，而是一整组
+// lockedInputs。所以判定就是把当初锁的那组和现在的那组逐项比——
+// 哪一项对不上，就说哪一项对不上。
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { bomInvalidation, deriveDownstreamState } from "../src/invalidation.mjs";
+
+const LOCKED = {
+  partPlanRevision: 6,
+  patterns: [
+    { partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64) },
+    { partId: "head", jobId: "55555555-5555-4555-8555-555555555555", patternSha256: "b".repeat(64) }
+  ],
+  materialProfiles: [{ id: "33333333-3333-4333-8333-333333333333", revision: 2 }],
+  paletteRevision: 3
+};
+
+const CURRENT = {
+  partPlanRevision: 6,
+  patterns: [
+    { partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64) },
+    { partId: "head", jobId: "55555555-5555-4555-8555-555555555555", patternSha256: "b".repeat(64) }
+  ],
+  materialProfiles: [{ id: "33333333-3333-4333-8333-333333333333", revision: 2 }],
+  paletteRevision: 3,
+  bomFormulaVersion: "1.0.0"
+};
+
+const bom = (overrides = {}) => ({
+  bomFormulaVersion: "1.0.0",
+  lockedInputs: LOCKED,
+  ...overrides
+});
+
+test("锁定输入与当前状态一致时不过期", () => {
+  const result = bomInvalidation(bom(), CURRENT);
+  assert.equal(result.stale, false);
+  assert.deepEqual(result.reasons, []);
+  assert.equal(result.recomputedFormula, false);
+});
+
+test("某个部件的图解重新生成后，BOM 过期并指名是哪个部件", () => {
+  const result = bomInvalidation(bom(), {
+    ...CURRENT,
+    patterns: [
+      CURRENT.patterns[0],
+      { ...CURRENT.patterns[1], patternSha256: "c".repeat(64) }
+    ]
+  });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["PATTERN_CHANGED"]);
+  assert.match(result.messages[0], /head/, "要说清楚是哪个部件的图解变了");
+});
+
+test("图解 job 换了但内容一样时不算过期", () => {
+  // 同一份几何重跑一次，产出的图解内容相同——没有任何东西需要重算。
+  const result = bomInvalidation(bom(), {
+    ...CURRENT,
+    patterns: [
+      { ...CURRENT.patterns[0], jobId: "66666666-6666-4666-8666-666666666666" },
+      CURRENT.patterns[1]
+    ]
+  });
+  assert.equal(result.stale, false, "按内容哈希判，不按 job id");
+});
+
+test("部件被移除或新增时 BOM 过期", () => {
+  const removed = bomInvalidation(bom(), { ...CURRENT, patterns: [CURRENT.patterns[0]] });
+  assert.equal(removed.stale, true);
+  assert.deepEqual(removed.reasons, ["PATTERN_SET_CHANGED"]);
+
+  const added = bomInvalidation(bom(), {
+    ...CURRENT,
+    patterns: [...CURRENT.patterns, {
+      partId: "arm",
+      jobId: "77777777-7777-4777-8777-777777777777",
+      patternSha256: "d".repeat(64)
+    }]
+  });
+  assert.equal(added.stale, true);
+  assert.deepEqual(added.reasons, ["PATTERN_SET_CHANGED"]);
+});
+
+test("调色板映射改动使 BOM 过期", () => {
+  const result = bomInvalidation(bom(), { ...CURRENT, paletteRevision: 4 });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["PALETTE_CHANGED"]);
+});
+
+test("材料档案改版使 BOM 过期——包装规格变了，团数就变了", () => {
+  const result = bomInvalidation(bom(), {
+    ...CURRENT,
+    materialProfiles: [{ id: LOCKED.materialProfiles[0].id, revision: 3 }]
+  });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["MATERIAL_PROFILE_CHANGED"]);
+});
+
+test("部件计划改版使 BOM 过期——数量变了用量就变了", () => {
+  const result = bomInvalidation(bom(), { ...CURRENT, partPlanRevision: 8 });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["PART_PLAN_CHANGED"]);
+});
+
+test("系数表升版不算过期，但要标明这份是按旧公式算的", () => {
+  const result = bomInvalidation(bom(), { ...CURRENT, bomFormulaVersion: "1.1.0" });
+  // 不自动重算：旧 BOM 是当时那份公式下的事实，重写它等于抹掉历史。
+  assert.equal(result.recomputedFormula, true);
+  assert.equal(result.stale, false, "升版不是失效，是提示可以重算");
+  assert.match(result.formulaNotice, /1\.0\.0/);
+  assert.match(result.formulaNotice, /1\.1\.0/);
+});
+
+test("多项同时对不上时全部列出来，不只报第一条", () => {
+  const result = bomInvalidation(bom(), {
+    ...CURRENT,
+    paletteRevision: 4,
+    partPlanRevision: 8
+  });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons.sort(), ["PALETTE_CHANGED", "PART_PLAN_CHANGED"]);
+  assert.equal(result.messages.length, 2);
+});
+
+test("没有 BOM 时不产生任何失效结论", () => {
+  const result = bomInvalidation(null, CURRENT);
+  assert.equal(result.stale, false);
+  assert.deepEqual(result.reasons, []);
+});
+
+test("BOM 阶段按有没有产出以及是否过期推导", () => {
+  const base = {
+    hasDesignDraft: true,
+    confirmedDesignRevision: 2,
+    activeDesignRevision: 2,
+    partPlan: { status: "confirmed" },
+    modelParts: [{ ready: true, stale: false }],
+    patternTasks: [{ status: "succeeded", stale: false }]
+  };
+  assert.equal(deriveDownstreamState(base).bom, "not-started", "还没算过就是未开始");
+  assert.equal(
+    deriveDownstreamState({ ...base, bomRevisions: 1, bomStale: false }).bom,
+    "ready"
+  );
+  assert.equal(
+    deriveDownstreamState({ ...base, bomRevisions: 1, bomStale: true }).bom,
+    "stale"
+  );
+});
+
+test("上游图解还没跑完时，BOM 阶段不该显示成就绪", () => {
+  const state = deriveDownstreamState({
+    hasDesignDraft: true,
+    confirmedDesignRevision: 2,
+    activeDesignRevision: 2,
+    partPlan: { status: "confirmed" },
+    modelParts: [{ ready: true, stale: false }],
+    patternTasks: [{ status: "running", stale: false }],
+    bomRevisions: 1,
+    bomStale: false
+  });
+  assert.equal(state.patterns, "in-progress");
+  assert.equal(state.bom, "stale", "上游还在动，已经算出来的 BOM 就不再可信");
+});
+
+test("装配阶段仍然是未开始——它不在 Phase D 的交付里", () => {
+  const state = deriveDownstreamState({
+    hasDesignDraft: true,
+    confirmedDesignRevision: 2,
+    activeDesignRevision: 2,
+    partPlan: { status: "confirmed" },
+    modelParts: [{ ready: true, stale: false }],
+    patternTasks: [{ status: "succeeded", stale: false }],
+    bomRevisions: 1,
+    bomStale: false
+  });
+  assert.equal(state.assembly, "not-started");
+});
