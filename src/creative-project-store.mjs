@@ -324,6 +324,66 @@ export function createCreativeProjectStore({ dataDir }) {
         .sort((left, right) => left - right);
     },
 
+    // 调色板与部件计划同构：每个修订一个不可变文件，当前状态是修订号最大的那个。
+    // 映射是用户一次一次点出来的，历史必须留着——他要能看出自己改过什么。
+    async writeProjectPalette(projectId, palette) {
+      assertProjectId(projectId);
+      revisionFileName(palette?.revision);
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      const paletteDirectory = path.join(directory, "palette");
+      await mkdir(paletteDirectory, { recursive: true });
+      await assertSafeDirectory(paletteDirectory);
+      try {
+        await immutableWriteJson(path.join(paletteDirectory, revisionFileName(palette.revision)), palette);
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new CreativeProjectStoreError("PALETTE_REVISION_EXISTS", "palette revision already exists", { cause: error });
+        }
+        throw error;
+      }
+      return palette;
+    },
+
+    async readProjectPalette(projectId, revision) {
+      revisionFileName(revision);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const paletteDirectory = path.join(directory, "palette");
+        await assertSafeDirectory(paletteDirectory);
+        return await readJson(path.join(paletteDirectory, revisionFileName(revision)));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("PALETTE_NOT_FOUND", "palette revision does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("PALETTE_CORRUPT", "palette is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listProjectPaletteRevisions(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const paletteDirectory = path.join(directory, "palette");
+        await assertSafeDirectory(paletteDirectory);
+        entries = await readdir(paletteDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return [];
+        throw error;
+      }
+      return entries
+        .filter((entry) => entry.isFile() && /^\d{6}\.json$/.test(entry.name))
+        .map((entry) => Number(entry.name.slice(0, 6)))
+        .sort((left, right) => left - right);
+    },
+
     async writeDesignRevision(projectId, designSpec) {
       assertProjectId(projectId);
       revisionFileName(designSpec?.revision);

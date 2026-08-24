@@ -21,6 +21,7 @@ import { createModelAssetStore } from "./model-asset-store.mjs";
 import { createModelAssetService } from "./model-asset-service.mjs";
 import { createProjectOverviewService } from "./project-overview-service.mjs";
 import { hasCompletePackaging, validateMaterialSpec } from "./project-palette.mjs";
+import { createProjectPaletteService } from "./project-palette-service.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1616,6 +1617,14 @@ export function createCrochetGenServer({
     projectStore: creativeProjectStore,
     partPlanService
   });
+  const projectPaletteService = createProjectPaletteService({
+    store: creativeProjectStore,
+    listMaterialProfiles: () => listTrialProfiles(dataDir),
+    readMaterialProfile: async (id) => {
+      const profile = await readTrialProfile(dataDir, id);
+      return profile ? decorateTrialProfile(profile) : null;
+    }
+  });
   const projectOverviewService = createProjectOverviewService({
     projectStore: creativeProjectStore,
     conceptStore: conceptAssetStore,
@@ -1799,6 +1808,66 @@ export function createCrochetGenServer({
         }
         return;
       }
+      const paletteCandidatesMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/candidates$/
+      );
+      if (request.method === "GET" && paletteCandidatesMatch) {
+        try {
+          sendJson(response, 200, await projectPaletteService.listCandidates(paletteCandidatesMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const paletteMappingMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/mappings$/
+      );
+      if (request.method === "POST" && paletteMappingMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "palette mapping",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 200, await projectPaletteService.mapColor(paletteMappingMatch[1], {
+            designPaletteId: input?.designPaletteId,
+            materialProfileId: input?.materialProfileId ?? null
+          }));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const paletteRevisionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/revisions\/([1-9][0-9]{0,5})$/
+      );
+      if (request.method === "GET" && paletteRevisionMatch) {
+        try {
+          sendJson(response, 200, await projectPaletteService.getRevision(
+            paletteRevisionMatch[1],
+            Number(paletteRevisionMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const paletteMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/palette$/);
+      if (["GET", "POST"].includes(request.method ?? "") && paletteMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await projectPaletteService.getPalette(paletteMatch[1]));
+            return;
+          }
+          sendJson(response, 201, await projectPaletteService.derivePalette(paletteMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
       const overviewMatch = url.pathname.match(
         /^\/api\/creative-projects\/([0-9a-f-]{36})\/overview$/
       );
