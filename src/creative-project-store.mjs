@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { validateBomRevision } from "./bom.mjs";
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class CreativeProjectStoreError extends Error {
@@ -314,6 +316,79 @@ export function createCreativeProjectStore({ dataDir }) {
         const plansDirectory = path.join(directory, "part-plans");
         await assertSafeDirectory(plansDirectory);
         entries = await readdir(plansDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return [];
+        throw error;
+      }
+      return entries
+        .filter((entry) => entry.isFile() && /^\d{6}\.json$/.test(entry.name))
+        .map((entry) => Number(entry.name.slice(0, 6)))
+        .sort((left, right) => left - right);
+    },
+
+    /**
+     * BOM 修订。与部件计划、调色板同构，但多一道落盘前校验——
+     * BOM 是这条链上唯一一个用户会照着花钱的产物，一份不合契约的 BOM
+     * （比如置信 D 却带着克数）一旦落盘，就会变成一个有免责声明的数字。
+     */
+    async writeBomRevision(projectId, bom) {
+      assertProjectId(projectId);
+      revisionFileName(bom?.revision);
+      if (bom?.projectId !== projectId) {
+        throw new CreativeProjectStoreError("BOM_PROJECT_MISMATCH", "bom revision belongs to another project");
+      }
+      const validation = validateBomRevision(bom);
+      if (!validation.ok) {
+        throw new CreativeProjectStoreError(
+          "BOM_REVISION_INVALID",
+          `bom revision failed validation: ${validation.errors.map((error) => error.path).join(", ")}`
+        );
+      }
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      const bomDirectory = path.join(directory, "bom");
+      await mkdir(bomDirectory, { recursive: true });
+      await assertSafeDirectory(bomDirectory);
+      try {
+        await immutableWriteJson(path.join(bomDirectory, revisionFileName(bom.revision)), validation.value);
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new CreativeProjectStoreError("BOM_REVISION_EXISTS", "bom revision already exists", { cause: error });
+        }
+        throw error;
+      }
+      return validation.value;
+    },
+
+    async readBomRevision(projectId, revision) {
+      revisionFileName(revision);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const bomDirectory = path.join(directory, "bom");
+        await assertSafeDirectory(bomDirectory);
+        return await readJson(path.join(bomDirectory, revisionFileName(revision)));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("BOM_NOT_FOUND", "bom revision does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("BOM_CORRUPT", "bom revision is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listBomRevisions(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const bomDirectory = path.join(directory, "bom");
+        await assertSafeDirectory(bomDirectory);
+        entries = await readdir(bomDirectory, { withFileTypes: true });
       } catch (error) {
         if (error?.code === "ENOENT") return [];
         throw error;
