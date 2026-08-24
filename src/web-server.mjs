@@ -22,6 +22,7 @@ import { createModelAssetService } from "./model-asset-service.mjs";
 import { createProjectOverviewService } from "./project-overview-service.mjs";
 import { hasCompletePackaging, validateMaterialSpec } from "./project-palette.mjs";
 import { createProjectPaletteService } from "./project-palette-service.mjs";
+import { createAssemblyService } from "./assembly-service.mjs";
 import { createBomService } from "./bom-service.mjs";
 import { loadCoefficientTable } from "./bom-coefficients.mjs";
 
@@ -1627,6 +1628,24 @@ export function createCrochetGenServer({
       return profile ? decorateTrialProfile(profile) : null;
     }
   });
+  // 图解按内容哈希锁定，不按 job id：同一份几何重跑一次产出相同图解，
+  // 那时报「过期」只会让用户白重算一遍。BOM 与装配读的是同一份东西，所以只写一处。
+  const readPatternJob = async (jobId) => {
+    const job = await resolveJob(jobs, dataDir, jobId);
+    if (!job || job.status !== "succeeded") return null;
+    const bytes = await readFile(path.join(job.resultPath, "crochetgen-pattern.json"));
+    return {
+      pattern: JSON.parse(bytes.toString("utf8")),
+      patternSha256: createHash("sha256").update(bytes).digest("hex"),
+      parameters: job.parameters ?? {}
+    };
+  };
+  const assemblyService = createAssemblyService({
+    store: creativeProjectStore,
+    partPlanService,
+    partTaskService,
+    readPatternJob
+  });
   const bomService = createBomService({
     store: creativeProjectStore,
     partPlanService,
@@ -1637,18 +1656,7 @@ export function createCrochetGenServer({
       const profile = await readTrialProfile(dataDir, id);
       return profile ? decorateTrialProfile(profile) : null;
     },
-    // 图解按内容哈希锁定，不按 job id：同一份几何重跑一次产出相同图解，
-    // 那时报「BOM 过期」只会让用户白重算一遍。
-    readPatternJob: async (jobId) => {
-      const job = await resolveJob(jobs, dataDir, jobId);
-      if (!job || job.status !== "succeeded") return null;
-      const bytes = await readFile(path.join(job.resultPath, "crochetgen-pattern.json"));
-      return {
-        pattern: JSON.parse(bytes.toString("utf8")),
-        patternSha256: createHash("sha256").update(bytes).digest("hex"),
-        parameters: job.parameters ?? {}
-      };
-    },
+    readPatternJob,
     readPartStl: async (projectId, task) => (
       task.modelAssetId && task.modelPartObjectName
         ? modelAssetStore.readPartStl(projectId, task.modelAssetId, task.modelPartObjectName)
@@ -1662,7 +1670,8 @@ export function createCrochetGenServer({
     partPlanService,
     modelAssetService,
     partTaskService,
-    bomService
+    bomService,
+    assemblyService
   });
   const conceptAssetService = createConceptAssetService({
     store: conceptAssetStore,
@@ -1894,6 +1903,53 @@ export function createCrochetGenServer({
             return;
           }
           sendJson(response, 201, await projectPaletteService.derivePalette(paletteMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const assemblySuggestionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly\/suggestion$/
+      );
+      if (request.method === "GET" && assemblySuggestionMatch) {
+        try {
+          sendJson(response, 200, await assemblyService.getSuggestion(assemblySuggestionMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const assemblyRevisionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly\/revisions\/([1-9][0-9]{0,5})$/
+      );
+      if (request.method === "GET" && assemblyRevisionMatch) {
+        try {
+          sendJson(response, 200, await assemblyService.getRevision(
+            assemblyRevisionMatch[1],
+            Number(assemblyRevisionMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const creativeAssemblyMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly$/
+      );
+      if (["GET", "POST"].includes(request.method ?? "") && creativeAssemblyMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await assemblyService.getLatest(creativeAssemblyMatch[1]));
+            return;
+          }
+          const input = await parseJsonBody(request, {
+            label: "assembly version",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await assemblyService.saveAssembly(creativeAssemblyMatch[1], input));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

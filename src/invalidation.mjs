@@ -158,6 +158,58 @@ export function modelPartInvalidation(part, {
 }
 
 /**
+ * 比对两组图解锁定。
+ *
+ * 按**内容哈希**比而不是按 jobId：同一份几何重跑一次产出相同图解，
+ * 这时报过期只会让用户白重算一遍。部件集合变了是另一回事——
+ * 多一个少一个部件，下游要重算的东西完全不同，所以单独一条原因。
+ */
+function comparePatternSets(lockedPatterns = [], currentPatterns = []) {
+  const lockedParts = lockedPatterns.map((entry) => entry.partId).sort();
+  const currentParts = currentPatterns.map((entry) => entry.partId).sort();
+  if (lockedParts.join(",") !== currentParts.join(",")) {
+    return { reasons: [PATTERN_SET_CHANGED], details: [] };
+  }
+  const currentByPart = new Map(currentPatterns.map((entry) => [entry.partId, entry]));
+  const changed = lockedPatterns
+    .filter((entry) => currentByPart.get(entry.partId)?.patternSha256 !== entry.patternSha256)
+    .map((entry) => entry.partId);
+  if (!changed.length) return { reasons: [], details: [] };
+  return {
+    reasons: [PATTERN_CHANGED],
+    details: [`已重新生成图解的部件：${changed.sort().join("、")}。`]
+  };
+}
+
+/**
+ * 装配说明的失效判定。
+ *
+ * 比 BOM 少看两样：材料档案和调色板改动不影响装配——换一团同规格的线，
+ * 头还是缝在身体第 18 圈上。多看的那样在契约层：圈号的上界锁在 roundCount 里，
+ * 图解一旦重算，「缝在第 18 圈」可能指向一个不存在的位置，所以图解变了必须报。
+ */
+export function assemblyInvalidation(assembly, current = {}) {
+  if (!assembly) return summarize([]);
+
+  const locked = assembly.lockedInputs ?? {};
+  const reasons = [];
+  if (locked.partPlanRevision !== current.partPlanRevision) reasons.push(PART_PLAN_CHANGED);
+
+  const patternDrift = comparePatternSets(locked.patterns, current.patterns);
+  reasons.push(...patternDrift.reasons);
+
+  const summarized = summarize(reasons);
+  return {
+    ...summarized,
+    messages: summarized.messages.map((message, index) => (
+      summarized.reasons[index] === PATTERN_CHANGED && patternDrift.details.length
+        ? `${message}${patternDrift.details[0]}`
+        : message
+    ))
+  };
+}
+
+/**
  * BOM 的失效判定。
  *
  * 它锁的不是一个上游版本号，而是一整组 lockedInputs——那正是「这份 BOM 是怎么来的」。
@@ -185,20 +237,9 @@ export function bomInvalidation(bom, current = {}) {
     .map((entry) => `${entry.id}@${entry.revision}`).sort().join(",");
   if (lockedProfiles !== currentProfiles) reasons.push(MATERIAL_PROFILE_CHANGED);
 
-  const lockedParts = (locked.patterns ?? []).map((entry) => entry.partId).sort();
-  const currentParts = (current.patterns ?? []).map((entry) => entry.partId).sort();
-  if (lockedParts.join(",") !== currentParts.join(",")) {
-    reasons.push(PATTERN_SET_CHANGED);
-  } else {
-    const currentByPart = new Map((current.patterns ?? []).map((entry) => [entry.partId, entry]));
-    const changed = (locked.patterns ?? [])
-      .filter((entry) => currentByPart.get(entry.partId)?.patternSha256 !== entry.patternSha256)
-      .map((entry) => entry.partId);
-    if (changed.length) {
-      reasons.push(PATTERN_CHANGED);
-      details.push(`已重新生成图解的部件：${changed.join("、")}。`);
-    }
-  }
+  const patternDrift = comparePatternSets(locked.patterns, current.patterns);
+  reasons.push(...patternDrift.reasons);
+  details.push(...patternDrift.details);
 
   const formulaChanged = current.bomFormulaVersion !== undefined
     && current.bomFormulaVersion !== bom.bomFormulaVersion;
@@ -237,7 +278,9 @@ export function deriveDownstreamState({
   modelParts = [],
   patternTasks = [],
   bomRevisions = 0,
-  bomStale = false
+  bomStale = false,
+  assemblyVersions = 0,
+  assemblyStale = false
 } = {}) {
   const concept = !hasDesignDraft
     ? "not-started"
@@ -281,13 +324,20 @@ export function deriveDownstreamState({
       ? "stale"
       : "ready";
 
+  // 装配和 BOM 同一套判法：上游图解还在动的时候，已经写好的说明就不再可信——
+  // 它锁的是当时那一版图解，而「缝在第 18 圈」离开那一版就可能指向不存在的位置。
+  const assembly = assemblyVersions === 0
+    ? "not-started"
+    : (assemblyStale || patterns !== "ready")
+      ? "stale"
+      : "ready";
+
   return {
     concept,
     partPlan: planStage,
     models,
     patterns,
-    // 装配版本化是 D-10 的事，本阶段还没有产出。
-    assembly: "not-started",
+    assembly,
     bom
   };
 }

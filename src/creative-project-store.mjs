@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { validateAssemblyVersion } from "./assembly.mjs";
 import { validateBomRevision } from "./bom.mjs";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -331,6 +332,79 @@ export function createCreativeProjectStore({ dataDir }) {
      * BOM 是这条链上唯一一个用户会照着花钱的产物，一份不合契约的 BOM
      * （比如置信 D 却带着克数）一旦落盘，就会变成一个有免责声明的数字。
      */
+    async writeAssemblyVersion(projectId, assembly) {
+      assertProjectId(projectId);
+      revisionFileName(assembly?.revision);
+      if (assembly?.projectId !== projectId) {
+        throw new CreativeProjectStoreError("ASSEMBLY_PROJECT_MISMATCH", "assembly version belongs to another project");
+      }
+      // 和 BOM 同一条：校验在写盘之前。一份装不起来的说明落了盘，
+      // 就会跟着项目包一起交到照着做的人手里，而那时已经钩完了。
+      const validation = validateAssemblyVersion(assembly);
+      if (!validation.ok) {
+        throw new CreativeProjectStoreError(
+          "ASSEMBLY_VERSION_INVALID",
+          `assembly version failed validation: ${validation.errors.map((error) => error.path).join(", ")}`
+        );
+      }
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      const assemblyDirectory = path.join(directory, "assembly");
+      await mkdir(assemblyDirectory, { recursive: true });
+      await assertSafeDirectory(assemblyDirectory);
+      try {
+        await immutableWriteJson(
+          path.join(assemblyDirectory, revisionFileName(assembly.revision)),
+          validation.value
+        );
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new CreativeProjectStoreError("ASSEMBLY_VERSION_EXISTS", "assembly version already exists", { cause: error });
+        }
+        throw error;
+      }
+      return validation.value;
+    },
+
+    async readAssemblyVersion(projectId, revision) {
+      revisionFileName(revision);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const assemblyDirectory = path.join(directory, "assembly");
+        await assertSafeDirectory(assemblyDirectory);
+        return await readJson(path.join(assemblyDirectory, revisionFileName(revision)));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("ASSEMBLY_NOT_FOUND", "assembly version does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("ASSEMBLY_CORRUPT", "assembly version is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listAssemblyVersions(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const assemblyDirectory = path.join(directory, "assembly");
+        await assertSafeDirectory(assemblyDirectory);
+        entries = await readdir(assemblyDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return [];
+        throw error;
+      }
+      return entries
+        .filter((entry) => entry.isFile() && /^\d{6}\.json$/.test(entry.name))
+        .map((entry) => Number(entry.name.slice(0, 6)))
+        .sort((left, right) => left - right);
+    },
+
     async writeBomRevision(projectId, bom) {
       assertProjectId(projectId);
       revisionFileName(bom?.revision);
