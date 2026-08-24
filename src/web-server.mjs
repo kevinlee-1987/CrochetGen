@@ -1949,6 +1949,18 @@ export function createCrochetGenServer({
         return;
       }
 
+      const calibrationMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/calibration-suggestion$/
+      );
+      if (request.method === "GET" && calibrationMatch) {
+        try {
+          sendJson(response, 200, await trialWeighingService.getSuggestion(calibrationMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
       const weighingReviewMatch = url.pathname.match(
         /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/([1-9][0-9]{0,5})\/review$/
       );

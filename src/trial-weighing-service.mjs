@@ -16,6 +16,8 @@
 // 也答不了。它们可以留着当证据，但不能变成样本。
 
 import { validateTrialWeighing } from "./trial-weighing.mjs";
+import { buildCalibrationSuggestion } from "./calibration-suggestion.mjs";
+import { summariseStitches } from "./stitch-usage.mjs";
 import { compareWeighing, summariseErrors } from "./weighing-comparison.mjs";
 
 export class TrialWeighingServiceError extends Error {
@@ -409,6 +411,105 @@ export function createTrialWeighingService({
       };
     },
 
+    /**
+     * 从已采信的称重推出一份项目级校准建议（E-05）。
+     *
+     * **只建议不生效**：这里产出的数不被任何引擎读取。要让它生效，
+     * 人得把它抄进 configs/bom-coefficients-v1.json 并写上 source。
+     * 这一步刻意保留手工——一个自动生效的系数会在某天悄悄改变
+     * 所有历史项目的解读方式。
+     */
+    async getSuggestion(projectId) {
+      await store.readProject(projectId);
+      const revisions = await store.listTrialWeighings(projectId);
+
+      const samples = [];
+      let gauge = null;
+      for (const revision of revisions) {
+        const weighing = await store.readTrialWeighing(projectId, revision);
+        // 只有 accepted 进汇总。保存不等于采信（V2-FR-10）。
+        if (weighing.status !== "accepted") continue;
+
+        const bom = await readComparedBom(projectId, weighing);
+        const stitches = await countStitchesByProfile(projectId, weighing);
+        if (stitches === null) continue;
+
+        gauge = gauge ?? stitches.gauge;
+        const estimateByProfile = new Map(
+          (bom?.items ?? [])
+            .filter((item) => item.kind === "yarn" && item.materialProfileId)
+            .map((item) => [item.materialProfileId, item.estimatedGrams])
+        );
+
+        for (const entry of weighing.colors) {
+          samples.push({
+            weighingId: weighing.id,
+            materialProfileId: entry.materialProfileId,
+            includesSeaming: entry.includesSeaming,
+            consumedGrams: entry.consumedGrams,
+            totalStitches: stitches.byProfile.get(entry.materialProfileId) ?? 0,
+            estimatedGrams: estimateByProfile.get(entry.materialProfileId) ?? null
+          });
+        }
+      }
+
+      return buildCalibrationSuggestion({
+        id: newId(),
+        projectId,
+        revision: 1,
+        samples,
+        gauge,
+        createdAt: now()
+      });
+    },
+
     describeCompleteness
   };
+
+  /**
+   * 数出这次称重所对应的那一版图解里，每份材料档案各摊到多少针。
+   *
+   * 用的是**锁定的那一版**部件计划与图解，不是当前版——这条记录称的是当时那件东西。
+   * 任何一环取不到就整条跳过：拿一个少算了部件的针数去除克数，
+   * 得到的「一针多少克」会系统性偏高，而它看起来完全正常。
+   */
+  async function countStitchesByProfile(projectId, weighing) {
+    const plan = await partPlanService.getRevision(projectId, weighing.lockedInputs.partPlanRevision)
+      .catch(() => null);
+    if (!plan) return null;
+
+    const palette = await paletteService.getRevision?.(projectId, weighing.lockedInputs.paletteRevision)
+      .catch(() => null) ?? null;
+    if (!palette) return null;
+    const profileByPalette = new Map(
+      (palette.entries ?? []).map((entry) => [entry.designPaletteId, entry.materialProfileId])
+    );
+
+    const byProfile = new Map();
+    let gauge = null;
+    for (const locked of weighing.lockedInputs.patterns) {
+      const part = (plan.parts ?? []).find((entry) => entry.id === locked.partId);
+      if (!part) return null;
+      const job = await readPatternJob(locked.jobId).catch(() => null);
+      // 内容变了就不能用：这条记录称的是当初那一版图解钩出来的东西。
+      if (!job?.pattern || job.patternSha256 !== locked.patternSha256) return null;
+
+      let usage;
+      try {
+        usage = summariseStitches(job.pattern, { quantity: part.quantity ?? 1 });
+      } catch {
+        return null;
+      }
+      gauge = gauge ?? {
+        stitchesPer10cm: job.parameters?.stitchesPer10cm ?? null,
+        roundsPer10cm: job.parameters?.roundsPer10cm ?? null,
+        hookSizeMm: job.parameters?.hookSizeMm ?? null
+      };
+
+      const profileId = profileByPalette.get(part.paletteId) ?? null;
+      if (!profileId) continue;
+      byProfile.set(profileId, (byProfile.get(profileId) ?? 0) + usage.totalStitches);
+    }
+    return { byProfile, gauge };
+  }
 }

@@ -122,7 +122,13 @@ async function withService(overrides = {}, run) {
       readMaterialProfile: async (id) => ({ id, revision: id === ORANGE_PROFILE ? 2 : 5 })
     },
     partPlanService: {
-      getLatestConfirmed: async () => ("plan" in overrides ? overrides.plan : PLAN)
+      getLatestConfirmed: async () => ("plan" in overrides ? overrides.plan : PLAN),
+      // 校准建议用的是**锁定的那一版**计划，不是当前版。
+      getRevision: async (unused, revision) => {
+        const plan = "plan" in overrides ? overrides.plan : PLAN;
+        if (!plan || plan.revision !== revision) throw new Error("PART_PLAN_NOT_FOUND");
+        return plan;
+      }
     },
     partTaskService: {
       listTasks: async () => ({
@@ -138,7 +144,12 @@ async function withService(overrides = {}, run) {
     paletteService: {
       getPalette: "palette" in overrides
         ? (overrides.palette === null ? rejecting("PALETTE_NOT_FOUND") : async () => overrides.palette)
-        : async () => PALETTE
+        : async () => PALETTE,
+      getRevision: async (unused, revision) => {
+        const palette = "palette" in overrides ? overrides.palette : PALETTE;
+        if (!palette || palette.revision !== revision) throw new Error("PALETTE_NOT_FOUND");
+        return palette;
+      }
     },
     bomService: {
       getLatest: "bom" in overrides
@@ -155,7 +166,14 @@ async function withService(overrides = {}, run) {
         return report;
       }
     },
-    readPatternJob: async () => ({ patternSha256: "a".repeat(64), pattern: { rounds: [{}] } }),
+    readPatternJob: async () => ({
+      patternSha256: "a".repeat(64),
+      parameters: { stitchesPer10cm: 20, roundsPer10cm: 22, hookSizeMm: 3 },
+      pattern: {
+        status: "ready-for-physical-trial",
+        rounds: Array.from({ length: 10 }, () => ({ tokens: [{ type: "sc", count: 12 }] }))
+      }
+    }),
     newId: () => {
       counter += 1;
       return `${String(counter).padStart(8, "0")}-0000-4000-8000-000000000000`;
@@ -507,5 +525,90 @@ test("清单里的误差概览只收已采信且可比的样本", async () => {
     // 采信了，但估算是空的，所以还是没有可比样本——如实说 0，不给一个 0%。
     assert.equal(listed.errors.sampleCount, 0);
     assert.equal(listed.errors.meanAbsoluteErrorPercent, null);
+  });
+});
+
+// ---- E-05：校准建议 ----
+
+test("只有已采信的记录进汇总——保存不等于采信", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    const before = await service.getSuggestion(PROJECT_ID);
+    assert.equal(before.basedOn.sampleCount, 0, "还没复核，一个样本都不算");
+
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    const after = await service.getSuggestion(PROJECT_ID);
+    assert.equal(after.basedOn.sampleCount, 1);
+  });
+});
+
+test("一个样本不产出建议，只报还差几个", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    const suggestion = await service.getSuggestion(PROJECT_ID);
+    assert.equal(suggestion.groups[0].blendedGramsPerStitch, null);
+    assert.ok(suggestion.groups[0].missing.some((reason) => /还差 1 个/.test(reason)));
+  });
+});
+
+test("两个样本后给出一针平均多少克，针数来自锁定的那一版图解", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    await service.recordWeighing(PROJECT_ID, input({ testerName: "李老师" }));
+    await service.reviewWeighing(PROJECT_ID, 3, { status: "accepted" });
+
+    const suggestion = await service.getSuggestion(PROJECT_ID);
+    const group = suggestion.groups[0];
+    assert.equal(group.sampleCount, 2);
+    // 每件 10 圈 × 12 针 = 120 针，两件共 240 针；两次各 57.4 克。
+    assert.equal(group.blendedGramsPerStitch.totalStitches, 240);
+    assert.ok(Math.abs(group.blendedGramsPerStitch.value - (57.4 * 2) / 240) < 1e-6);
+  });
+});
+
+test("建议里永远不出现四个针法系数，并带上测量条件", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    const suggestion = await service.getSuggestion(PROJECT_ID);
+    assert.deepEqual(suggestion.cannotSeparate.keys, ["mr", "sc", "inc", "dec"]);
+    assert.equal(suggestion.appliesTo.gauge.stitchesPer10cm, 20);
+    assert.equal(suggestion.adoptedAt, null);
+  });
+});
+
+test("还没有任何称重时给出一份空建议，而不是报错", async () => {
+  await withService({}, async ({ service }) => {
+    const suggestion = await service.getSuggestion(PROJECT_ID);
+    assert.deepEqual(suggestion.groups, []);
+    assert.equal(suggestion.basedOn.sampleCount, 0);
+    // 「推不出四个系数」这条与样本量无关，任何时候都要说。
+    assert.equal(suggestion.cannotSeparate.keys.length, 4);
+  });
+});
+
+test("图解内容变了的记录不参与汇总——它称的是当初那一版钩出来的东西", async () => {
+  await withService({}, async ({ service, store }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+
+    // 把锁定的图解哈希改掉，模拟图解已被重新生成。
+    const accepted = await store.readTrialWeighing(PROJECT_ID, 2);
+    await store.writeTrialWeighing(PROJECT_ID, {
+      ...accepted,
+      id: "99999999-9999-4999-8999-999999999999",
+      revision: 3,
+      status: "accepted",
+      lockedInputs: {
+        ...accepted.lockedInputs,
+        patterns: [{ ...accepted.lockedInputs.patterns[0], patternSha256: "b".repeat(64) }]
+      }
+    });
+
+    const suggestion = await service.getSuggestion(PROJECT_ID);
+    // 第 2 版仍然算数，第 3 版因为对不上图解被整条跳过。
+    assert.equal(suggestion.basedOn.sampleCount, 1);
   });
 });

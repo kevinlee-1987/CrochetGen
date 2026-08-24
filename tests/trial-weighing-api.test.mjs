@@ -144,3 +144,29 @@ test("修订号必须是正整数，0 与超长数字都不匹配路由", async 
     }
   });
 });
+
+test("校准建议接口在还没称过时也给一份空建议，而不是 404", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const base = await createProject(baseUrl);
+    const suggestion = await json(await fetch(`${base}/calibration-suggestion`));
+    assert.equal(suggestion.status, 200, suggestion.text);
+    assert.deepEqual(suggestion.body.groups, []);
+    assert.equal(suggestion.body.basedOn.sampleCount, 0);
+    // 「四个针法系数推不出来」与样本量无关，任何时候都要说。
+    assert.deepEqual(suggestion.body.cannotSeparate.keys, ["mr", "sc", "inc", "dec"]);
+    assert.equal(suggestion.body.adoptedAt, null);
+  });
+});
+
+test("校准建议是只读的，不接受 POST——采纳是人工把它抄进系数表", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const base = await createProject(baseUrl);
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      assert.equal(
+        (await fetch(`${base}/calibration-suggestion`, { method })).status,
+        404,
+        `${method} 不该被接受`
+      );
+    }
+  });
+});
