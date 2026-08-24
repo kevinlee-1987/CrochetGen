@@ -7,7 +7,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bomInvalidation, deriveDownstreamState } from "../src/invalidation.mjs";
+import {
+  bomInvalidation,
+  deriveDownstreamState,
+  trialWeighingInvalidation
+} from "../src/invalidation.mjs";
 
 const LOCKED = {
   partPlanRevision: 6,
@@ -221,4 +225,88 @@ test("没有 BOM 时两个通知都是空的", () => {
   assert.equal(result.coefficientsChanged, false);
   assert.equal(result.coefficientsNotice, null);
   assert.equal(result.recomputedFormula, false);
+});
+
+// ---- E-11：称重记录的失效判定 ----
+
+const WEIGHING_LOCKED = {
+  bomRevision: 3,
+  partPlanRevision: 6,
+  paletteRevision: 4,
+  patterns: [
+    { partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64) }
+  ],
+  materialProfiles: [{ id: "33333333-3333-4333-8333-333333333333", revision: 2 }]
+};
+
+const weighing = (overrides = {}) => ({
+  id: "22222222-2222-4222-8222-222222222222",
+  status: "accepted",
+  lockedInputs: WEIGHING_LOCKED,
+  ...overrides
+});
+
+const weighingCurrent = { ...WEIGHING_LOCKED };
+
+test("称重记录与当前状态一致时不过期", () => {
+  const result = trialWeighingInvalidation(weighing(), weighingCurrent);
+  assert.equal(result.stale, false);
+  assert.deepEqual(result.reasons, []);
+});
+
+test("图解重新生成后称重记录过期，并点名是哪个部件", () => {
+  const result = trialWeighingInvalidation(weighing(), {
+    ...weighingCurrent,
+    patterns: [{ ...WEIGHING_LOCKED.patterns[0], patternSha256: "b".repeat(64) }]
+  });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["PATTERN_CHANGED"]);
+  assert.match(result.messages[0], /body/);
+});
+
+test("调色板映射改动后过期——称的可能是另一团线", () => {
+  const result = trialWeighingInvalidation(weighing(), { ...weighingCurrent, paletteRevision: 5 });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["PALETTE_CHANGED"]);
+});
+
+test("材料档案改版后过期", () => {
+  const result = trialWeighingInvalidation(weighing(), {
+    ...weighingCurrent,
+    materialProfiles: [{ id: "33333333-3333-4333-8333-333333333333", revision: 3 }]
+  });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["MATERIAL_PROFILE_CHANGED"]);
+});
+
+test("部件数量改动后过期", () => {
+  const result = trialWeighingInvalidation(weighing(), { ...weighingCurrent, partPlanRevision: 8 });
+  assert.equal(result.stale, true);
+  assert.deepEqual(result.reasons, ["PART_PLAN_CHANGED"]);
+});
+
+test("BOM 重算后称重记录标为「对照的估算已被替换」，但这不是它自己过期", () => {
+  const result = trialWeighingInvalidation(weighing(), { ...weighingCurrent, bomRevision: 5 });
+  // 称出来的克数没有因为估算换了一版而变得不对——它称的是实物。
+  assert.equal(result.stale, false, "实物数据不因估算换版而失效");
+  assert.equal(result.comparedBomSuperseded, true);
+  assert.match(result.comparedBomNotice, /第 3 版/);
+  assert.match(result.comparedBomNotice, /第 5 版/);
+});
+
+test("多项同时对不上时全部列出来", () => {
+  const result = trialWeighingInvalidation(weighing(), {
+    ...weighingCurrent,
+    paletteRevision: 5,
+    partPlanRevision: 8
+  });
+  assert.deepEqual(result.reasons.sort(), ["PALETTE_CHANGED", "PART_PLAN_CHANGED"]);
+  assert.equal(result.messages.length, 2);
+});
+
+test("没有称重记录时不产生任何结论", () => {
+  const result = trialWeighingInvalidation(null, weighingCurrent);
+  assert.equal(result.stale, false);
+  assert.deepEqual(result.reasons, []);
+  assert.equal(result.comparedBomSuperseded, false);
 });

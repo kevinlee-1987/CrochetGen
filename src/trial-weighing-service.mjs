@@ -17,6 +17,7 @@
 
 import { validateTrialWeighing } from "./trial-weighing.mjs";
 import { buildCalibrationSuggestion } from "./calibration-suggestion.mjs";
+import { trialWeighingInvalidation } from "./invalidation.mjs";
 import { summariseStitches } from "./stitch-usage.mjs";
 import { compareWeighing, summariseErrors } from "./weighing-comparison.mjs";
 
@@ -167,13 +168,49 @@ export function createTrialWeighingService({
     return report?.bom ?? null;
   };
 
+  /** 当前这一刻的各项取值，用来和某条记录锁下的那一组对比。 */
+  const currentInputs = async (projectId) => {
+    const plan = await partPlanService.getLatestConfirmed(projectId).catch(() => null);
+    const palette = await paletteService.getPalette(projectId).catch(() => null);
+    const bomReport = await bomService.getLatest(projectId).catch(() => null);
+
+    const patterns = [];
+    if (plan) {
+      const tasks = await partTaskService.listTasks(projectId).catch(() => ({ items: [] }));
+      const byPart = new Map((tasks.items ?? []).map((task) => [task.partId, task]));
+      for (const part of crochetParts(plan)) {
+        const task = byPart.get(part.id) ?? null;
+        if (!task?.patternJobId || task.status !== "succeeded") continue;
+        const job = await readPatternJob(task.patternJobId).catch(() => null);
+        if (!job) continue;
+        patterns.push({ partId: part.id, jobId: task.patternJobId, patternSha256: job.patternSha256 });
+      }
+      patterns.sort((left, right) => (left.partId < right.partId ? -1 : 1));
+    }
+
+    const profileIds = [...new Set((palette?.entries ?? [])
+      .map((entry) => entry.materialProfileId)
+      .filter(Boolean))].sort();
+
+    return {
+      bomRevision: bomReport?.bom?.revision ?? null,
+      partPlanRevision: plan?.revision ?? null,
+      paletteRevision: palette?.revision ?? null,
+      patterns,
+      materialProfiles: await withProfileRevisions(profileIds.map((id) => ({ id })))
+    };
+  };
+
   const decorate = async (projectId, weighing) => {
     const palette = await paletteService.getPalette(projectId).catch(() => null);
     return {
       weighing,
       completeness: describeCompleteness(weighing, { palette }),
       // 估算/实际/误差三列读时推导，不落盘——和 missingSummary 同一条纪律。
-      comparison: compareWeighing({ weighing, bom: await readComparedBom(projectId, weighing) })
+      comparison: compareWeighing({ weighing, bom: await readComparedBom(projectId, weighing) }),
+      // 过期不等于无效：秤上那个数是实物量出来的，图解改版不会让它变得不对。
+      // 标出来是为了别让人以为它反映当前状态，不是为了把它作废。
+      invalidation: trialWeighingInvalidation(weighing, await currentInputs(projectId))
     };
   };
 

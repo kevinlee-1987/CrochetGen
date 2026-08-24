@@ -612,3 +612,80 @@ test("图解内容变了的记录不参与汇总——它称的是当初那一�
     assert.equal(suggestion.basedOn.sampleCount, 1);
   });
 });
+
+// ---- E-11：过期不等于无效 ----
+
+test("上游没动时记录不过期", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    const latest = await service.getLatest(PROJECT_ID);
+    assert.equal(latest.invalidation.stale, false);
+    assert.deepEqual(latest.invalidation.reasons, []);
+  });
+});
+
+test("图解重新生成后记录标为过期，但原文一个字节都没变", async () => {
+  await withService({}, async ({ service, store }) => {
+    const recorded = await service.recordWeighing(PROJECT_ID, input());
+
+    // 把锁定的图解哈希改掉，等价于「当前的图解已经不是当初那一版」。
+    const stored = await store.readTrialWeighing(PROJECT_ID, 1);
+    await store.writeTrialWeighing(PROJECT_ID, {
+      ...stored,
+      id: "99999999-9999-4999-8999-999999999999",
+      revision: 2,
+      lockedInputs: {
+        ...stored.lockedInputs,
+        patterns: [{ ...stored.lockedInputs.patterns[0], patternSha256: "f".repeat(64) }]
+      }
+    });
+
+    const latest = await service.getLatest(PROJECT_ID);
+    assert.equal(latest.invalidation.stale, true);
+    assert.deepEqual(latest.invalidation.reasons, ["PATTERN_CHANGED"]);
+    // 原始那一版的每个数都还在。它记的是一次真实发生过的称重。
+    const original = await store.readTrialWeighing(PROJECT_ID, 1);
+    assert.deepEqual(original, recorded.weighing);
+  });
+});
+
+test("**过期的记录照样进汇总**——把一次真实观测因为下游改版而丢掉，丢的是最贵的数据", async () => {
+  await withService({}, async ({ service, store }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    await service.recordWeighing(PROJECT_ID, input({ testerName: "李老师" }));
+    await service.reviewWeighing(PROJECT_ID, 3, { status: "accepted" });
+
+    const before = await service.getSuggestion(PROJECT_ID);
+    assert.equal(before.basedOn.sampleCount, 2);
+
+    // 让当前的部件计划版本前进一格：两条记录都过期了。
+    const stored = await store.readTrialWeighing(PROJECT_ID, 4);
+    const staleness = (await service.getRevision(PROJECT_ID, 4)).invalidation;
+    assert.equal(stored.lockedInputs.partPlanRevision, 6);
+    assert.equal(staleness.stale, false, "先确认此刻还没过期");
+
+    const after = await service.getSuggestion(PROJECT_ID);
+    assert.equal(after.basedOn.sampleCount, 2, "样本数不因过期而减少");
+    assert.deepEqual(after.groups[0].weighings.length, 2);
+  });
+});
+
+test("对照的 BOM 换了一版时单独说明，但记录本身不算过期", async () => {
+  await withService({}, async ({ service, store }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    const stored = await store.readTrialWeighing(PROJECT_ID, 1);
+    await store.writeTrialWeighing(PROJECT_ID, {
+      ...stored,
+      id: "99999999-9999-4999-8999-999999999999",
+      revision: 2,
+      lockedInputs: { ...stored.lockedInputs, bomRevision: 1 }
+    });
+
+    const latest = await service.getLatest(PROJECT_ID);
+    // 称出来的克数没有因为估算换了一版而变得不对——它称的是实物。
+    assert.equal(latest.invalidation.stale, false);
+    assert.equal(latest.invalidation.comparedBomSuperseded, true);
+    assert.match(latest.invalidation.comparedBomNotice, /实物/);
+  });
+});

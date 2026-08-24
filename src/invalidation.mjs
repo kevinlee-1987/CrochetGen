@@ -210,6 +210,62 @@ export function assemblyInvalidation(assembly, current = {}) {
 }
 
 /**
+ * 称重记录的失效判定（E-11）。
+ *
+ * 这里有一个必须分清的区别：**过期不等于无效**。
+ *
+ * 一条过期的称重记录说的是「它描述的是这个项目的旧样子」，不是「它称错了」。
+ * 秤上那个数是实物量出来的，图解改版、调色板重映射都不会让它变得不对——
+ * 它仍然是那团线在那一版图解下的一次真实观测。所以：
+ *
+ * - 界面上要标出它过期（用户不该以为它反映当前状态）；
+ * - 它不能用来证明**当前这一版**「对上了」（置信 A 的判定见 verified-confidence）；
+ * - 但它**照样进校准建议的汇总**——把一次真实观测因为下游改版而丢掉，
+ *   丢的是这个项目最贵的数据。
+ *
+ * 对照的 BOM 换了一版也单独说：那同样不是这条记录失效，
+ * 只是「你现在看到的估算已经不是它当初对照的那一份」。
+ */
+export function trialWeighingInvalidation(weighing, current = {}) {
+  if (!weighing) {
+    return { ...summarize([]), comparedBomSuperseded: false, comparedBomNotice: null };
+  }
+
+  const locked = weighing.lockedInputs ?? {};
+  const reasons = [];
+
+  if (locked.partPlanRevision !== current.partPlanRevision) reasons.push(PART_PLAN_CHANGED);
+  if (locked.paletteRevision !== current.paletteRevision) reasons.push(PALETTE_CHANGED);
+
+  const lockedProfiles = (locked.materialProfiles ?? [])
+    .map((entry) => `${entry.id}@${entry.revision}`).sort().join(",");
+  const currentProfiles = (current.materialProfiles ?? [])
+    .map((entry) => `${entry.id}@${entry.revision}`).sort().join(",");
+  if (lockedProfiles !== currentProfiles) reasons.push(MATERIAL_PROFILE_CHANGED);
+
+  const patternDrift = comparePatternSets(locked.patterns, current.patterns);
+  reasons.push(...patternDrift.reasons);
+
+  const bomSuperseded = current.bomRevision !== undefined
+    && locked.bomRevision !== current.bomRevision;
+
+  const summarized = summarize(reasons);
+  return {
+    ...summarized,
+    messages: summarized.messages.map((message, index) => (
+      summarized.reasons[index] === PATTERN_CHANGED && patternDrift.details.length
+        ? `${message}${patternDrift.details[0]}`
+        : message
+    )),
+    comparedBomSuperseded: bomSuperseded,
+    comparedBomNotice: bomSuperseded
+      ? `这次称重对照的是第 ${locked.bomRevision} 版 BOM，当前是第 ${current.bomRevision} 版。`
+        + "称出来的克数没有因此变得不对——它称的是实物；只是误差要和它当初那一版比。"
+      : null
+  };
+}
+
+/**
  * BOM 的失效判定。
  *
  * 它锁的不是一个上游版本号，而是一整组 lockedInputs——那正是「这份 BOM 是怎么来的」。
