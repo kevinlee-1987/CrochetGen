@@ -658,6 +658,132 @@ export function describePlanInvalidation(plan) {
   return messages.length ? messages.join(" ") : "上游已经改动，这份部件计划需要重新确认。";
 }
 
+// ---- C-10：模型与图解工作区 ----
+
+// V2-FR-07 的五档。文字标签是主要信息，符号和颜色只是辅助。
+const GATE_OUTCOME_LABELS = {
+  generatable: { label: "可生成", mark: "✓", tone: "ready" },
+  "repair-and-recheck": { label: "需修复后重检", mark: "!", tone: "warn" },
+  resplit: { label: "需重新拆件", mark: "!", tone: "warn" },
+  regenerate: { label: "需重新生成模型", mark: "!", tone: "warn" },
+  unsupported: { label: "当前不支持", mark: "×", tone: "muted" }
+};
+
+const SOURCE_UNIT_LABELS = { meter: "米", centimeter: "厘米", millimeter: "毫米", unknown: "未指定" };
+
+export function describeGateOutcome(outcome) {
+  return GATE_OUTCOME_LABELS[outcome] ?? { label: "未知结论", mark: "?", tone: "neutral" };
+}
+
+export function describeSourceUnit(unit) {
+  return SOURCE_UNIT_LABELS[unit] ?? "未指定";
+}
+
+export function buildModelAssetView({ status, items = [], error = null, planConfirmed = false } = {}) {
+  if (!planConfirmed) {
+    return { kind: "needs-plan", message: "请先确认一版部件计划，模型是照着它拆的。" };
+  }
+  if (status === "loading") return { kind: "loading", message: "正在读取模型…" };
+  if (status === "failed") {
+    return {
+      kind: "failed",
+      message: `无法读取模型：${error instanceof Error ? error.message : String(error)}`,
+      retryable: true
+    };
+  }
+  if (!items.length) {
+    return { kind: "empty", message: "还没有模型。上传一个 GLB 或 glTF，系统会按对象拆成部件。" };
+  }
+
+  const assets = items.map((asset) => {
+    const parts = (asset.parts ?? []).map((part) => ({
+      part,
+      // 认不出的部件回退到对象名，绝不显示空白让用户猜。
+      partLabel: part.partId ?? part.objectName,
+      gate: describeGateOutcome(part.gate?.outcome),
+      // 不通过的原因直接摆在这一行上，用户不用再点进去找。
+      reason: part.gate?.outcome === "generatable"
+        ? null
+        : (part.gate?.reasons ?? []).filter(Boolean).join(" ") || "没有通过可钩织性检查。"
+    }));
+    const unmappedObjects = asset.manifest?.unmapped?.objects ?? [];
+    const confirmed = Boolean(asset.confirmedAt);
+    return {
+      asset,
+      parts,
+      blockedCount: parts.filter((entry) => entry.part.gate?.outcome !== "generatable").length,
+      unitLabel: describeSourceUnit(asset.manifest?.sourceUnit),
+      unmappedObjects,
+      unmappedMaterials: asset.manifest?.unmapped?.materials ?? [],
+      unmappedNotice: unmappedObjects.length
+        ? `有 ${unmappedObjects.length} 个对象没有对应部件，请手工指定后再确认。`
+        : null,
+      confirmed,
+      // 还有未映射对象时不该让用户点确认——服务端也会拒绝，但界面不该先给希望。
+      canConfirm: !confirmed && unmappedObjects.length === 0,
+      readyLabel: asset.readyForPattern
+        ? "可进入图解"
+        : confirmed
+          ? "已确认，但仍有部件不可生成"
+          : "待确认"
+    };
+  });
+
+  return {
+    kind: "ready",
+    assets,
+    readyCount: assets.filter((entry) => entry.asset.readyForPattern).length
+  };
+}
+
+export function buildNormalizationComparisonView(comparison) {
+  if (!comparison) return { kind: "empty", rows: [], totalDropped: 0, axisNotice: null };
+  const rows = (comparison.objects ?? []).map((object) => ({
+    ...object,
+    // 转换真正改变了什么，必须逐条说清楚，而不是只给一句"已标准化"。
+    changeNotice: object.droppedDegenerateTriangles > 0
+      ? `丢弃了 ${object.droppedDegenerateTriangles} 个面积为零的三角形，它们是编码产物而不是几何。`
+      : null,
+    shellNotice: object.shellCount > 1
+      ? `这个对象里有 ${object.shellCount} 个互不相连的连通体。`
+      : null
+  }));
+  return {
+    kind: "ready",
+    rows,
+    unitLabel: `${describeSourceUnit(comparison.sourceUnit)}（1 单位 = ${comparison.unitScaleToMm} 毫米）`,
+    axisConverted: Boolean(comparison.axisConverted),
+    axisNotice: comparison.axisConverted
+      ? `源文件是 ${String(comparison.sourceUpAxis).toUpperCase()} 轴向上，已统一转成 Y 轴向上。`
+      : null,
+    totalDropped: rows.reduce((total, row) => total + (row.droppedDegenerateTriangles ?? 0), 0)
+  };
+}
+
+const BATCH_OUTCOME_LABELS = {
+  submitted: "已提交",
+  replayed: "已在进行",
+  skipped: "已跳过"
+};
+
+export function buildPatternBatchView(result, { partNames = {} } = {}) {
+  const items = result?.items ?? [];
+  const rows = items.map((item) => ({
+    ...item,
+    partName: partNames[item.partId] ?? item.partId,
+    outcomeLabel: BATCH_OUTCOME_LABELS[item.outcome] ?? item.outcome,
+    reason: item.reason ?? null
+  }));
+  const submitted = result?.submitted ?? 0;
+  const replayed = result?.replayed ?? 0;
+  const skipped = result?.skipped ?? 0;
+  return {
+    rows,
+    allSkipped: rows.length > 0 && skipped === rows.length,
+    summary: `${submitted} 个已提交，${replayed} 个已在进行，${skipped} 个被跳过。`
+  };
+}
+
 const CONCEPT_ROLE_LABELS = {
   primary: "主参考图",
   front: "正面视图",
@@ -1075,6 +1201,33 @@ export function mountCreativeWorkspace(root = document) {
   const designConfirmMark = root.querySelector("#design-confirm-mark");
   const designConfirmLabel = root.querySelector("#design-confirm-label");
   const designConfirmDetail = root.querySelector("#design-confirm-detail");
+  const modelAssets = root.querySelector("#model-assets");
+  const modelCount = root.querySelector("#model-count");
+  const modelNotice = root.querySelector("#model-notice");
+  const modelActions = root.querySelector("#model-actions");
+  const modelUploadForm = root.querySelector("#model-upload-form");
+  const modelUploadInput = root.querySelector("#model-upload-input");
+  const modelUploadUnit = root.querySelector("#model-upload-unit");
+  const modelUploadAxis = root.querySelector("#model-upload-axis");
+  const modelUploadSubmit = root.querySelector("#model-upload-submit");
+  const modelComparison = root.querySelector("#model-comparison");
+  const modelComparisonSummary = root.querySelector("#model-comparison-summary");
+  const modelComparisonRows = root.querySelector("#model-comparison-rows");
+  const modelList = root.querySelector("#model-list");
+  const modelStatus = root.querySelector("#model-status");
+
+  const patternBatch = root.querySelector("#pattern-batch");
+  const patternBatchProgress = root.querySelector("#pattern-batch-progress");
+  const patternBatchNotice = root.querySelector("#pattern-batch-notice");
+  const patternBatchActions = root.querySelector("#pattern-batch-actions");
+  const patternBatchForm = root.querySelector("#pattern-batch-form");
+  const patternBatchStitches = root.querySelector("#pattern-batch-stitches");
+  const patternBatchRounds = root.querySelector("#pattern-batch-rounds");
+  const patternBatchSubmit = root.querySelector("#pattern-batch-submit");
+  const patternBatchSync = root.querySelector("#pattern-batch-sync");
+  const patternBatchResult = root.querySelector("#pattern-batch-result");
+  const patternBatchStatus = root.querySelector("#pattern-batch-status");
+
   const partTasks = root.querySelector("#part-tasks");
   const partTasksProgress = root.querySelector("#part-tasks-progress");
   const partTasksNotice = root.querySelector("#part-tasks-notice");
@@ -1155,6 +1308,10 @@ export function mountCreativeWorkspace(root = document) {
   let partsSaving = false;
   let partTaskState = { status: "loading", items: [], error: null };
   let confirmedPlan = null;
+  let modelState = { status: "ready", items: [], error: null };
+  let modelBusy = false;
+  let comparisonView = null;
+  let batchView = null;
   let partTaskBusy = false;
   let conceptState = { status: "loading", items: [], error: null };
   let conceptBusy = false;
@@ -1757,6 +1914,388 @@ export function mountCreativeWorkspace(root = document) {
     return !activeProject || activeProject.status === "archived";
   }
 
+  function modelReadOnly() {
+    return !activeProject || activeProject.status === "archived" || confirmedPlan?.status !== "confirmed";
+  }
+
+  async function loadModelAssets() {
+    if (!activeProject) {
+      modelState = { status: "ready", items: [], error: null };
+      renderModelAssets();
+      return;
+    }
+    modelState = { status: "loading", items: [], error: null };
+    renderModelAssets();
+    try {
+      const body = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/model-assets`,
+        { cache: "no-store" }
+      ));
+      modelState = { status: "ready", items: body.items ?? [], error: null };
+    } catch (error) {
+      modelState = { status: "failed", items: [], error };
+    }
+    renderModelAssets();
+  }
+
+  function renderModelAssets() {
+    if (!modelAssets || !modelList) return;
+    modelAssets.hidden = !activeProject;
+    if (patternBatch) patternBatch.hidden = !activeProject;
+    if (!activeProject) return;
+
+    const view = buildModelAssetView({
+      ...modelState,
+      planConfirmed: confirmedPlan?.status === "confirmed"
+    });
+    modelList.dataset.state = view.kind;
+
+    const readOnly = modelReadOnly();
+    if (modelActions) modelActions.hidden = readOnly;
+    if (modelUploadSubmit) modelUploadSubmit.disabled = readOnly || modelBusy;
+    if (modelCount) {
+      modelCount.textContent = view.kind === "ready" ? `${view.readyCount} / ${view.assets.length}` : "";
+    }
+    if (modelNotice) {
+      const notices = [
+        view.kind === "needs-plan" ? view.message : null,
+        ...(view.assets ?? []).map((entry) => entry.unmappedNotice)
+      ].filter(Boolean);
+      modelNotice.textContent = notices.join(" ");
+      modelNotice.hidden = notices.length === 0;
+    }
+
+    if (view.kind !== "ready") {
+      const nodes = [emptyLine(view.message, view.kind === "failed")];
+      if (view.retryable) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "creative-retry";
+        retry.textContent = "重试读取";
+        retry.addEventListener("click", () => void loadModelAssets());
+        nodes.push(retry);
+      }
+      modelList.replaceChildren(...nodes);
+      renderComparison();
+      renderPatternBatch();
+      return;
+    }
+    modelList.replaceChildren(...view.assets.map(buildModelAssetCard));
+    renderComparison();
+    renderPatternBatch();
+  }
+
+  function buildModelAssetCard(entry) {
+    const { asset, parts, readyLabel, canConfirm, unmappedObjects, unmappedMaterials } = entry;
+    const card = document.createElement("article");
+    card.className = "part-task-card";
+    card.dataset.modelAssetId = asset.id;
+
+    const heading = document.createElement("div");
+    heading.className = "part-task-heading";
+    const name = document.createElement("strong");
+    name.textContent = asset.originalName;
+    const badge = document.createElement("span");
+    badge.className = "part-task-state";
+    badge.dataset.tone = asset.readyForPattern ? "ready" : "neutral";
+    badge.textContent = readyLabel;
+    heading.append(name, badge);
+
+    const meta = document.createElement("p");
+    meta.className = "part-task-meta";
+    meta.textContent = `${asset.originalFormat.toUpperCase()} · 单位 ${entry.unitLabel} · 修订 ${asset.revision}`;
+
+    const nodes = [heading, meta];
+
+    for (const row of parts) {
+      const line = document.createElement("p");
+      line.className = row.reason ? "part-task-stale" : "part-task-meta";
+      // 文字标签是主要信息，符号只是辅助。
+      line.textContent = row.reason
+        ? `${row.partLabel}：${row.gate.mark} ${row.gate.label} — ${row.reason}`
+        : `${row.partLabel}：${row.gate.mark} ${row.gate.label}`;
+      nodes.push(line);
+    }
+
+    if (unmappedObjects.length) {
+      const unmapped = document.createElement("p");
+      unmapped.className = "part-task-stale";
+      unmapped.textContent = `未映射对象：${unmappedObjects.join("、")}。请指定它们属于哪个部件。`;
+      nodes.push(unmapped);
+      for (const objectName of unmappedObjects) nodes.push(buildAssignmentRow(asset, objectName));
+    }
+    if (unmappedMaterials.length) {
+      const materials = document.createElement("p");
+      materials.className = "part-task-meta";
+      materials.textContent = `未映射材质：${unmappedMaterials.join("、")}`;
+      nodes.push(materials);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "part-task-actions";
+    const compare = document.createElement("button");
+    compare.type = "button";
+    compare.className = "part-task-action";
+    compare.textContent = "查看标准化前后对照";
+    compare.setAttribute("aria-label", `查看标准化前后对照：${asset.originalName}`);
+    compare.disabled = modelBusy;
+    compare.addEventListener("click", () => void loadComparison(asset.id));
+    actions.append(compare);
+
+    if (canConfirm) {
+      const confirm = document.createElement("button");
+      confirm.type = "button";
+      confirm.className = "part-task-bind";
+      confirm.textContent = "确认这份标准化结果";
+      confirm.setAttribute("aria-label", `确认标准化结果：${asset.originalName}`);
+      confirm.disabled = modelReadOnly() || modelBusy;
+      confirm.addEventListener("click", () => void confirmModelAsset(asset.id));
+      actions.append(confirm);
+    }
+    nodes.push(actions);
+
+    card.append(...nodes);
+    return card;
+  }
+
+  function buildAssignmentRow(asset, objectName) {
+    const row = document.createElement("div");
+    row.className = "part-task-picker";
+    const selectId = `model-assign-${asset.id}-${objectName.replace(/[^a-z0-9]/gi, "-")}`;
+    const label = document.createElement("label");
+    label.htmlFor = selectId;
+    label.textContent = `「${objectName}」属于哪个部件`;
+    const select = document.createElement("select");
+    select.id = selectId;
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "请选择部件";
+    select.append(blank);
+    for (const part of confirmedPlan?.parts ?? []) {
+      const option = document.createElement("option");
+      option.value = part.id;
+      option.textContent = `${part.name}（${part.id}）`;
+      select.append(option);
+    }
+    const apply = document.createElement("button");
+    apply.type = "button";
+    apply.className = "part-task-action";
+    apply.textContent = "指定";
+    apply.setAttribute("aria-label", `把 ${objectName} 指定到某个部件`);
+    apply.disabled = modelReadOnly() || modelBusy;
+    apply.addEventListener("click", () => {
+      if (!select.value) {
+        setModelStatus("请先选择一个部件。");
+        return;
+      }
+      void assignModelPart(asset.id, objectName, select.value);
+    });
+    row.append(label, select, apply);
+    return row;
+  }
+
+  function setModelStatus(text) {
+    if (modelStatus) modelStatus.textContent = text;
+  }
+
+  async function confirmModelAsset(assetId) {
+    modelBusy = true;
+    renderModelAssets();
+    try {
+      await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/model-assets/${assetId}/confirm`,
+        { method: "POST" }
+      ));
+      setModelStatus("已确认这份标准化结果。");
+    } catch (error) {
+      setModelStatus(describeRecovery(error));
+    } finally {
+      modelBusy = false;
+      await loadModelAssets();
+    }
+  }
+
+  async function assignModelPart(assetId, objectName, partId) {
+    modelBusy = true;
+    renderModelAssets();
+    try {
+      await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/model-assets/${assetId}/assignments`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ objectName, partId })
+        }
+      ));
+      setModelStatus(`已把「${objectName}」指定为 ${partId}。`);
+    } catch (error) {
+      setModelStatus(describeRecovery(error));
+    } finally {
+      modelBusy = false;
+      await loadModelAssets();
+    }
+  }
+
+  async function uploadModel(event) {
+    event.preventDefault();
+    const file = modelUploadInput?.files?.[0];
+    if (!file) {
+      setModelStatus("请先选择一个 GLB 或 glTF 文件。");
+      return;
+    }
+    const form = new FormData();
+    form.append("model", file, file.name);
+    form.append("sourceUnit", modelUploadUnit?.value ?? "meter");
+    form.append("upAxis", modelUploadAxis?.value ?? "y");
+
+    modelBusy = true;
+    renderModelAssets();
+    try {
+      const asset = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/model-assets`,
+        { method: "POST", body: form }
+      ));
+      if (modelUploadForm) modelUploadForm.reset();
+      setModelStatus(`已标准化为 ${asset.parts.length} 个部件，请核对前后对照后确认。`);
+      // 上传后直接把对照摆出来：确认之前用户应当先看到转换改变了什么。
+      comparisonView = null;
+      await loadModelAssets();
+      await loadComparison(asset.id);
+      return;
+    } catch (error) {
+      setModelStatus(describeRecovery(error));
+    } finally {
+      modelBusy = false;
+      await loadModelAssets();
+    }
+  }
+
+  async function loadComparison(assetId) {
+    try {
+      comparisonView = buildNormalizationComparisonView(await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/model-assets/${assetId}/comparison`,
+        { cache: "no-store" }
+      )));
+    } catch (error) {
+      comparisonView = null;
+      setModelStatus(describeRecovery(error));
+    }
+    renderComparison();
+  }
+
+  function renderComparison() {
+    if (!modelComparison || !modelComparisonRows) return;
+    modelComparison.hidden = !comparisonView || comparisonView.kind !== "ready";
+    if (modelComparison.hidden) return;
+
+    if (modelComparisonSummary) {
+      const notices = [
+        `源单位 ${comparisonView.unitLabel}`,
+        comparisonView.axisNotice,
+        comparisonView.totalDropped > 0
+          ? `共丢弃 ${comparisonView.totalDropped} 个面积为零的三角形。`
+          : "几何没有被改动，只做了单位换算与坐标归一。"
+      ].filter(Boolean);
+      modelComparisonSummary.textContent = notices.join(" ");
+    }
+
+    modelComparisonRows.replaceChildren(...comparisonView.rows.map((row) => {
+      const line = document.createElement("p");
+      line.className = "part-task-meta";
+      const cells = [
+        `${row.objectName}：三角面 ${row.sourceTriangleCount} → ${row.normalizedTriangleCount}`,
+        `包围盒 ${Math.round(row.boundingBoxMm.x)}×${Math.round(row.boundingBoxMm.y)}×${Math.round(row.boundingBoxMm.z)} 毫米`,
+        row.changeNotice,
+        row.shellNotice
+      ].filter(Boolean);
+      line.textContent = cells.join(" · ");
+      return line;
+    }));
+  }
+
+  function planPartNames() {
+    return Object.fromEntries((confirmedPlan?.parts ?? []).map((part) => [part.id, part.name]));
+  }
+
+  async function submitPatternBatch(event) {
+    event.preventDefault();
+    modelBusy = true;
+    renderPatternBatch();
+    try {
+      const result = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/part-tasks/patterns`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            stitchesPer10cm: Number(patternBatchStitches?.value),
+            roundsPer10cm: Number(patternBatchRounds?.value)
+          })
+        }
+      ));
+      batchView = buildPatternBatchView(result, { partNames: planPartNames() });
+      if (patternBatchStatus) patternBatchStatus.textContent = batchView.summary;
+    } catch (error) {
+      if (patternBatchStatus) patternBatchStatus.textContent = describeRecovery(error);
+    } finally {
+      modelBusy = false;
+      await loadPartTasks();
+      renderPatternBatch();
+    }
+  }
+
+  async function syncPatternBatch() {
+    modelBusy = true;
+    renderPatternBatch();
+    try {
+      const result = await creativeJson(await fetch(
+        `/api/creative-projects/${activeProject.id}/part-tasks/patterns/sync`,
+        { method: "POST" }
+      ));
+      if (patternBatchStatus) {
+        patternBatchStatus.textContent =
+          `${result.succeeded} 个已完成，${result.failed} 个失败，${result.pending} 个仍在进行。`;
+      }
+    } catch (error) {
+      if (patternBatchStatus) patternBatchStatus.textContent = describeRecovery(error);
+    } finally {
+      modelBusy = false;
+      await loadPartTasks();
+      renderPatternBatch();
+    }
+  }
+
+  function renderPatternBatch() {
+    if (!patternBatch || !patternBatchResult) return;
+    const readOnly = modelReadOnly();
+    if (patternBatchActions) patternBatchActions.hidden = readOnly;
+    if (patternBatchSubmit) patternBatchSubmit.disabled = readOnly || modelBusy;
+    if (patternBatchSync) patternBatchSync.disabled = readOnly || modelBusy;
+
+    if (patternBatchNotice) {
+      const message = readOnly ? "请先确认部件计划并上传模型，再生成图解。" : null;
+      patternBatchNotice.textContent = message ?? "";
+      patternBatchNotice.hidden = message === null;
+    }
+    if (patternBatchProgress) {
+      patternBatchProgress.textContent = batchView ? `${batchView.rows.length} 件` : "";
+    }
+
+    if (!batchView) {
+      patternBatchResult.replaceChildren();
+      return;
+    }
+    patternBatchResult.replaceChildren(...batchView.rows.map((row) => {
+      const line = document.createElement("p");
+      // 被跳过的原因和失败一样重要，但它不是错误，用虚线中性色。
+      line.className = row.reason ? "part-task-stale" : "part-task-meta";
+      line.textContent = row.reason
+        ? `${row.partName}：${row.outcomeLabel} — ${row.reason}`
+        : `${row.partName}：${row.outcomeLabel}`;
+      return line;
+    }));
+  }
+
   async function loadPartTasks() {
     if (!activeProject) {
       partTaskState = { status: "ready", items: [], error: null };
@@ -1793,6 +2332,8 @@ export function mountCreativeWorkspace(root = document) {
       partTaskState = { status: "failed", items: [], error };
     }
     renderPartTasks();
+    // 部件计划的确认状态决定模型工作区是否可写，所以两边要一起刷新。
+    renderModelAssets();
   }
 
   function renderPartTasks() {
@@ -2995,6 +3536,7 @@ export function mountCreativeWorkspace(root = document) {
       await loadRevisionHistory();
       await loadConceptAssets();
       await loadPartTasks();
+      await loadModelAssets();
       await loadMessages();
       return project;
     } catch (error) {
@@ -3103,6 +3645,9 @@ export function mountCreativeWorkspace(root = document) {
     partTasksPrepare?.focus();
   });
   conceptUploadForm?.addEventListener("submit", uploadConceptAsset);
+  modelUploadForm?.addEventListener("submit", uploadModel);
+  patternBatchForm?.addEventListener("submit", submitPatternBatch);
+  patternBatchSync?.addEventListener("click", () => void syncPatternBatch());
   conceptGenerate?.addEventListener("click", () => void generateConceptAssets());
   revisionCompareRun?.addEventListener("click", () => void compareRevisions());
   revisionDraftFrom?.addEventListener("click", () => void createDraftFromViewedRevision());

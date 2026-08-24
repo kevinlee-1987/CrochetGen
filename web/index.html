@@ -320,6 +320,79 @@
           <p id="parts-status" class="project-status" role="status" aria-live="polite"></p>
         </div>
 
+        <section id="model-assets" class="part-tasks" aria-labelledby="model-assets-title">
+          <div class="parts-section-heading">
+            <h3 id="model-assets-title">部件模型</h3>
+            <span id="model-count" class="parts-count"></span>
+          </div>
+          <p id="model-notice" class="concept-notice" role="status" aria-live="polite" hidden></p>
+
+          <div id="model-actions" class="concept-actions" hidden>
+            <form id="model-upload-form" class="concept-upload-form">
+              <div class="concept-upload-field">
+                <label for="model-upload-input">模型文件</label>
+                <input id="model-upload-input" name="modelFile" type="file" accept=".glb,.gltf,model/gltf-binary,model/gltf+json">
+                <p class="concept-upload-hint">GLB 或 glTF，25 MB 内。OBJ 与 STL 请走上方「导入已有模型」。</p>
+              </div>
+              <div class="concept-upload-field">
+                <label for="model-upload-unit">模型的长度单位</label>
+                <select id="model-upload-unit" name="modelUnit">
+                  <option value="meter">米</option>
+                  <option value="centimeter">厘米</option>
+                  <option value="millimeter">毫米</option>
+                </select>
+                <p class="concept-upload-hint">单位必须由你确定。猜错会让整套尺寸和 gauge 一起失真。</p>
+              </div>
+              <div class="concept-upload-field">
+                <label for="model-upload-axis">源文件的上方向</label>
+                <select id="model-upload-axis" name="modelAxis">
+                  <option value="y">Y 轴向上（glTF 默认）</option>
+                  <option value="z">Z 轴向上</option>
+                </select>
+              </div>
+              <button id="model-upload-submit" type="submit">上传并标准化</button>
+            </form>
+          </div>
+
+          <div id="model-comparison" class="design-confirm-preview" hidden>
+            <h4 id="model-comparison-title">标准化前后对照</h4>
+            <p id="model-comparison-summary" class="design-confirm-lock"></p>
+            <div id="model-comparison-rows" class="part-tasks-list"></div>
+          </div>
+
+          <div id="model-list" class="part-tasks-list" data-state="loading" aria-live="polite"></div>
+          <p id="model-status" class="project-status" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="pattern-batch" class="part-tasks" aria-labelledby="pattern-batch-title">
+          <div class="parts-section-heading">
+            <h3 id="pattern-batch-title">批量生成图解</h3>
+            <span id="pattern-batch-progress" class="parts-count"></span>
+          </div>
+          <p id="pattern-batch-notice" class="concept-notice" role="status" aria-live="polite" hidden></p>
+
+          <div id="pattern-batch-actions" class="concept-actions" hidden>
+            <form id="pattern-batch-form" class="concept-upload-form">
+              <div class="concept-upload-field">
+                <label for="pattern-batch-stitches">每 10 cm 针数</label>
+                <input id="pattern-batch-stitches" name="patternStitches" type="number" min="1" max="1000" step="1" inputmode="numeric">
+              </div>
+              <div class="concept-upload-field">
+                <label for="pattern-batch-rounds">每 10 cm 圈数</label>
+                <input id="pattern-batch-rounds" name="patternRounds" type="number" min="1" max="1000" step="1" inputmode="numeric">
+                <p class="concept-upload-hint">必须是本次线材、钩针和手法的实测短针样片数值。</p>
+              </div>
+              <div class="design-actions">
+                <button id="pattern-batch-submit" type="submit">为已就绪的部件生成图解</button>
+                <button id="pattern-batch-sync" type="button">刷新生成结果</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="pattern-batch-result" class="part-tasks-list" aria-live="polite"></div>
+          <p id="pattern-batch-status" class="project-status" role="status" aria-live="polite"></p>
+        </section>
+
         <section id="part-tasks" class="part-tasks" aria-labelledby="part-tasks-title">
           <div class="parts-section-heading">
             <h3 id="part-tasks-title">部件任务</h3>

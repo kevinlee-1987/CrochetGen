@@ -159,6 +159,24 @@ test("local web app serves the upload workflow", async () => {
     assert.match(html, /id="part-tasks-list"/);
     assert.match(html, /id="part-tasks-status"[^>]*role="status"/);
 
+    // C-10：模型与图解工作区。
+    assert.match(html, /id="model-assets"/);
+    assert.match(html, /<label for="model-upload-input">/);
+    assert.match(html, /<label for="model-upload-unit">/);
+    assert.match(html, /<label for="model-upload-axis">/);
+    assert.match(html, /id="model-upload-input"[^>]*accept="[^"]*\.glb[^"]*"/);
+    assert.match(html, /id="model-upload-submit"/);
+    assert.match(html, /id="model-list"/);
+    assert.match(html, /id="model-notice"[^>]*role="status"/);
+    assert.match(html, /id="model-status"[^>]*role="status"/);
+    assert.match(html, /id="model-comparison"[^>]*hidden/);
+    assert.match(html, /id="pattern-batch"/);
+    assert.match(html, /<label for="pattern-batch-stitches">/);
+    assert.match(html, /<label for="pattern-batch-rounds">/);
+    assert.match(html, /id="pattern-batch-submit"/);
+    assert.match(html, /id="pattern-batch-sync"/);
+    assert.match(html, /id="pattern-batch-result"/);
+
     assert.match(html, /id="concept-gallery"/);
     assert.match(html, /id="concept-notice"[^>]*role="status"/);
     assert.match(html, /<label for="concept-upload-input">/);
