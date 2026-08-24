@@ -25,6 +25,7 @@ import { createProjectPaletteService } from "./project-palette-service.mjs";
 import { createAssemblyService } from "./assembly-service.mjs";
 import { createBomService } from "./bom-service.mjs";
 import { createProjectPackageService } from "./project-package-service.mjs";
+import { createTrialWeighingService } from "./trial-weighing-service.mjs";
 import { loadCoefficientTable } from "./bom-coefficients.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1665,6 +1666,23 @@ export function createCrochetGenServer({
     ),
     loadTable: () => loadCoefficientTable()
   });
+  const trialWeighingService = createTrialWeighingService({
+    store: {
+      readProject: (id) => creativeProjectStore.readProject(id),
+      readTrialWeighing: (id, revision) => creativeProjectStore.readTrialWeighing(id, revision),
+      writeTrialWeighing: (id, weighing) => creativeProjectStore.writeTrialWeighing(id, weighing),
+      listTrialWeighings: (id) => creativeProjectStore.listTrialWeighings(id),
+      readMaterialProfile: async (id) => {
+        const profile = await readTrialProfile(dataDir, id);
+        return profile ? decorateTrialProfile(profile) : null;
+      }
+    },
+    partPlanService,
+    partTaskService,
+    paletteService: projectPaletteService,
+    bomService,
+    readPatternJob
+  });
   const projectPackageService = createProjectPackageService({
     store: creativeProjectStore,
     partPlanService,
@@ -1913,6 +1931,73 @@ export function createCrochetGenServer({
             return;
           }
           sendJson(response, 201, await projectPaletteService.derivePalette(paletteMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const weighingContextMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/context$/
+      );
+      if (request.method === "GET" && weighingContextMatch) {
+        try {
+          sendJson(response, 200, await trialWeighingService.getContext(weighingContextMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const weighingReviewMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/([1-9][0-9]{0,5})\/review$/
+      );
+      if (request.method === "POST" && weighingReviewMatch) {
+        try {
+          const body = await parseJsonBody(request, {
+            label: "trial weighing review",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await trialWeighingService.reviewWeighing(
+            weighingReviewMatch[1],
+            Number(weighingReviewMatch[2]),
+            { status: body?.status, notes: body?.notes }
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const weighingRevisionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/([1-9][0-9]{0,5})$/
+      );
+      if (request.method === "GET" && weighingRevisionMatch) {
+        try {
+          sendJson(response, 200, await trialWeighingService.getRevision(
+            weighingRevisionMatch[1],
+            Number(weighingRevisionMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const weighingsMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings$/
+      );
+      if (["GET", "POST"].includes(request.method ?? "") && weighingsMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await trialWeighingService.listWeighings(weighingsMatch[1]));
+            return;
+          }
+          const body = await parseJsonBody(request, {
+            label: "trial weighing",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await trialWeighingService.recordWeighing(weighingsMatch[1], body));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

@@ -1,0 +1,429 @@
+// E-03：称重记录服务。
+//
+// V2-FR-10 那条要求容易被实现成反面：校验很严，不完整的记录直接拒收，
+// 于是钩到一半停下来的那次试钩什么都没留下——而那次恰恰最该留下，
+// 它记录了一个失败，失败是研究里最贵的数据。
+//
+// 所以这一层守的是「收下」与「采信」分开：自洽的记录一律收，
+// 缺什么如实算出来，但只有完整且钩完了的才能被采信为样本。
+
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { createCreativeProjectStore } from "../src/creative-project-store.mjs";
+import { createTrialWeighingService } from "../src/trial-weighing-service.mjs";
+
+const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+const ORANGE_PROFILE = "33333333-3333-4333-8333-333333333333";
+const CREAM_PROFILE = "77777777-7777-4777-8777-777777777777";
+const BODY_JOB = "44444444-4444-4444-8444-444444444444";
+
+const PLAN = {
+  revision: 6,
+  designRevision: 2,
+  parts: [{ id: "body", name: "身体", quantity: 1, construction: "crochet", paletteId: "orange" }]
+};
+
+const paletteEntry = (designPaletteId, materialProfileId, colorCode) => ({
+  designPaletteId,
+  designHex: "#c96832",
+  materialProfileId,
+  colorCode,
+  mappedBy: "user",
+  mappedAt: materialProfileId ? "2026-08-24T09:00:00.000Z" : null
+});
+
+const PALETTE = { revision: 4, entries: [paletteEntry("orange", ORANGE_PROFILE, "橙 402")] };
+
+const BOM_REPORT = { bom: { revision: 3, confidence: "D" }, missingSummary: [], notes: [] };
+
+const orangeColor = (overrides = {}) => ({
+  paletteId: "orange",
+  materialProfileId: ORANGE_PROFILE,
+  startGrams: 100,
+  remainingGrams: 42.6,
+  consumedGrams: 57.4,
+  consumedMetres: null,
+  includesSeaming: true,
+  reworkGrams: 0,
+  ...overrides
+});
+
+const input = (overrides = {}) => ({
+  testerName: "王老师",
+  weighedAt: "2026-08-24T10:00:00.000Z",
+  scale: { precisionGrams: 0.1, model: "某电子秤" },
+  colors: [orangeColor()],
+  stuffing: { consumedGrams: 31.2, stuffingLevel: "standard" },
+  outcome: "completed",
+  notes: "",
+  ...overrides
+});
+
+let counter = 0;
+
+async function withService(overrides = {}, run) {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-weighing-svc-"));
+  const store = createCreativeProjectStore({ dataDir });
+  await store.createProject({
+    schemaVersion: "2.0.0",
+    id: PROJECT_ID,
+    name: "称重",
+    status: overrides.projectStatus ?? "draft",
+    activeWorkspace: "creative",
+    activeConversationId: null,
+    activeDesignRevision: 2,
+    confirmedDesignRevision: 2,
+    downstreamState: {
+      concept: "not-started",
+      partPlan: "not-started",
+      models: "not-started",
+      patterns: "not-started",
+      assembly: "not-started",
+      bom: "not-started"
+    },
+    createdAt: "2026-08-24T09:00:00.000Z",
+    updatedAt: "2026-08-24T09:00:00.000Z"
+  });
+
+  counter = 0;
+  const rejecting = (code) => async () => {
+    const error = new Error(code);
+    error.code = code;
+    throw error;
+  };
+
+  const service = createTrialWeighingService({
+    store: {
+      ...store,
+      readProject: (id) => store.readProject(id),
+      readMaterialProfile: async (id) => ({ id, revision: id === ORANGE_PROFILE ? 2 : 5 })
+    },
+    partPlanService: {
+      getLatestConfirmed: async () => ("plan" in overrides ? overrides.plan : PLAN)
+    },
+    partTaskService: {
+      listTasks: async () => ({
+        items: overrides.tasks ?? [{
+          id: "task-body",
+          partId: "body",
+          status: "succeeded",
+          patternJobId: BODY_JOB,
+          invalidation: { stale: false, reasons: [], messages: [] }
+        }]
+      })
+    },
+    paletteService: {
+      getPalette: "palette" in overrides
+        ? (overrides.palette === null ? rejecting("PALETTE_NOT_FOUND") : async () => overrides.palette)
+        : async () => PALETTE
+    },
+    bomService: {
+      getLatest: "bom" in overrides
+        ? (overrides.bom === null ? rejecting("BOM_NOT_FOUND") : async () => overrides.bom)
+        : async () => BOM_REPORT
+    },
+    readPatternJob: async () => ({ patternSha256: "a".repeat(64), pattern: { rounds: [{}] } }),
+    newId: () => {
+      counter += 1;
+      return `${String(counter).padStart(8, "0")}-0000-4000-8000-000000000000`;
+    },
+    now: () => "2026-08-24T10:30:00.000Z"
+  });
+
+  try {
+    await run({ service, store });
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}
+
+async function expectRejection(run, code) {
+  let error = null;
+  try {
+    await run();
+  } catch (caught) {
+    error = caught;
+  }
+  assert.ok(error, `期望 ${code}，但没有抛出`);
+  assert.equal(error.code, code, `期望 ${code}，实际 ${error.code}：${error.message}`);
+  return error;
+}
+
+// ---- 表骨架 ----
+
+test("骨架每个已映射设计色一行，重量与口径一律留空", async () => {
+  await withService({}, async ({ service }) => {
+    const context = await service.getContext(PROJECT_ID);
+    assert.equal(context.colors.length, 1);
+    const row = context.colors[0];
+    assert.equal(row.paletteId, "orange");
+    assert.equal(row.colorCode, "橙 402");
+    // 这几样只有拿着秤的人知道，系统一个都不代填。
+    for (const field of ["startGrams", "remainingGrams", "consumedGrams", "includesSeaming", "reworkGrams"]) {
+      assert.equal(row[field], null, `${field} 不该被代填`);
+    }
+  });
+});
+
+test("未映射的设计色单独列出——不知道对应哪团线，称了也没法归属", async () => {
+  await withService({
+    palette: { revision: 4, entries: [PALETTE.entries[0], paletteEntry("cream", null, null)] }
+  }, async ({ service }) => {
+    const context = await service.getContext(PROJECT_ID);
+    assert.deepEqual(context.colors.map((row) => row.paletteId), ["orange"]);
+    assert.deepEqual(context.unmappedColors, ["cream"]);
+  });
+});
+
+test("骨架锁下 BOM、部件计划、调色板与材料档案修订", async () => {
+  await withService({}, async ({ service }) => {
+    const { lockedInputs } = await service.getContext(PROJECT_ID);
+    assert.equal(lockedInputs.bomRevision, 3);
+    assert.equal(lockedInputs.partPlanRevision, 6);
+    assert.equal(lockedInputs.paletteRevision, 4);
+    assert.deepEqual(lockedInputs.materialProfiles, [{ id: ORANGE_PROFILE, revision: 2 }]);
+    assert.equal(lockedInputs.patterns[0].patternSha256, "a".repeat(64));
+  });
+});
+
+// ---- 前置条件 ----
+
+test("没有 BOM 时拒绝——称重是拿实物和估算对照", async () => {
+  await withService({ bom: null }, async ({ service }) => {
+    const error = await expectRejection(() => service.recordWeighing(PROJECT_ID, input()), "BOM_NOT_FOUND");
+    assert.match(error.message, /估算/);
+  });
+});
+
+test("没有调色板或部件计划时也拒绝", async () => {
+  await withService({ palette: null }, async ({ service }) => {
+    await expectRejection(() => service.recordWeighing(PROJECT_ID, input()), "PALETTE_NOT_FOUND");
+  });
+  await withService({ plan: null }, async ({ service }) => {
+    await expectRejection(() => service.recordWeighing(PROJECT_ID, input()), "PART_PLAN_NOT_CONFIRMED");
+  });
+});
+
+test("归档项目不能再记录或复核称重", async () => {
+  await withService({ projectStatus: "archived" }, async ({ service }) => {
+    await expectRejection(() => service.recordWeighing(PROJECT_ID, input()), "INVALID_STATE_TRANSITION");
+    await expectRejection(
+      () => service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" }),
+      "INVALID_STATE_TRANSITION"
+    );
+  });
+});
+
+// ---- 收下 ----
+
+test("一次完整称重收下来，状态是待复核", async () => {
+  await withService({}, async ({ service, store }) => {
+    const result = await service.recordWeighing(PROJECT_ID, input());
+    assert.equal(result.weighing.revision, 1);
+    assert.equal(result.weighing.status, "pending-review", "新记录一律从「还没人看过」开始");
+    assert.equal(result.completeness.complete, true);
+    assert.deepEqual(await store.listTrialWeighings(PROJECT_ID), [1]);
+  });
+});
+
+test("锁定输入由服务端算，客户端传的一概不认", async () => {
+  await withService({}, async ({ service }) => {
+    const { weighing } = await service.recordWeighing(PROJECT_ID, input({
+      lockedInputs: { bomRevision: 999, partPlanRevision: 999 },
+      status: "accepted",
+      revision: 42
+    }));
+    assert.equal(weighing.lockedInputs.bomRevision, 3);
+    assert.equal(weighing.status, "pending-review", "客户端不能自己把记录标成已采信");
+    assert.equal(weighing.revision, 1);
+  });
+});
+
+test("内部矛盾的记录拒收，并指到具体字段", async () => {
+  await withService({}, async ({ service, store }) => {
+    // 剩余重量抄错一位。这不是「不完整」，是错的——留着会污染每一次汇总。
+    const error = await expectRejection(
+      () => service.recordWeighing(PROJECT_ID, input({
+        colors: [orangeColor({ remainingGrams: 24.6 })]
+      })),
+      "TRIAL_WEIGHING_INVALID"
+    );
+    assert.match(JSON.stringify(error.fieldErrors), /consumedGrams/);
+    assert.deepEqual(await store.listTrialWeighings(PROJECT_ID), [], "拒收时不落半份");
+  });
+});
+
+// ---- 「不完整可保存」 ----
+
+test("钩到一半停下的记录照样收，只是标出它不完整", async () => {
+  await withService({}, async ({ service, store }) => {
+    const result = await service.recordWeighing(PROJECT_ID, input({
+      outcome: "blocked",
+      stuffing: null,
+      notes: "钩到第 12 圈收口不上，停下了。"
+    }));
+    // 这次试钩记录了一个失败，而失败是研究里最贵的数据。
+    assert.equal(result.weighing.revision, 1);
+    assert.deepEqual(await store.listTrialWeighings(PROJECT_ID), [1]);
+    assert.equal(result.completeness.complete, false);
+    assert.ok(result.completeness.missing.some((reason) => /没有钩完/.test(reason)));
+    assert.ok(result.completeness.missing.some((reason) => /填充/.test(reason)));
+  });
+});
+
+test("漏称了某个设计色时收下并点名是哪个", async () => {
+  await withService({
+    palette: {
+      revision: 4,
+      entries: [PALETTE.entries[0], paletteEntry("cream", CREAM_PROFILE, "米 101")]
+    }
+  }, async ({ service }) => {
+    const result = await service.recordWeighing(PROJECT_ID, input());
+    assert.equal(result.completeness.complete, false);
+    assert.ok(result.completeness.missing.some((reason) => /cream/.test(reason)));
+  });
+});
+
+test("同一条记录里口径不一致时标出来——它没法作为一个样本", async () => {
+  await withService({
+    palette: {
+      revision: 4,
+      entries: [PALETTE.entries[0], paletteEntry("cream", CREAM_PROFILE, "米 101")]
+    }
+  }, async ({ service }) => {
+    const result = await service.recordWeighing(PROJECT_ID, input({
+      colors: [
+        orangeColor({ includesSeaming: true }),
+        orangeColor({ paletteId: "cream", materialProfileId: CREAM_PROFILE, includesSeaming: false })
+      ]
+    }));
+    assert.ok(result.completeness.missing.some((reason) => /口径/.test(reason)));
+  });
+});
+
+// ---- 采信 ----
+
+test("复核写成新修订，原始那一版一个字段都不动", async () => {
+  await withService({}, async ({ service, store }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    const reviewed = await service.reviewWeighing(PROJECT_ID, 1, {
+      status: "accepted",
+      notes: "复核通过。"
+    });
+    assert.equal(reviewed.weighing.revision, 2);
+    assert.equal(reviewed.weighing.status, "accepted");
+    assert.equal(reviewed.reviewedFrom, 1);
+
+    const original = await store.readTrialWeighing(PROJECT_ID, 1);
+    assert.equal(original.status, "pending-review");
+    assert.equal(original.notes, "");
+    // 称出来的数一个都没变——复核改的是结论，不是数据。
+    assert.deepEqual(original.colors, reviewed.weighing.colors);
+  });
+});
+
+test("不完整的记录不能被采信，但会原样保留", async () => {
+  await withService({}, async ({ service, store }) => {
+    await service.recordWeighing(PROJECT_ID, input({ outcome: "blocked", stuffing: null }));
+    const error = await expectRejection(
+      () => service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" }),
+      "INCOMPLETE_CANNOT_BE_ACCEPTED"
+    );
+    assert.match(error.message, /保留/);
+    assert.ok(error.fieldErrors.length > 0, "要说清楚它缺什么");
+    assert.deepEqual(await store.listTrialWeighings(PROJECT_ID), [1], "拒绝采信不产生新修订");
+    assert.equal((await store.readTrialWeighing(PROJECT_ID, 1)).status, "pending-review");
+  });
+});
+
+test("不完整的记录可以被否决——否决不需要它完整", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input({ outcome: "blocked", stuffing: null }));
+    const rejected = await service.reviewWeighing(PROJECT_ID, 1, {
+      status: "rejected",
+      notes: "没钩完，不作为样本。"
+    });
+    assert.equal(rejected.weighing.status, "rejected");
+    assert.equal(rejected.weighing.revision, 2);
+  });
+});
+
+test("复核结论不重写——已经看过的那一版不能再复核一次", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    await expectRejection(
+      () => service.reviewWeighing(PROJECT_ID, 2, { status: "rejected" }),
+      "ALREADY_REVIEWED"
+    );
+  });
+});
+
+test("复核结论只能是采信或否决", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    await expectRejection(
+      () => service.reviewWeighing(PROJECT_ID, 1, { status: "pending-review" }),
+      "INVALID_REVIEW_STATUS"
+    );
+    await expectRejection(
+      () => service.reviewWeighing(PROJECT_ID, 1, { status: "approved" }),
+      "INVALID_REVIEW_STATUS"
+    );
+  });
+});
+
+test("复核不存在的修订给出明确错误", async () => {
+  await withService({}, async ({ service }) => {
+    await expectRejection(
+      () => service.reviewWeighing(PROJECT_ID, 7, { status: "accepted" }),
+      "TRIAL_WEIGHING_NOT_FOUND"
+    );
+  });
+});
+
+// ---- 清单 ----
+
+test("清单里的样本数只数已采信的——这是「现在有几个样本」的唯一口径", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    let listed = await service.listWeighings(PROJECT_ID);
+    assert.equal(listed.total, 1);
+    assert.equal(listed.acceptedCount, 0, "保存成功不等于采信");
+
+    await service.reviewWeighing(PROJECT_ID, 1, { status: "accepted" });
+    listed = await service.listWeighings(PROJECT_ID);
+    assert.equal(listed.total, 2, "原始那一版仍然在清单里");
+    assert.equal(listed.acceptedCount, 1);
+  });
+});
+
+test("清单带上每条绑的是哪一版 BOM", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    const listed = await service.listWeighings(PROJECT_ID);
+    assert.equal(listed.items[0].bomRevision, 3);
+    assert.equal(listed.items[0].testerName, "王老师");
+  });
+});
+
+test("还没称过时给出明确错误，不是一份空记录", async () => {
+  await withService({}, async ({ service }) => {
+    await expectRejection(() => service.getLatest(PROJECT_ID), "TRIAL_WEIGHING_NOT_FOUND");
+    await expectRejection(() => service.getRevision(PROJECT_ID, 2), "TRIAL_WEIGHING_NOT_FOUND");
+    assert.deepEqual((await service.listWeighings(PROJECT_ID)).items, []);
+  });
+});
+
+test("读历史修订时同样给出完整性判定", async () => {
+  await withService({}, async ({ service }) => {
+    await service.recordWeighing(PROJECT_ID, input());
+    const first = await service.getRevision(PROJECT_ID, 1);
+    assert.equal(first.weighing.revision, 1);
+    assert.equal(first.completeness.complete, true);
+  });
+});
