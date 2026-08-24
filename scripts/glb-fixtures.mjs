@@ -94,6 +94,35 @@ export function sphereMesh({ radius = [1, 1, 1] } = {}) {
   return { positions, indices: faces.flat() };
 }
 
+const TORUS_MAJOR_SEGMENTS = 24;
+const TORUS_MINOR_SEGMENTS = 12;
+
+/**
+ * 圆环。闭合、流形、单连通体，但欧拉特征是 0 而不是 2——
+ * 连续螺旋短针表达不了贯通孔洞，门禁应当判 unsupported。
+ * 测试集必须真的覆盖这一档，否则"所有模型都被正确分类"是句空话。
+ */
+export function torusMesh({ major = 0.05, minor = 0.015 } = {}) {
+  const positions = [];
+  for (let i = 0; i < TORUS_MAJOR_SEGMENTS; i += 1) {
+    const theta = 2 * Math.PI * i / TORUS_MAJOR_SEGMENTS;
+    for (let j = 0; j < TORUS_MINOR_SEGMENTS; j += 1) {
+      const phi = 2 * Math.PI * j / TORUS_MINOR_SEGMENTS;
+      const radius = major + minor * Math.cos(phi);
+      positions.push([radius * Math.cos(theta), radius * Math.sin(theta), minor * Math.sin(phi)]);
+    }
+  }
+  const at = (i, j) => (i % TORUS_MAJOR_SEGMENTS) * TORUS_MINOR_SEGMENTS + (j % TORUS_MINOR_SEGMENTS);
+  const indices = [];
+  for (let i = 0; i < TORUS_MAJOR_SEGMENTS; i += 1) {
+    for (let j = 0; j < TORUS_MINOR_SEGMENTS; j += 1) {
+      indices.push(at(i, j), at(i + 1, j), at(i + 1, j + 1));
+      indices.push(at(i, j), at(i + 1, j + 1), at(i, j + 1));
+    }
+  }
+  return { positions, indices };
+}
+
 /** 两个互不相连的长方体放在同一个 mesh 里：门禁应当判 resplit。 */
 export function twoShellMesh() {
   const left = boxMesh({ size: [1, 1, 1], center: [-2, 0, 0] });
@@ -338,6 +367,20 @@ export const FIXTURES = {
       objects: [{ name: "Body", ...sphereMesh({ radius: [0.03, 0.03, 0.03] }), materialIndex: 0 }],
       materials: [ORANGE]
     }
+  },
+  // 细长条冒充接近立方的部件：门禁应当判 regenerate。
+  // 绝对尺寸会在生成图解时重新缩放，所以真正说明拿错模型的是比例。
+  "wrong-proportions": {
+    extension: "glb",
+    spec: {
+      objects: [{ name: "Body", ...boxMesh({ size: [0.02, 0.3, 0.02] }) }],
+      materials: []
+    }
+  },
+  // 贯通孔洞：连续螺旋短针表达不了，门禁应当判 unsupported。
+  "torus": {
+    extension: "glb",
+    spec: { objects: [{ name: "Ring", ...torusMesh() }], materials: [] }
   },
   // 内嵌 base64 buffer 的 .gltf 文本这条路径。
   "embedded-buffer": {

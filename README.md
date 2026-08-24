@@ -213,6 +213,12 @@ Run the Phase B concept-to-part-task loop end to end, also including a mid-run s
 npm.cmd run smoke:concept
 ```
 
+Run the Phase C model normalization and pattern hand-off end to end with:
+
+```powershell
+npm.cmd run smoke:model
+```
+
 `stitch-report.json` derives round counts and parent/child coverage from the CrochetPARADE validator's base graph. Explicit `sk` instructions count as consumed previous-round stitches; they do not excuse a current-round stitch without a parent connection.
 
 `geometry-report.json` records deterministic sampled symmetric point-to-triangle distances normalized by the input bounding-box diagonal. It also reports 20 axial bins. The current 5% line is a non-blocking Phase 0 research warning, not an approved release threshold and not a physical yarn simulation.
@@ -268,6 +274,7 @@ npm.cmd test
 npm.cmd run smoke:web
 npm.cmd run smoke:creative
 npm.cmd run smoke:concept
+npm.cmd run smoke:model
 ```
 
 `smoke:web` drives the Phase 0 upload-to-pattern flow end to end. `smoke:creative` drives the Phase A
@@ -276,6 +283,13 @@ design revisions survive on disk. `smoke:concept` drives the Phase B loop — co
 offline generation, part-plan editing and confirmation, batched part tasks, manual model binding, and
 invalidation after a design edit — and restarts the server to prove concept binaries, part plans and
 part tasks all survive on disk. See [Phase B acceptance](docs/phase-b-acceptance.md).
+
+`smoke:model` drives the Phase C loop — GLB upload, unit-explicit normalization, per-object splitting,
+semantic mapping, the crochetability gate across all five verdicts, batched pattern generation through
+the existing engine, and precise invalidation — and restarts the server to prove the retained original
+and every normalized product come back byte for byte. Model normalization is pure JavaScript with zero
+runtime dependencies; see [ADR-004](docs/adr/004-model-normalization.md) and
+[Phase C acceptance](docs/phase-c-acceptance.md).
 
 The tests exercise the public `generate` command. They cover incomplete upstream traversal, multi-yarn results, sewing seams, open loops, validator failure, bounded profile fallback, physical scale derivation, human-pattern export and arithmetic, thin-target rejection, main-axis multi-contour rejection, self-intersection, near-degenerate faces, STL topology rejection, and successful atomic publication.
 
