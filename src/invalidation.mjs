@@ -10,13 +10,17 @@ export const CONCEPT_RESELECTED = "CONCEPT_RESELECTED";
 export const PART_PLAN_CHANGED = "PART_PLAN_CHANGED";
 export const PART_PLAN_STALE = "PART_PLAN_STALE";
 export const PART_REMOVED = "PART_REMOVED";
+export const MODEL_STALE = "MODEL_STALE";
+export const MODEL_SUPERSEDED = "MODEL_SUPERSEDED";
 
 const REASON_MESSAGES = {
   [DESIGN_CHANGED]: "设计规格已经改动，这一项是照着更早的设计做的，需要重新确认。",
   [CONCEPT_RESELECTED]: "已选概念图已经更换，部件计划需要照新图重新确认。",
   [PART_PLAN_CHANGED]: "该部件在最新确认的部件计划里已经改动，模型需要重新生成。",
   [PART_PLAN_STALE]: "上游部件计划已过期，这个任务的结果不再可信。",
-  [PART_REMOVED]: "该部件已经不在最新确认的部件计划里。"
+  [PART_REMOVED]: "该部件已经不在最新确认的部件计划里。",
+  [MODEL_STALE]: "这个任务用的标准化模型已经过期，图解需要照新模型重新生成。",
+  [MODEL_SUPERSEDED]: "这个部件已经有更新的已确认模型，图解是照旧模型生成的。"
 };
 
 export function describeStaleReason(reason) {
@@ -102,7 +106,9 @@ export function partTaskInvalidation(task, {
   confirmedPartPlanRevision = null,
   partPlanStale = false,
   currentPart = null,
-  sourcePart = null
+  sourcePart = null,
+  modelPartStale = false,
+  modelSuperseded = false
 } = {}) {
   const reasons = [];
   if (confirmedPartPlanRevision !== null && task?.partPlanRevision !== confirmedPartPlanRevision) {
@@ -110,9 +116,98 @@ export function partTaskInvalidation(task, {
     else if (partSignature(currentPart) !== partSignature(sourcePart)) reasons.push(PART_PLAN_CHANGED);
   }
   if (partPlanStale) reasons.push(PART_PLAN_STALE);
+  // 只有走标准化那条路的任务才受模型资产影响；
+  // Phase B 的手工绑定任务压根不认识模型资产。
+  if (task?.modelAssetId) {
+    if (modelPartStale) reasons.push(MODEL_STALE);
+    if (modelSuperseded) reasons.push(MODEL_SUPERSEDED);
+  }
   return {
     ...summarize(reasons),
-    // 模型跟着任务一起标过期，但产物本身一个字节都不动。
-    modelStale: reasons.length > 0 && Boolean(task?.modelJobId)
+    // 产物跟着任务一起标过期，但文件本身一个字节都不动。
+    modelStale: reasons.length > 0 && Boolean(task?.modelJobId || task?.patternJobId)
+  };
+}
+
+/**
+ * 模型部件的失效判定。逐件独立：改一个部件不该牵连同一份模型里的其他部件。
+ * 与部件任务同一套规则——按内容签名比对，而不是按计划修订号。
+ */
+export function modelPartInvalidation(part, {
+  assetPartPlanRevision = null,
+  confirmedPartPlanRevision = null,
+  partPlanStale = false,
+  currentPart = null,
+  sourcePart = null
+} = {}) {
+  const reasons = [];
+  if (confirmedPartPlanRevision !== null && assetPartPlanRevision !== confirmedPartPlanRevision) {
+    if (currentPart === null) reasons.push(PART_REMOVED);
+    else if (partSignature(currentPart) !== partSignature(sourcePart)) reasons.push(PART_PLAN_CHANGED);
+  }
+  if (partPlanStale) reasons.push(PART_PLAN_STALE);
+  return summarize(reasons);
+}
+
+/**
+ * 项目级阶段状态，读时推导。
+ *
+ * B-11 把实体级失效改成了推导，但 downstreamState 的 partPlan 与 models
+ * 还留着 Phase A 的粗粒度规则——两套真相并存。这里收口成一套。
+ *
+ * 规则的底线是：从未产出过的阶段是 not-started，不是 stale。
+ * 界面不能对尚未发生的事做任何表述。
+ */
+export function deriveDownstreamState({
+  hasDesignDraft = false,
+  confirmedDesignRevision = null,
+  activeDesignRevision = null,
+  partPlan = null,
+  partPlanStale = false,
+  modelParts = [],
+  patternTasks = []
+} = {}) {
+  const concept = !hasDesignDraft
+    ? "not-started"
+    : confirmedDesignRevision === null
+      ? "in-progress"
+      : confirmedDesignRevision === activeDesignRevision
+        ? "ready"
+        : "stale";
+
+  const planStage = !partPlan
+    ? "not-started"
+    : partPlan.status !== "confirmed"
+      ? "in-progress"
+      : partPlanStale
+        ? "stale"
+        : "ready";
+
+  const models = modelParts.length === 0
+    ? "not-started"
+    : modelParts.some((part) => part.stale)
+      ? "stale"
+      // 还有部件没就绪就不能说已完成——"部分就绪"不是"就绪"。
+      : modelParts.every((part) => part.ready)
+        ? "ready"
+        : "in-progress";
+
+  const patterns = patternTasks.length === 0
+    ? "not-started"
+    : patternTasks.some((task) => task.stale)
+      ? "stale"
+      : patternTasks.every((task) => task.status === "succeeded")
+        ? "ready"
+        // 失败的部件还能重来，整个阶段说成已过期会让用户以为要从头再来。
+        : "in-progress";
+
+  return {
+    concept,
+    partPlan: planStage,
+    models,
+    patterns,
+    // 装配与 BOM 是 Phase D 的范围，本阶段永远没有产出。
+    assembly: "not-started",
+    bom: "not-started"
   };
 }

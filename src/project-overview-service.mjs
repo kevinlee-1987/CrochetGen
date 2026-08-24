@@ -1,0 +1,120 @@
+// 项目级状态总览（C-11）：把 V2-FR-12 的版本链摆成一份可读的东西。
+//
+// 设计版本 → 概念版本 → 部件方案 → 模型版本 → 图解版本。
+// 装配与 BOM 是 Phase D 的范围，这里如实留空而不是显示成"未开始的下一步"。
+//
+// 全部读时推导，一个字节都不落盘。downstreamState 也在这里收口：
+// B-11 把实体级失效改成了推导，但项目级阶段还留着 Phase A 的粗粒度规则，
+// 两套真相并存。现在只剩一套。
+
+import {
+  conceptAssetInvalidation,
+  deriveDownstreamState,
+  selectedConceptAssetId
+} from "./invalidation.mjs";
+
+export function createProjectOverviewService({
+  projectStore,
+  conceptStore,
+  partPlanService,
+  modelAssetService,
+  partTaskService
+}) {
+  if (!projectStore) throw new TypeError("projectStore is required");
+
+  return {
+    async getOverview(projectId) {
+      const project = await projectStore.readProject(projectId);
+
+      const assets = await conceptStore.listAssets(projectId).catch(() => ({ items: [] }));
+      const selectedConcept = selectedConceptAssetId(assets.items, {
+        designRevision: project.confirmedDesignRevision
+      });
+      // 仓储层给的是原始资产，没有推导字段。用同一个纯函数就地算，
+      // 保证这里和概念图工作区看到的是同一个结论。
+      const conceptStale = assets.items.some((asset) => asset.status === "selected"
+        && conceptAssetInvalidation(asset, {
+          activeDesignRevision: project.activeDesignRevision
+        }).stale);
+
+      const partPlan = await partPlanService.getLatest(projectId).catch(() => null);
+      const confirmedPlan = await partPlanService.getLatestConfirmed(projectId).catch(() => null);
+      const models = await modelAssetService.listAssets(projectId).catch(() => ({ items: [] }));
+      const tasks = await partTaskService.listTasks(projectId).catch(() => ({ items: [] }));
+
+      // 逐件展开模型：阶段状态要按每个部件推导，而不是看有没有上传过。
+      const modelParts = models.items.flatMap((asset) => asset.parts.map((part) => ({
+        assetId: asset.id,
+        originalName: asset.originalName,
+        objectName: part.objectName,
+        partId: part.partId,
+        gateOutcome: part.gate?.outcome ?? null,
+        confirmed: asset.confirmedAt !== null,
+        ready: asset.readyForPattern && part.gate?.outcome === "generatable",
+        stale: Boolean(part.invalidation?.stale),
+        reasons: part.invalidation?.messages ?? []
+      })));
+
+      const patternTasks = tasks.items
+        .filter((task) => task.patternJobId || task.modelJobId)
+        .map((task) => ({
+          taskId: task.id,
+          partId: task.partId,
+          status: task.status,
+          patternJobId: task.patternJobId ?? null,
+          modelJobId: task.modelJobId ?? null,
+          stale: Boolean(task.invalidation?.stale),
+          reasons: task.invalidation?.messages ?? []
+        }));
+
+      return {
+        // 完整版本链，从上到下。每一环都指明它是照着上一环的哪一版做的。
+        chain: {
+          design: {
+            activeRevision: project.activeDesignRevision,
+            confirmedRevision: project.confirmedDesignRevision,
+            status: project.status
+          },
+          concept: {
+            selectedAssetId: selectedConcept,
+            designRevision: project.confirmedDesignRevision,
+            total: assets.total ?? assets.items.length,
+            stale: conceptStale
+          },
+          partPlan: partPlan
+            ? {
+              revision: partPlan.revision,
+              status: partPlan.status,
+              designRevision: partPlan.designRevision,
+              conceptAssetId: partPlan.conceptAssetId ?? null,
+              stale: Boolean(partPlan.invalidation?.stale),
+              reasons: partPlan.invalidation?.messages ?? []
+            }
+            : null,
+          models: {
+            total: modelParts.length,
+            ready: modelParts.filter((part) => part.ready && !part.stale).length,
+            stale: modelParts.filter((part) => part.stale).length,
+            items: modelParts
+          },
+          patterns: {
+            total: patternTasks.length,
+            succeeded: patternTasks.filter((task) => task.status === "succeeded").length,
+            failed: patternTasks.filter((task) => task.status === "failed").length,
+            stale: patternTasks.filter((task) => task.stale).length,
+            items: patternTasks
+          }
+        },
+        downstreamState: deriveDownstreamState({
+          hasDesignDraft: project.activeDesignRevision !== null,
+          confirmedDesignRevision: project.confirmedDesignRevision,
+          activeDesignRevision: project.activeDesignRevision,
+          partPlan,
+          partPlanStale: Boolean(confirmedPlan?.invalidation?.stale),
+          modelParts,
+          patternTasks
+        })
+      };
+    }
+  };
+}

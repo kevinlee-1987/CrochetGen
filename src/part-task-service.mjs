@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { buildPartTask, canTransition, deriveIdempotencyKey, validatePartTask } from "./part-task.mjs";
-import { partTaskInvalidation } from "./invalidation.mjs";
+import { modelPartInvalidation, partTaskInvalidation } from "./invalidation.mjs";
 import { isReadyForPattern } from "./model-asset.mjs";
 
 export class PartTaskServiceError extends Error {
@@ -70,16 +70,48 @@ export function createPartTaskService({
       return planCache.get(revision);
     };
 
+    // 走标准化那条路的任务还要看它绑的那个模型部件现在怎么样了。
+    // 只读一次已确认资产列表，逐个任务查表。
+    const confirmedAssets = modelAssetStore
+      ? (await modelAssetStore.listAssets(projectId).catch(() => ({ items: [] })))
+        .items.filter((asset) => asset.confirmedAt !== null)
+      : [];
+
     const annotated = [];
     for (const task of tasks) {
       const sourcePlan = await readPlan(task.partPlanRevision);
+      const boundAsset = confirmedAssets.find((asset) => asset.id === task.modelAssetId) ?? null;
+      const boundPart = boundAsset?.parts?.find(
+        (part) => part.objectName === task.modelPartObjectName
+      ) ?? null;
+      // 仓储层给的是原始资产，没有推导字段，所以这里用同一个纯函数就地算，
+      // 而不是绕回模型服务——两处结论必须出自同一套规则。
+      const boundPartStale = boundPart && boundAsset
+        ? modelPartInvalidation(boundPart, {
+          assetPartPlanRevision: boundAsset.partPlanRevision,
+          confirmedPartPlanRevision: confirmed?.revision ?? null,
+          partPlanStale: Boolean(confirmed?.invalidation?.stale),
+          currentPart: currentParts.get(boundPart.partId) ?? null,
+          sourcePart: (await readPlan(boundAsset.partPlanRevision))?.parts
+            ?.find((part) => part.id === boundPart.partId) ?? null
+        }).stale
+        : false;
+      // 同一部件出现了更新的已确认模型，说明这份图解是照旧模型生成的。
+      const newerAsset = task.modelAssetId
+        ? confirmedAssets.some((asset) => asset.id !== task.modelAssetId
+          && asset.parts.some((part) => part.partId === task.partId)
+          && Date.parse(asset.confirmedAt) > Date.parse(boundAsset?.confirmedAt ?? 0))
+        : false;
+
       annotated.push({
         ...task,
         invalidation: partTaskInvalidation(task, {
           confirmedPartPlanRevision: confirmed?.revision ?? null,
           partPlanStale: Boolean(confirmed?.invalidation?.stale),
           currentPart: currentParts.get(task.partId) ?? null,
-          sourcePart: sourcePlan?.parts?.find((part) => part.id === task.partId) ?? null
+          sourcePart: sourcePlan?.parts?.find((part) => part.id === task.partId) ?? null,
+          modelPartStale: boundPartStale,
+          modelSuperseded: newerAsset
         })
       });
     }

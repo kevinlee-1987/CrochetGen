@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { GltfImportError, parseGltf } from "./gltf-import.mjs";
 import { gatePart } from "./model-gate.mjs";
 import { SOURCE_UNITS, isReadyForPattern } from "./model-asset.mjs";
+import { modelPartInvalidation } from "./invalidation.mjs";
 import { ModelAssetStoreError, sniffModelFormat } from "./model-asset-store.mjs";
 import { ModelNormalizeError, normalizeModel } from "./model-normalizer.mjs";
 import { assignPartManually, extractSemantics } from "./model-semantics.mjs";
@@ -113,6 +114,37 @@ export function createModelAssetService({
     readyForPattern: asset.parts.every((part) => isReadyForPattern(asset, part.objectName))
   });
 
+  /**
+   * 给每个部件挂上失效判定。逐件独立：改一个部件不牵连同一份模型里的其他部件。
+   * 和 B-11 一样是读时推导，不落盘。
+   */
+  const decorateWithInvalidation = async (projectId, asset) => {
+    const confirmed = await partPlanService.getLatestConfirmed(projectId).catch(() => null);
+    const sourcePlan = await partPlanService
+      .getRevision(projectId, asset.partPlanRevision)
+      .catch(() => null);
+    const currentParts = new Map((confirmed?.parts ?? []).map((part) => [part.id, part]));
+    const sourceParts = new Map((sourcePlan?.parts ?? []).map((part) => [part.id, part]));
+
+    const parts = asset.parts.map((part) => ({
+      ...part,
+      invalidation: modelPartInvalidation(part, {
+        assetPartPlanRevision: asset.partPlanRevision,
+        confirmedPartPlanRevision: confirmed?.revision ?? null,
+        partPlanStale: Boolean(confirmed?.invalidation?.stale),
+        currentPart: currentParts.get(part.partId) ?? null,
+        sourcePart: sourceParts.get(part.partId) ?? null
+      })
+    }));
+    const decorated = decorate({ ...asset, parts });
+    return {
+      ...decorated,
+      // 任何一个部件过期，整份资产就不再可整体信任。
+      stale: parts.some((part) => part.invalidation.stale),
+      readyForPattern: decorated.readyForPattern && !parts.some((part) => part.invalidation.stale)
+    };
+  };
+
   const rebuildNormalization = async (projectId, asset) => {
     const original = await store.readOriginal(projectId, asset.id);
     const document = parseGltf(original, { fileName: `x.${asset.originalFormat}` });
@@ -216,21 +248,26 @@ export function createModelAssetService({
 
     async listAssets(projectId) {
       await projectStore.readProject(projectId);
+      let listed;
       try {
-        const listed = await store.listAssets(projectId);
-        return { ...listed, items: listed.items.map(decorate) };
+        listed = await store.listAssets(projectId);
       } catch (error) {
         return rethrowStoreError(error);
       }
+      const items = [];
+      for (const asset of listed.items) items.push(await decorateWithInvalidation(projectId, asset));
+      return { ...listed, items };
     },
 
     async getAsset(projectId, assetId) {
       await projectStore.readProject(projectId);
+      let asset;
       try {
-        return decorate(await store.readAsset(projectId, assetId));
+        asset = await store.readAsset(projectId, assetId);
       } catch (error) {
         return rethrowStoreError(error);
       }
+      return decorateWithInvalidation(projectId, asset);
     },
 
     async getOriginal(projectId, assetId) {

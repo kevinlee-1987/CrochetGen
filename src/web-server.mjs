@@ -19,6 +19,7 @@ import { createPartPlanService } from "./part-plan-service.mjs";
 import { createPartTaskService } from "./part-task-service.mjs";
 import { createModelAssetStore } from "./model-asset-store.mjs";
 import { createModelAssetService } from "./model-asset-service.mjs";
+import { createProjectOverviewService } from "./project-overview-service.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -1584,6 +1585,13 @@ export function createCrochetGenServer({
     projectStore: creativeProjectStore,
     partPlanService
   });
+  const projectOverviewService = createProjectOverviewService({
+    projectStore: creativeProjectStore,
+    conceptStore: conceptAssetStore,
+    partPlanService,
+    modelAssetService,
+    partTaskService
+  });
   const conceptAssetService = createConceptAssetService({
     store: conceptAssetStore,
     projectStore: creativeProjectStore,
@@ -1760,6 +1768,18 @@ export function createCrochetGenServer({
         }
         return;
       }
+      const overviewMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/overview$/
+      );
+      if (request.method === "GET" && overviewMatch) {
+        try {
+          sendJson(response, 200, await projectOverviewService.getOverview(overviewMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
       const modelComparisonMatch = url.pathname.match(
         /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/comparison$/
       );
