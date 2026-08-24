@@ -1923,6 +1923,37 @@ export function createCrochetGenServer({
         return;
       }
 
+      const partTaskBatchSyncMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/patterns\/sync$/
+      );
+      if (request.method === "POST" && partTaskBatchSyncMatch) {
+        try {
+          sendJson(response, 200, await partTaskService.syncPatternBatch(partTaskBatchSyncMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const partTaskBatchMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/patterns$/
+      );
+      if (request.method === "POST" && partTaskBatchMatch) {
+        try {
+          const input = await parseJsonBody(request, {
+            label: "pattern batch",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 202, await partTaskService.submitPatternBatch(
+            partTaskBatchMatch[1],
+            input ?? {}
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
       const partTaskPatternSyncMatch = url.pathname.match(
         /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/pattern\/sync$/
       );
