@@ -198,7 +198,7 @@ function bomRevision(overrides = {}) {
       partPlanRevision: 6,
       patterns: [{ partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64) }],
       materialProfiles: [{ id: "11111111-1111-4111-8111-111111111111", revision: 2 }],
-      paletteRevision: 3
+      paletteRevision: 3, coefficientsSha256: "c".repeat(64)
     },
     items: [bomItem()],
     confidence: "D",
@@ -372,4 +372,20 @@ test("发布的 Schema 与运行时校验器保持一致", async () => {
   const accepted = Object.keys(bomRevision());
   assert.deepEqual([...schema.required].sort(), accepted.sort());
   assert.deepEqual(Object.keys(schema.properties).sort(), accepted.sort());
+});
+
+test("锁定输入必须带系数表指纹——少了它「这份 BOM 是拿哪套系数算的」答不出来", () => {
+  const base = bomRevision();
+  const { coefficientsSha256, ...withoutHash } = base.lockedInputs;
+  const missing = validateBomRevision({ ...base, lockedInputs: withoutHash });
+  assert.equal(missing.ok, false);
+  assert.ok(missing.errors.some((error) => (
+    error.path === "lockedInputs.coefficientsSha256" && error.code === "INVALID_HASH"
+  )), JSON.stringify(missing.errors));
+
+  const short = validateBomRevision({
+    ...base,
+    lockedInputs: { ...base.lockedInputs, coefficientsSha256: "abc" }
+  });
+  assert.equal(short.ok, false);
 });

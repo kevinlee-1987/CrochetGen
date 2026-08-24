@@ -77,10 +77,11 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "partPlanRevision",
-        "patterns",
+        "coefficientsSha256",
         "materialProfiles",
-        "paletteRevision"
+        "paletteRevision",
+        "partPlanRevision",
+        "patterns"
       ],
       "properties": {
         "partPlanRevision": {
@@ -141,6 +142,11 @@
         "paletteRevision": {
           "type": "integer",
           "minimum": 1
+        },
+        "coefficientsSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Content fingerprint of the coefficient table this BOM was computed from. Adopting a calibration suggestion fills in values without changing bomFormulaVersion, so the version number alone cannot detect it."
         }
       }
     },

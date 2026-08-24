@@ -28,7 +28,7 @@ function bomRevision(overrides = {}) {
         patternSha256: "a".repeat(64)
       }],
       materialProfiles: [{ id: "33333333-3333-4333-8333-333333333333", revision: 2 }],
-      paletteRevision: 3
+      paletteRevision: 3, coefficientsSha256: "c".repeat(64)
     },
     items: [{
       kind: "yarn",

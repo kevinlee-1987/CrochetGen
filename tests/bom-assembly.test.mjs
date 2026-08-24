@@ -14,7 +14,7 @@ const LOCKED_INPUTS = {
   partPlanRevision: 6,
   patterns: [{ partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64) }],
   materialProfiles: [{ id: "11111111-1111-4111-8111-111111111111", revision: 2 }],
-  paletteRevision: 3
+  paletteRevision: 3, coefficientsSha256: "c".repeat(64)
 };
 
 const yarnItem = (overrides = {}) => ({

@@ -40,6 +40,7 @@ export function buildProjectPackage({
   assemblyStale = false,
   bom = null,
   bomStale = false,
+  bomCoefficientsNotice = null,
   bomMissingSummary = [],
   bomNotes = [],
   generatedAt
@@ -118,6 +119,12 @@ export function buildProjectPackage({
       "blocking",
       `这些设计色还没有绑定到具体线材：${unmappedColors.join("、")}。`
     ));
+  }
+
+  // 系数表变过之后，这份包里的数是「按旧系数算的」。它不拦路——旧数字仍然自洽——
+  // 但拿到包的人有权知道现在重算一次可能得到不同的结果。
+  if (bom && bomCoefficientsNotice) {
+    gaps.push(missing("bom", "advisory", bomCoefficientsNotice));
   }
 
   for (const note of bomNotes) {

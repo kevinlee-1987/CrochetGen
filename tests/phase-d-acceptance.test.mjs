@@ -175,7 +175,7 @@ test("8.1-11：系数表升版后既有 BOM 标为按旧公式计算，且不被
     bomFormulaVersion: "1.0.0",
     lockedInputs: {
       partPlanRevision: 6,
-      paletteRevision: 3,
+      paletteRevision: 3, coefficientsSha256: "c".repeat(64),
       materialProfiles: [],
       patterns: [{ partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64) }]
     }
@@ -245,7 +245,7 @@ test("门槛：免责声明不能代替空值——D 级条目一律不许带数
       bomFormulaVersion: "1.0.0",
       lockedInputs: {
         partPlanRevision: 6,
-        paletteRevision: 3,
+        paletteRevision: 3, coefficientsSha256: "c".repeat(64),
         materialProfiles: [],
         patterns: [{ partId: "body", jobId: "44444444-4444-4444-8444-444444444444", patternSha256: "a".repeat(64) }]
       },

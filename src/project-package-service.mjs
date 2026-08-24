@@ -112,6 +112,7 @@ export function createProjectPackageService({
       assemblyStale: Boolean(assemblyReport?.invalidation?.stale),
       bom: bomReport?.bom ?? null,
       bomStale: Boolean(bomReport?.invalidation?.stale),
+      bomCoefficientsNotice: bomReport?.invalidation?.coefficientsNotice ?? null,
       bomMissingSummary: bomReport?.missingSummary ?? [],
       bomNotes: bomReport?.notes ?? [],
       generatedAt: now()

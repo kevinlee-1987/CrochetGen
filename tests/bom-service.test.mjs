@@ -151,7 +151,8 @@ async function withService(overrides = {}, run) {
     readMaterialProfile: async (id) => (id === PROFILE_ID ? (overrides.profile ?? PROFILE) : null),
     readPatternJob: async (jobId) => jobs[jobId] ?? null,
     readPartStl: async () => overrides.stl ?? null,
-    loadTable: async () => overrides.table ?? PLACEHOLDER_TABLE,
+    // 用一个可变的引用：算完 BOM 之后换一份表，就是「人采纳了一条校准建议」的样子。
+    loadTable: async () => overrides.tableRef?.current ?? overrides.table ?? PLACEHOLDER_TABLE,
     newId: () => "22222222-2222-4222-8222-222222222222",
     now: () => "2026-08-24T10:00:00.000Z"
   });
@@ -349,5 +350,68 @@ test("缺失清单是从落盘条目重新推导的，不是存下来的", async
     const computed = await service.computeBom(PROJECT_ID);
     const reread = await service.getLatest(PROJECT_ID);
     assert.deepEqual(reread.missingSummary, computed.missingSummary);
+  });
+});
+
+// ---- E-06：采纳一条校准建议之后 ----
+
+test("人把系数填进表里之后，既有 BOM 报出「可以重算了」，但不被自动重写", async () => {
+  const tableRef = { current: PLACEHOLDER_TABLE };
+  await withService({ tableRef }, async ({ service, store }) => {
+    const first = await service.computeBom(PROJECT_ID);
+    assert.equal(first.bom.confidence, "D");
+    assert.equal((await service.getLatest(PROJECT_ID)).invalidation.coefficientsChanged, false);
+
+    // 采纳建议＝在 configs 里填上 value 与 source。公式版本一个字都没改。
+    tableRef.current = {
+      ...PLACEHOLDER_TABLE,
+      coefficients: {
+        ...PLACEHOLDER_TABLE.coefficients,
+        sc: {
+          value: 0.018,
+          unit: PLACEHOLDER_TABLE.coefficients.sc.unit,
+          source: { kind: "measured-swatch", reference: "2026-09 标准样片", sampleCount: 3 }
+        }
+      }
+    };
+
+    const latest = await service.getLatest(PROJECT_ID);
+    assert.equal(latest.invalidation.coefficientsChanged, true, "公式版本号看不见这件事，指纹能看见");
+    assert.equal(latest.invalidation.recomputedFormula, false, "公式版本确实没变");
+    assert.equal(latest.invalidation.stale, false, "不是失效——旧 BOM 是当时那套系数下的事实");
+    assert.match(latest.invalidation.coefficientsNotice, /新修订/);
+
+    // 旧修订一个字段都没动。
+    const stored = await store.readBomRevision(PROJECT_ID, 1);
+    assert.deepEqual(stored, first.bom);
+  });
+});
+
+test("重算之后写成新修订，且锁下的是新那份系数表的指纹", async () => {
+  const tableRef = { current: PLACEHOLDER_TABLE };
+  await withService({ tableRef }, async ({ service, store }) => {
+    const first = await service.computeBom(PROJECT_ID);
+    tableRef.current = {
+      ...PLACEHOLDER_TABLE,
+      coefficients: {
+        ...PLACEHOLDER_TABLE.coefficients,
+        sc: {
+          value: 0.018,
+          unit: PLACEHOLDER_TABLE.coefficients.sc.unit,
+          source: { kind: "measured-swatch", reference: "2026-09 标准样片", sampleCount: 3 }
+        }
+      }
+    };
+
+    const second = await service.computeBom(PROJECT_ID);
+    assert.equal(second.bom.revision, 2);
+    assert.notEqual(
+      second.bom.lockedInputs.coefficientsSha256,
+      first.bom.lockedInputs.coefficientsSha256,
+      "新修订锁的是新那份表"
+    );
+    assert.deepEqual(await store.listBomRevisions(PROJECT_ID), [1, 2]);
+    // 重算完之后就对得上了。
+    assert.equal((await service.getLatest(PROJECT_ID)).invalidation.coefficientsChanged, false);
   });
 });

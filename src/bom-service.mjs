@@ -15,6 +15,7 @@
 // 存一份就会有两份真相，和 invalidation、readyForPattern 同一条纪律。
 
 import { assembleBom } from "./bom-assembly.mjs";
+import { coefficientTableSha256 } from "./bom-coefficients.mjs";
 import { bomInvalidation } from "./invalidation.mjs";
 import { summariseStitches } from "./stitch-usage.mjs";
 import { computeNotionItems, computeStuffingItem } from "./stuffing-usage.mjs";
@@ -219,7 +220,8 @@ export function createBomService({
         .map((profile) => ({ id: profile.id, revision: profile.revision }))
         .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
       patterns,
-      bomFormulaVersion: table?.bomFormulaVersion ?? null
+      bomFormulaVersion: table?.bomFormulaVersion ?? null,
+      coefficientsSha256: table ? coefficientTableSha256(table) : null
     };
   };
 
@@ -311,7 +313,8 @@ export function createBomService({
           materialProfiles: [...profilesById.values()]
             .map((profile) => ({ id: profile.id, revision: profile.revision }))
             .sort((left, right) => (left.id < right.id ? -1 : 1)),
-          paletteRevision: palette.revision
+          paletteRevision: palette.revision,
+          coefficientsSha256: coefficientTableSha256(table)
         },
         yarnItems,
         stuffingItem,

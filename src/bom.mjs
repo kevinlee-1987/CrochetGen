@@ -83,7 +83,10 @@ const LOCKED_INPUT_FIELDS = new Set([
   "partPlanRevision",
   "patterns",
   "materialProfiles",
-  "paletteRevision"
+  "paletteRevision",
+  // 采纳一条校准建议是「填数据」而不是「改公式版本」，所以公式版本号看不见它。
+  // 锁下系数表的内容指纹，「这份 BOM 是拿哪一套系数算的」才真的答得出来。
+  "coefficientsSha256"
 ]);
 const LOCKED_PATTERN_FIELDS = new Set(["partId", "jobId", "patternSha256"]);
 const LOCKED_PROFILE_FIELDS = new Set(["id", "revision"]);
@@ -504,6 +507,15 @@ function validateLockedInputsInto(lockedInputs, addError) {
         addError(`${patternAt}.patternSha256`, "INVALID_HASH", "图解哈希必须是 64 位十六进制 SHA-256。");
       }
     });
+  }
+
+  if (typeof lockedInputs.coefficientsSha256 !== "string"
+    || !SHA256_PATTERN.test(lockedInputs.coefficientsSha256)) {
+    addError(
+      `${at}.coefficientsSha256`,
+      "INVALID_HASH",
+      "必须锁下系数表的内容指纹，否则「这份 BOM 是拿哪一套系数算的」答不出来。"
+    );
   }
 
   if (!Array.isArray(lockedInputs.materialProfiles)) {

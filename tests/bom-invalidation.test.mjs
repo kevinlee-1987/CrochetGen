@@ -16,7 +16,7 @@ const LOCKED = {
     { partId: "head", jobId: "55555555-5555-4555-8555-555555555555", patternSha256: "b".repeat(64) }
   ],
   materialProfiles: [{ id: "33333333-3333-4333-8333-333333333333", revision: 2 }],
-  paletteRevision: 3
+  paletteRevision: 3, coefficientsSha256: "c".repeat(64)
 };
 
 const CURRENT = {
@@ -26,7 +26,7 @@ const CURRENT = {
     { partId: "head", jobId: "55555555-5555-4555-8555-555555555555", patternSha256: "b".repeat(64) }
   ],
   materialProfiles: [{ id: "33333333-3333-4333-8333-333333333333", revision: 2 }],
-  paletteRevision: 3,
+  paletteRevision: 3, coefficientsSha256: "c".repeat(64),
   bomFormulaVersion: "1.0.0"
 };
 
@@ -86,7 +86,7 @@ test("部件被移除或新增时 BOM 过期", () => {
 });
 
 test("调色板映射改动使 BOM 过期", () => {
-  const result = bomInvalidation(bom(), { ...CURRENT, paletteRevision: 4 });
+  const result = bomInvalidation(bom(), { ...CURRENT, paletteRevision: 4, coefficientsSha256: "c".repeat(64), });
   assert.equal(result.stale, true);
   assert.deepEqual(result.reasons, ["PALETTE_CHANGED"]);
 });
@@ -118,7 +118,7 @@ test("系数表升版不算过期，但要标明这份是按旧公式算的", ()
 test("多项同时对不上时全部列出来，不只报第一条", () => {
   const result = bomInvalidation(bom(), {
     ...CURRENT,
-    paletteRevision: 4,
+    paletteRevision: 4, coefficientsSha256: "c".repeat(64),
     partPlanRevision: 8
   });
   assert.equal(result.stale, true);
@@ -179,4 +179,46 @@ test("装配阶段仍然是未开始——它不在 Phase D 的交付里", () =>
     bomStale: false
   });
   assert.equal(state.assembly, "not-started");
+});
+
+// ---- E-06：采纳建议是「填数据」，公式版本号看不见它 ----
+
+test("系数表内容变了要说出来——这正是采纳一条校准建议之后的样子", () => {
+  // 人把 sc.value 与 sc.source 填进 configs 之后，bomFormulaVersion 仍是 1.0.0。
+  // 只比对公式版本的话，一份本来能重算出克数的 D 级 BOM 会一直显示成「没问题」。
+  const result = bomInvalidation(bom(), {
+    ...CURRENT,
+    coefficientsSha256: "d".repeat(64)
+  });
+  assert.equal(result.coefficientsChanged, true);
+  assert.match(result.coefficientsNotice, /系数/);
+  assert.match(result.coefficientsNotice, /新修订/);
+  // 和公式升版同一条道理：不是失效。旧 BOM 是当时那套系数下的事实。
+  assert.equal(result.stale, false);
+  assert.deepEqual(result.reasons, []);
+});
+
+test("系数表没变时不报——重新保存一次文件但一个数都没改，不该惊动所有 BOM", () => {
+  const result = bomInvalidation(bom(), CURRENT);
+  assert.equal(result.coefficientsChanged, false);
+  assert.equal(result.coefficientsNotice, null);
+});
+
+test("公式升版与系数改动各说各的——用户要做的动作不同", () => {
+  const result = bomInvalidation(bom(), {
+    ...CURRENT,
+    bomFormulaVersion: "1.1.0",
+    coefficientsSha256: "d".repeat(64)
+  });
+  // 公式变了意味着算法可能不同；系数被填上值意味着现在算得出数值了。
+  assert.equal(result.recomputedFormula, true);
+  assert.equal(result.coefficientsChanged, true);
+  assert.notEqual(result.formulaNotice, result.coefficientsNotice);
+});
+
+test("没有 BOM 时两个通知都是空的", () => {
+  const result = bomInvalidation(null, CURRENT);
+  assert.equal(result.coefficientsChanged, false);
+  assert.equal(result.coefficientsNotice, null);
+  assert.equal(result.recomputedFormula, false);
 });

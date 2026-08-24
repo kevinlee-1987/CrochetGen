@@ -222,7 +222,15 @@ export function assemblyInvalidation(assembly, current = {}) {
  * 自动重写它等于抹掉历史；标明「按旧公式算的」，由用户决定要不要重算。
  */
 export function bomInvalidation(bom, current = {}) {
-  if (!bom) return { ...summarize([]), recomputedFormula: false, formulaNotice: null };
+  if (!bom) {
+    return {
+      ...summarize([]),
+      recomputedFormula: false,
+      formulaNotice: null,
+      coefficientsChanged: false,
+      coefficientsNotice: null
+    };
+  }
 
   const locked = bom.lockedInputs ?? {};
   const reasons = [];
@@ -244,6 +252,13 @@ export function bomInvalidation(bom, current = {}) {
   const formulaChanged = current.bomFormulaVersion !== undefined
     && current.bomFormulaVersion !== bom.bomFormulaVersion;
 
+  // 系数表变了和公式版本变了是两件事，用户要做的动作也不同：
+  // 公式版本变了意味着算法可能不同；系数被填上值意味着**现在算得出数值了**。
+  // 两者都不是失效——旧 BOM 是当时那套系数下的事实，自动重写它等于抹掉历史。
+  const coefficientsChanged = current.coefficientsSha256 !== undefined
+    && locked.coefficientsSha256 !== undefined
+    && current.coefficientsSha256 !== locked.coefficientsSha256;
+
   const summarized = summarize(reasons);
   return {
     ...summarized,
@@ -256,6 +271,11 @@ export function bomInvalidation(bom, current = {}) {
     formulaNotice: formulaChanged
       ? `这份 BOM 是按公式版本 ${bom.bomFormulaVersion} 算的，当前是 ${current.bomFormulaVersion}。`
         + "旧结果不会被自动重写；要用新公式请重新计算。"
+      : null,
+    coefficientsChanged,
+    coefficientsNotice: coefficientsChanged
+      ? "算这份 BOM 时用的那套系数已经改过了（例如有人采纳了一条校准建议）。"
+        + "旧结果不会被自动重写；重新计算会产出一份新修订。"
       : null
   };
 }

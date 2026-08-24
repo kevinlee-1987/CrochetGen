@@ -4,11 +4,12 @@
 // 把它单独拎出来，是为了让 ADR-005 的那条规则只有一个实现——
 // 一旦「无来源即降级」散落在各处，早晚会有一处忘了判，而那一处会给出一个看起来正常的数字。
 
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { confidenceForSources, isUsableSource, validateCoefficientTable } from "./bom.mjs";
+import { COEFFICIENT_KEYS, confidenceForSources, isUsableSource, validateCoefficientTable } from "./bom.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -81,6 +82,37 @@ export async function loadCoefficientTable(source = PLACEHOLDER_TABLE_PATH) {
     );
   }
   return validation.value;
+}
+
+/**
+ * 系数表的内容指纹。
+ *
+ * 存在的理由是一个具体的洞：**采纳一条校准建议是「填数据」，不是「改公式版本」**。
+ * 人把 `sc.value` 与 `sc.source` 填进 `configs/bom-coefficients-v1.json` 之后，
+ * `bomFormulaVersion` 仍然是 1.0.0——于是仅比对公式版本的失效判定完全看不见这件事，
+ * 一份本来能重算出克数的 D 级 BOM 会一直显示成「没问题」。
+ *
+ * 只哈希**影响数值的那几部分**：系数、参考条件、填充参考、公式版本。
+ * `$comment` 与 `createdAt` 不进哈希——重新保存一次文件但一个数都没改，
+ * 不该让所有既有 BOM 都跳出来说要重算。
+ */
+export function coefficientTableSha256(table) {
+  const canonical = {
+    bomFormulaVersion: table?.bomFormulaVersion ?? null,
+    coefficients: Object.fromEntries(
+      COEFFICIENT_KEYS.map((key) => {
+        const entry = table?.coefficients?.[key] ?? null;
+        return [key, entry === null ? null : {
+          value: entry.value ?? null,
+          unit: entry.unit ?? null,
+          source: entry.source ?? null
+        }];
+      })
+    ),
+    referenceConditions: table?.referenceConditions ?? null,
+    stuffingReference: table?.stuffingReference ?? null
+  };
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 /**

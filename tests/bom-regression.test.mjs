@@ -130,7 +130,7 @@ function bomRevision(overrides = {}) {
         patternSha256: "a".repeat(64)
       }],
       materialProfiles: [{ id: "11111111-1111-4111-8111-111111111111", revision: 2 }],
-      paletteRevision: 3
+      paletteRevision: 3, coefficientsSha256: "c".repeat(64)
     },
     items: [bomItem()],
     confidence: "D",

@@ -81,7 +81,7 @@ const BOM = {
   bomFormulaVersion: "1.0.0",
   confidence: "C",
   status: "uncalibrated",
-  lockedInputs: { partPlanRevision: 6, paletteRevision: 3, patterns: [], materialProfiles: [] },
+  lockedInputs: { partPlanRevision: 6, paletteRevision: 3, coefficientsSha256: "c".repeat(64), patterns: [], materialProfiles: [] },
   items: [{
     kind: "yarn",
     paletteId: "orange",
@@ -300,4 +300,19 @@ test("README 列出每一份图解与它的件数圈数", () => {
   assert.match(text, /patterns\/body\.json/);
   assert.match(text, /20 圈/);
   assert.match(text, /置信等级 C/);
+});
+
+test("系数表变过之后包里说明「这些数是按旧系数算的」，但不拦路", () => {
+  const notice = "算这份 BOM 时用的那套系数已经改过了。";
+  const pkg = build({ bomCoefficientsNotice: notice });
+  // 旧数字仍然自洽，所以不是 blocking；但拿到包的人有权知道重算可能不同。
+  assert.equal(pkg.completeness.complete, true);
+  const gap = pkg.completeness.missing.find((entry) => entry.reason === notice);
+  assert.equal(gap.level, "advisory");
+  assert.equal(gap.area, "bom");
+});
+
+test("没有 BOM 时不挂这条说明——没有数就谈不上按旧系数算", () => {
+  const pkg = build({ bom: null, bomCoefficientsNotice: "系数改过了。" });
+  assert.ok(!pkg.completeness.missing.some((entry) => /系数改过了/.test(entry.reason)));
 });

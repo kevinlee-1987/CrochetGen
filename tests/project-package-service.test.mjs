@@ -86,7 +86,7 @@ const BOM_REPORT = {
     bomFormulaVersion: "1.0.0",
     confidence: "C",
     status: "uncalibrated",
-    lockedInputs: { partPlanRevision: 6, paletteRevision: 3, patterns: [], materialProfiles: [] },
+    lockedInputs: { partPlanRevision: 6, paletteRevision: 3, coefficientsSha256: "c".repeat(64), patterns: [], materialProfiles: [] },
     items: [{
       kind: "yarn",
       paletteId: "orange",

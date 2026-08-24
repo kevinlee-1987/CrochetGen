@@ -135,6 +135,9 @@ export function createProjectOverviewService({
               reasons: bomReport.invalidation.messages,
               // 系数表升版不是失效，是「这份是按旧公式算的」，单独说。
               formulaNotice: bomReport.invalidation.formulaNotice,
+              // 采纳一条校准建议之后走的是这一条：公式没变，但系数被填上了值，
+              // 也就是说这份 D 级 BOM 现在可能算得出克数了。
+              coefficientsNotice: bomReport.invalidation.coefficientsNotice,
               missing: bomReport.missingSummary.length
             }
             : null
