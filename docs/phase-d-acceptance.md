@@ -35,8 +35,9 @@ PRD 24.1 有两条阻断 Phase D 的领域顾问决策至今没有确认：
 | **任一系数无来源时，对应数值一律为空并标注缺失项** | 通过 | `src/bom-coefficients.mjs` 的 `assessAvailability` 是唯一实现；`tests/bom-coefficients.test.mjs`、`tests/bom-regression.test.mjs`、验收测试「免责声明不能代替空值」 |
 | 相同输入与公式版本产出逐字节相同的 BOM | 通过 | `tests/bom-store.test.mjs` 比对两份只差修订号的原文；验收测试「8.1-9」验汇总顺序无关 |
 | `npm.cmd test` 与五个烟测全部通过 | 通过 | 见第 4 节 |
-| 桌面与 390px Lighthouse accessibility 为 100 | 见第 5 节 | 需真实浏览器 |
+| 桌面与 390px Lighthouse accessibility 为 100 | 通过 | 第 5 节：四个场景实测均为 100，关键审计项确认实际执行 |
 | `package.json` 仍为零 runtime 依赖 | 通过 | 验收测试直接断言 `dependencies`/`devDependencies`/`peerDependencies` 均为空；PDF 与 ZIP 都自研 |
+| 浏览器控制台无未解释错误 | 通过 | 第 5 节：无错误无警告；首轮那条 404 已核实为遗留的浏览器状态 |
 | 全程无任何真实付费调用与第三方凭证 | 通过 | 验收测试扫描 Phase D 全部源文件，无外部地址、无疑似凭证 |
 
 ## 3. 8.1 端到端用例对照
@@ -77,14 +78,36 @@ PRD 24.1 有两条阻断 Phase D 的领域顾问决策至今没有确认：
 计算本身只在服务层用假件验过。这个脚本从一份创意开始，一路走到能下载的 ZIP，
 中途不使用任何假件。
 
-## 5. 需要真实浏览器的两条
+## 5. Lighthouse accessibility 与控制台（实测）
 
-Lighthouse accessibility 与控制台检查需要打开真实浏览器，无法在 `node --test` 里判定。
-Phase C 验收时（2026-08-24）桌面与 390×844 实测均为 100、控制台无未解释错误。
-D-11 在创意工作区新增了「完整项目包」一节（三个按钮 + 一个 `aria-live` 的缺口列表），
-沿用既有的 `part-tasks` 结构与样式，未引入新的颜色或控件类型。
-**这一节的 Lighthouse 复测尚未进行**，需在下次打开浏览器时补上；
-在补测之前，这两条按「未复测」记录，不按通过记录。
+2026-08-24 用 Chrome DevTools 实测，服务运行在 `127.0.0.1:4173`。
+
+| 场景 | 尺寸 | Accessibility | Best Practices | 失败项 |
+|---|---|---|---|---|
+| 首页（导航模式） | 桌面 | **100** | 100 | 0 |
+| 首页（导航模式） | 390×844 | **100** | 100 | 0 |
+| 部件面板 · 项目包一节可见且有内容 | 桌面 1440×900 | **100** | 100 | 0 |
+| 部件面板 · 项目包一节可见且有内容 | 390×844 | **100** | 100 | 0 |
+
+**第一轮测的不是这一节。** 首轮导航模式跑出 100 之后核对 DOM 才发现，
+`#project-package` 的祖先 `#creative-panel-parts` 在首页是 `display: none`，
+元素尺寸 0×0——那个 100 里根本没有这一节。所以后两行是重新测的：
+先建项目、打开项目、切到「部件」面板、点「检查项目包内容」，
+让缺口列表真正渲染出 `blocked` 与 `neutral` 两种行，再用 snapshot 模式测当前状态。
+
+关键审计项确认是**实际执行**的（`scoreDisplayMode: "binary"`，不是 `notApplicable`）
+并全部通过：`color-contrast`、`button-name`、`list`、`listitem`、`heading-order`、
+`label`、`aria-allowed-attr`、`aria-valid-attr-value`，移动端另加 `target-size`。
+
+键盘：三个按钮都是原生 `<button>`，启用状态下均可获得焦点；
+禁用的两个拿不到焦点是正确语义——它们此刻不能用，不该让键盘用户停在上面。
+
+控制台：**无错误、无警告**。
+
+首轮导航模式曾报过一条 `errors-in-console`（Best Practices 96），来源是
+`GET /api/jobs/<uuid>` 404。核查后确认是浏览器里遗留的 localStorage 指向了
+一个在全新数据目录下并不存在的 job；在隔离的干净浏览上下文中复测，
+四项全部 100、零失败。这不是页面缺陷。
 
 ## 6. 已知边界
 
@@ -107,8 +130,7 @@ D-11 在创意工作区新增了「完整项目包」一节（三个按钮 + 一
 
 ## 7. 结论
 
-Phase D 的 12 项任务（D-01 至 D-12）全部完成。退出门槛除「Lighthouse 复测」一条外
-逐条有依据；那一条按未复测记录，不按通过记录。
+Phase D 的 12 项任务（D-01 至 D-12）全部完成，退出门槛逐条有依据并全部通过。
 
 这一阶段最值得留下的一句话：**没有一个数字是猜出来的。**
 系数没有来源就不给数值，设计色没绑线就不估算，装配关系没填就不补，
