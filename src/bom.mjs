@@ -58,7 +58,8 @@ const COEFFICIENT_TABLE_FIELDS = new Set([
   "schemaVersion",
   "bomFormulaVersion",
   "createdAt",
-  "coefficients"
+  "coefficients",
+  "referenceConditions"
 ]);
 const COEFFICIENT_FIELDS = new Set(["value", "unit", "source"]);
 // 来源里刻意没有 confidence：置信等级是从来源推出来的结论，不是可以另行填写的字段。
@@ -210,6 +211,50 @@ function validateSourceInto(source, addError, at) {
   }
 }
 
+const REFERENCE_CONDITION_FIELDS = new Set([
+  "stitchesPer10cm",
+  "roundsPer10cm",
+  "hookSizeMm",
+  "source"
+]);
+
+/**
+ * 系数是在什么条件下测出来的。
+ * PRD 13.2 的公式里有 gauge 修正与钩针修正两项，而修正规则本身是领域决策——
+ * 不知道系数的测量条件就无从谈起。所以这里要求把条件记下来：
+ * 本次条件与它不同时，引擎如实说算不了，而不是悄悄按 1 处理。
+ */
+function validateReferenceConditionsInto(conditions, addError) {
+  if (conditions === null || conditions === undefined) return;
+  if (!isPlainObject(conditions)) {
+    addError("referenceConditions", "INVALID_REFERENCE_CONDITIONS", "测量条件必须是结构化对象或 null。");
+    return;
+  }
+  for (const field of Object.keys(conditions)) {
+    if (!REFERENCE_CONDITION_FIELDS.has(field)) {
+      addError(`referenceConditions.${field}`, "UNKNOWN_FIELD", "测量条件包含不支持的字段。");
+    }
+  }
+  for (const field of ["stitchesPer10cm", "roundsPer10cm", "hookSizeMm"]) {
+    const entry = conditions[field];
+    if (typeof entry !== "number" || !Number.isFinite(entry) || entry <= 0) {
+      addError(
+        `referenceConditions.${field}`,
+        "INVALID_REFERENCE_CONDITIONS",
+        `${field} 必须是正数——不知道系数测于什么条件，就无法判断它能否用于本次。`
+      );
+    }
+  }
+  // 条件本身也要有出处，否则它只是一句声称。
+  if (!isUsableSource(conditions.source)) {
+    validateSourceInto(
+      isPlainObject(conditions.source) ? conditions.source : {},
+      addError,
+      "referenceConditions.source"
+    );
+  }
+}
+
 export function validateCoefficientTable(input) {
   const value = normalize(input);
   const errors = [];
@@ -291,6 +336,8 @@ export function validateCoefficientTable(input) {
       );
     }
   }
+
+  validateReferenceConditionsInto(value.referenceConditions, addError);
 
   return { ok: errors.length === 0, value, errors };
 }

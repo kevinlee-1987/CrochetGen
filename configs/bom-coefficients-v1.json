@@ -3,6 +3,7 @@
   "schemaVersion": "2.0.0",
   "bomFormulaVersion": "1.0.0",
   "createdAt": "2026-08-24T00:00:00.000Z",
+  "referenceConditions": null,
   "coefficients": {
     "mr": {
       "value": null,

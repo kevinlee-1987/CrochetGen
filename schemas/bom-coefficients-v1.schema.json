@@ -65,6 +65,48 @@
     "$comment": {
       "type": "string",
       "description": "Why this table is empty. The only place a reader of the raw JSON learns that all-null is the current fact rather than an oversight."
+    },
+    "referenceConditions": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stitchesPer10cm",
+            "roundsPer10cm",
+            "hookSizeMm",
+            "source"
+          ],
+          "properties": {
+            "stitchesPer10cm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "roundsPer10cm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "hookSizeMm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "source": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/source"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "description": "The gauge and hook the coefficients were measured at. PRD 13.2 applies a gauge correction and a hook/material correction, but the correction rule itself is a domain decision that cannot be settled without knowing the measurement conditions. Null here means the engine must refuse to compute rather than silently treating the correction as 1."
     }
   },
   "$defs": {
