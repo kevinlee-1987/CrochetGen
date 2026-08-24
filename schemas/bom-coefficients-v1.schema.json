@@ -107,6 +107,41 @@
         }
       ],
       "description": "The gauge and hook the coefficients were measured at. PRD 13.2 applies a gauge correction and a hook/material correction, but the correction rule itself is a domain decision that cannot be settled without knowing the measurement conditions. Null here means the engine must refuse to compute rather than silently treating the correction as 1."
+    },
+    "stuffingReference": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stuffingLevel",
+            "source"
+          ],
+          "properties": {
+            "stuffingLevel": {
+              "enum": [
+                "light",
+                "standard",
+                "firm"
+              ]
+            },
+            "source": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/source"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "description": "The stuffing firmness the density coefficient was measured at. Light and firm differ by a lot; reusing a standard-firmness coefficient for firm stuffing needs a conversion rule that does not exist yet. Null means the engine must refuse rather than assume the levels match."
     }
   },
   "$defs": {

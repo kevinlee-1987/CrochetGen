@@ -59,7 +59,8 @@ const COEFFICIENT_TABLE_FIELDS = new Set([
   "bomFormulaVersion",
   "createdAt",
   "coefficients",
-  "referenceConditions"
+  "referenceConditions",
+  "stuffingReference"
 ]);
 const COEFFICIENT_FIELDS = new Set(["value", "unit", "source"]);
 // 来源里刻意没有 confidence：置信等级是从来源推出来的结论，不是可以另行填写的字段。
@@ -255,6 +256,41 @@ function validateReferenceConditionsInto(conditions, addError) {
   }
 }
 
+const STUFFING_LEVELS = ["light", "standard", "firm"];
+const STUFFING_REFERENCE_FIELDS = new Set(["stuffingLevel", "source"]);
+
+/**
+ * 填充密度是在什么填充程度下测出来的。
+ * 松填和紧填差的不是一点点，拿标准填的系数去算紧填需要一条换算规则，
+ * 而那条规则和 gauge 修正一样还不存在——所以这里只记条件，由引擎在不匹配时拒绝。
+ */
+function validateStuffingReferenceInto(reference, addError) {
+  if (reference === null || reference === undefined) return;
+  if (!isPlainObject(reference)) {
+    addError("stuffingReference", "INVALID_STUFFING_REFERENCE", "填充参考条件必须是结构化对象或 null。");
+    return;
+  }
+  for (const field of Object.keys(reference)) {
+    if (!STUFFING_REFERENCE_FIELDS.has(field)) {
+      addError(`stuffingReference.${field}`, "UNKNOWN_FIELD", "填充参考条件包含不支持的字段。");
+    }
+  }
+  if (!STUFFING_LEVELS.includes(reference.stuffingLevel)) {
+    addError(
+      "stuffingReference.stuffingLevel",
+      "INVALID_STUFFING_REFERENCE",
+      `填充程度必须是 ${STUFFING_LEVELS.join("、")} 之一。`
+    );
+  }
+  if (!isUsableSource(reference.source)) {
+    validateSourceInto(
+      isPlainObject(reference.source) ? reference.source : {},
+      addError,
+      "stuffingReference.source"
+    );
+  }
+}
+
 export function validateCoefficientTable(input) {
   const value = normalize(input);
   const errors = [];
@@ -338,6 +374,7 @@ export function validateCoefficientTable(input) {
   }
 
   validateReferenceConditionsInto(value.referenceConditions, addError);
+  validateStuffingReferenceInto(value.stuffingReference, addError);
 
   return { ok: errors.length === 0, value, errors };
 }
