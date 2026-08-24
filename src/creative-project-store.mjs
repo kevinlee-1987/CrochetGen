@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { validateAssemblyVersion } from "./assembly.mjs";
 import { validateBomRevision } from "./bom.mjs";
+import { validateTrialWeighing } from "./trial-weighing.mjs";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -395,6 +396,82 @@ export function createCreativeProjectStore({ dataDir }) {
         const assemblyDirectory = path.join(directory, "assembly");
         await assertSafeDirectory(assemblyDirectory);
         entries = await readdir(assemblyDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return [];
+        throw error;
+      }
+      return entries
+        .filter((entry) => entry.isFile() && /^\d{6}\.json$/.test(entry.name))
+        .map((entry) => Number(entry.name.slice(0, 6)))
+        .sort((left, right) => left - right);
+    },
+
+    async writeTrialWeighing(projectId, weighing) {
+      assertProjectId(projectId);
+      revisionFileName(weighing?.revision);
+      if (weighing?.projectId !== projectId) {
+        throw new CreativeProjectStoreError(
+          "TRIAL_WEIGHING_PROJECT_MISMATCH",
+          "trial weighing belongs to another project"
+        );
+      }
+      // 校验在写盘之前，理由和 BOM 一样，但这里还多一层：一条记错的称重
+      // 长得和记对的一模一样，落盘之后再没有任何东西能发现它。
+      const validation = validateTrialWeighing(weighing);
+      if (!validation.ok) {
+        throw new CreativeProjectStoreError(
+          "TRIAL_WEIGHING_INVALID",
+          `trial weighing failed validation: ${validation.errors.map((error) => error.path).join(", ")}`
+        );
+      }
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      const weighingDirectory = path.join(directory, "trial-weighings");
+      await mkdir(weighingDirectory, { recursive: true });
+      await assertSafeDirectory(weighingDirectory);
+      try {
+        await immutableWriteJson(
+          path.join(weighingDirectory, revisionFileName(weighing.revision)),
+          validation.value
+        );
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new CreativeProjectStoreError("TRIAL_WEIGHING_EXISTS", "trial weighing already exists", { cause: error });
+        }
+        throw error;
+      }
+      return validation.value;
+    },
+
+    async readTrialWeighing(projectId, revision) {
+      revisionFileName(revision);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const weighingDirectory = path.join(directory, "trial-weighings");
+        await assertSafeDirectory(weighingDirectory);
+        return await readJson(path.join(weighingDirectory, revisionFileName(revision)));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("TRIAL_WEIGHING_NOT_FOUND", "trial weighing does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("TRIAL_WEIGHING_CORRUPT", "trial weighing is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listTrialWeighings(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const weighingDirectory = path.join(directory, "trial-weighings");
+        await assertSafeDirectory(weighingDirectory);
+        entries = await readdir(weighingDirectory, { withFileTypes: true });
       } catch (error) {
         if (error?.code === "ENOENT") return [];
         throw error;
