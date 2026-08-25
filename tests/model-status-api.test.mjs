@@ -174,3 +174,122 @@ test("状态页脚本被当作静态资源发出去，首页也引用了它", as
     assert.match(page, /id="model-status"[^>]*aria-live="polite"/);
   });
 });
+
+// ---- 管理员才能改（只改厂商与型号，key 不在这里） ----
+
+const MULTI = { CROCHETGEN_TENANCY: "multi" };
+const PASSWORD = "correct-horse-battery";
+
+// body 只能读一次：先读成文本，再从文本解析。
+// 「断言里顺手 await response.text()、后面再 .json()」是这一组踩过的坑。
+async function readOnce(response) {
+  const text = await response.text();
+  return { status: response.status, text, body: text ? JSON.parse(text) : null };
+}
+
+const put = async (baseUrl, body, headers = {}) => readOnce(await fetch(`${baseUrl}/api/model-config`, {
+  method: "PUT",
+  headers: { "content-type": "application/json", ...headers },
+  body: JSON.stringify(body)
+}));
+
+async function login(baseUrl, username) {
+  const response = await fetch(`${baseUrl}/api/session`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password: PASSWORD })
+  });
+  assert.equal(response.status, 200, await response.text());
+  return { cookie: response.headers.getSetCookie()[0].split(";")[0] };
+}
+
+test("**不是管理员就改不了**，而且明说该怎么成为管理员", async () => {
+  const { createAuth } = await import("../src/auth.mjs");
+  await withServer({ generationEnv: MULTI }, async ({ baseUrl, dataDir }) => {
+    await createAuth({ dataDir }).createUser({ username: "bob", password: PASSWORD });
+    const bob = await login(baseUrl, "bob");
+    const refused = await put(baseUrl, { vendor: "deepseek", model: "m" }, { cookie: bob.cookie });
+    // 用 403 而不是跨 owner 那条 404 规矩：这条路由不属于任何人，
+    // 它的存在本身不是秘密，藏起来只会让人以为「这个功能不存在」。
+    assert.equal(refused.status, 403, refused.text);
+    assert.equal(refused.body.code, "ADMIN_REQUIRED");
+    assert.match(refused.body.message, /admin\.mjs grant/, "要说清怎么成为管理员");
+  });
+});
+
+test("管理员改完**当场生效**，不用重启；状态页说得出配置来自保存的那份", async () => {
+  const { createAuth } = await import("../src/auth.mjs");
+  await withServer({
+    generationEnv: { ...MULTI, DEEPSEEK_API_KEY: "sk-x" }
+  }, async ({ baseUrl, dataDir }) => {
+    await createAuth({ dataDir }).createUser({ username: "root", password: PASSWORD, role: "admin" });
+    const root = await login(baseUrl, "root");
+
+    const before = await (await fetch(`${baseUrl}/api/model-status`, { headers: { cookie: root.cookie } })).json();
+    assert.equal(before.connected, false, "改之前是内置假数据");
+    assert.equal(before.config.source, "env");
+    assert.equal(before.canEdit, true, "管理员看得到编辑入口");
+
+    const saved = await put(baseUrl, { vendor: "deepseek", model: "some-model" }, { cookie: root.cookie });
+    assert.equal(saved.status, 200, saved.text);
+    const after = saved.body;
+    // 保存的响应就是新状态：不用再问一次，也就不会看到一个中间态。
+    assert.equal(after.connected, true);
+    assert.equal(after.provider.vendor, "deepseek");
+    assert.equal(after.provider.model, "some-model");
+    assert.equal(after.config.source, "stored");
+    assert.equal(after.config.updatedBy, "root", "谁改的要留痕——改厂商会直接改变账单");
+  });
+});
+
+test("**装不出来就不保存**：缺凭证时拒绝、指名该配哪个环境变量，且配置一个字没变", async () => {
+  const { createAuth } = await import("../src/auth.mjs");
+  await withServer({ generationEnv: MULTI }, async ({ baseUrl, dataDir }) => {
+    await createAuth({ dataDir }).createUser({ username: "root", password: PASSWORD, role: "admin" });
+    const root = await login(baseUrl, "root");
+
+    const refused = await put(baseUrl, { vendor: "deepseek", model: "m" }, { cookie: root.cookie });
+    assert.equal(refused.status, 422, refused.text);
+    assert.equal(refused.body.code, "LLM_CREDENTIAL_MISSING");
+    assert.match(refused.body.message, /DEEPSEEK_API_KEY/);
+
+    // 顺序反过来的话，一次手滑能把服务改成一个坏配置，而界面已经答「保存成功」了。
+    const after = await (await fetch(`${baseUrl}/api/model-status`, { headers: { cookie: root.cookie } })).json();
+    assert.equal(after.config.source, "env", "拒绝之后不该留下任何保存痕迹");
+  });
+});
+
+test("**往这里填 key 一律被拒**，并说清它该去哪", async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // 单用户模式下这台机器只有一个人，他就是管理员。
+    const refused = await put(baseUrl, { vendor: "deepseek", model: "m", apiKey: "sk-nope" });
+    assert.equal(refused.status, 422, refused.text);
+    assert.equal(refused.body.fieldErrors[0].code, "CREDENTIAL_NOT_ACCEPTED_HERE");
+    assert.match(refused.body.fieldErrors[0].message, /环境变量/);
+  });
+});
+
+test("DELETE 退回环境变量那一份", async () => {
+  await withServer({ generationEnv: { DEEPSEEK_API_KEY: "sk-x" } }, async ({ baseUrl }) => {
+    const saved = await put(baseUrl, { vendor: "deepseek", model: "some-model" });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.body.config.source, "stored");
+
+    const cleared = await readOnce(await fetch(`${baseUrl}/api/model-config`, { method: "DELETE" }));
+    assert.equal(cleared.status, 200, cleared.text);
+    const after = cleared.body;
+    assert.equal(after.config.source, "env");
+    assert.equal(after.connected, false, "环境变量也没配厂商，就退回内置假数据");
+  });
+});
+
+test("保存下来的配置在重启之后仍然生效——改完一重启就丢了才是最气人的", async () => {
+  const { startupCreativeProvider } = await import("../src/web-server.mjs");
+  await withServer({ generationEnv: { DEEPSEEK_API_KEY: "sk-x" } }, async ({ baseUrl, dataDir }) => {
+    await put(baseUrl, { vendor: "deepseek", model: "some-model" });
+    // 模拟重启：走启动那条路径，看它选的是哪一份。
+    const provider = await startupCreativeProvider({ dataDir, env: { DEEPSEEK_API_KEY: "sk-x" } });
+    assert.equal(provider.describe().vendor, "deepseek");
+    assert.equal(provider.describe().model, "some-model");
+  });
+});

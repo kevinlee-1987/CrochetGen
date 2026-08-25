@@ -10,7 +10,7 @@
 // 但它不认识口令，也不判会话有没有过期——「过期没有」是策略，属于 auth.mjs。
 
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -275,6 +275,65 @@ export function createAuthStore({ dataDir }) {
         }
         return structuredClone(record);
       });
+    },
+
+    /**
+     * 覆盖一条**已经存在**的用户记录（改角色用）。
+     *
+     * 刻意不建索引、也不允许改名：这一条只该被用来改那些不影响身份的字段。
+     * 让它顺手支持改名，就等于让一次角色变更能悄悄把索引和记录改成不一致，
+     * 而那正是 assertUsernameBinding 在防的东西。
+     */
+    async writeUser(record) {
+      assertUserShape(record);
+      const indexed = await readUserIndex(record.username);
+      if (indexed === null) {
+        throw new AuthStoreError("USER_NOT_FOUND", "user does not exist");
+      }
+      assertIdBinding(record, indexed);
+      await atomicWriteJson(userPath(record.id), record);
+      return structuredClone(record);
+    },
+
+    /**
+     * 列出全部用户。管理 CLI 用——「有哪些人、谁是管理员」得答得出来。
+     *
+     * 返回 `{ items, diagnostics }` 而不是一个裸数组：坏掉的记录**不能静默跳过**。
+     * 这是管理视图，说不出「有一条读不出来」就等于让一个坏账号从名单里消失，
+     * 而它照样可能能登进来。形状也和仓库里其它「列全部」保持一致。
+     */
+    async listUsers() {
+      let entries;
+      try {
+        entries = await readdir(usersRoot);
+      } catch (error) {
+        if (error?.code === "ENOENT") return { items: [], diagnostics: [] };
+        throw error;
+      }
+      const items = [];
+      const diagnostics = [];
+      for (const entry of entries) {
+        if (!entry.endsWith(".json")) continue;
+        const id = entry.slice(0, -".json".length);
+        let record;
+        try {
+          record = await readJson(path.join(usersRoot, entry));
+        } catch (error) {
+          diagnostics.push({ id, code: error?.code ?? "USER_RECORD_UNREADABLE" });
+          continue;
+        }
+        // readdir 与读取之间被删了，那确实是「没有」。
+        if (record === null) continue;
+        try {
+          assertUserShape(record);
+        } catch (error) {
+          diagnostics.push({ id, code: error?.code ?? "USER_RECORD_INVALID" });
+          continue;
+        }
+        items.push(record);
+      }
+      items.sort((left, right) => left.username.localeCompare(right.username));
+      return { items, diagnostics };
     },
 
     async readUserById(userId) {

@@ -107,7 +107,10 @@ test("createUser 返回的用户对象里没有任何口令痕迹", async () => 
   await withDataDir(async (dataDir) => {
     const auth = createAuth({ dataDir, scryptParams: TEST_SCRYPT });
     const user = await auth.createUser({ username: "alice", password: PASSWORD });
-    assert.deepEqual(Object.keys(user).sort(), ["createdAt", "id", "username"]);
+    // 断言的是**精确字段集**而不是「不含 passwordHash」：白名单式的断言
+    // 会在任何人往公开形态里多塞一个字段时变红，包括他没想到会外泄的那种。
+    // 加字段是合理增长，改这一行时要问一句「这个字段真的可以给所有人看吗」。
+    assert.deepEqual(Object.keys(user).sort(), ["createdAt", "id", "isAdmin", "username"]);
     assert.doesNotMatch(JSON.stringify(user), /correct-horse|scrypt/);
   });
 });
@@ -847,5 +850,66 @@ test("「名字是别人的」和「这名字归谁不知道」在认证层也�
     assert.equal(result.authenticated, false);
     assert.equal(result.reason, "USER_INDEX_MISSING", "「不知道这名字归谁」被报成了别的坏法");
     assert.deepEqual(seen.map((event) => event.reason), ["USER_INDEX_MISSING"]);
+  });
+});
+
+// ---- 管理员 ----
+
+test("**没有 role 字段就不是管理员**——缺失时判成管理员，一次升级会把存量用户全变成管理员", async () => {
+  await withDataDir(async (dataDir) => {
+    const auth = createAuth({ dataDir, scryptParams: TEST_SCRYPT });
+    const plain = await auth.createUser({ username: "alice", password: PASSWORD });
+    assert.equal(plain.isAdmin, false, "不写 role 的用户不是管理员");
+
+    const admin = await auth.createUser({ username: "root", password: PASSWORD, role: "admin" });
+    assert.equal(admin.isAdmin, true);
+  });
+});
+
+test("普通用户的记录里**不写** role: null——「没有这个字段」与「显式不适用」是同一个意思", async () => {
+  await withDataDir(async (dataDir) => {
+    const auth = createAuth({ dataDir, scryptParams: TEST_SCRYPT });
+    const { id } = await auth.createUser({ username: "alice", password: PASSWORD });
+    const { readFile } = await import("node:fs/promises");
+    const path = (await import("node:path")).default;
+    const raw = JSON.parse(await readFile(path.join(dataDir, "auth", "users", `${id}.json`), "utf8"));
+    // 多存一份等价信息，只会让将来两处不一致时没人说得清该信哪个。
+    assert.equal(Object.hasOwn(raw, "role"), false, JSON.stringify(raw));
+  });
+});
+
+test("授予与撤销管理员都走 CLI 那条路，会话里读得出来", async () => {
+  await withDataDir(async (dataDir) => {
+    const auth = createAuth({ dataDir, scryptParams: TEST_SCRYPT });
+    await auth.createUser({ username: "alice", password: PASSWORD });
+
+    assert.equal((await auth.setUserRole("alice", "admin")).isAdmin, true);
+    const loggedIn = await auth.login({ username: "alice", password: PASSWORD });
+    assert.equal(loggedIn.user.isAdmin, true, "登录之后要看得出是管理员");
+
+    assert.equal((await auth.setUserRole("alice", null)).isAdmin, false);
+    const after = await auth.identify(loggedIn.sessionId);
+    assert.equal(after.user.isAdmin, false, "撤销之后同一个会话立刻不再是管理员");
+  });
+});
+
+test("改角色不许顺手改名——那会让索引和记录悄悄不一致", async () => {
+  await withDataDir(async (dataDir) => {
+    const auth = createAuth({ dataDir, scryptParams: TEST_SCRYPT });
+    await auth.createUser({ username: "alice", password: PASSWORD });
+    await assert.rejects(() => auth.setUserRole("nobody", "admin"), /user does not exist/);
+  });
+});
+
+test("列用户说得出谁是管理员", async () => {
+  await withDataDir(async (dataDir) => {
+    const auth = createAuth({ dataDir, scryptParams: TEST_SCRYPT });
+    await auth.createUser({ username: "bob", password: PASSWORD });
+    await auth.createUser({ username: "root", password: PASSWORD, role: "admin" });
+    const { items: users, diagnostics } = await auth.listUsers();
+    assert.deepEqual(users.map((user) => [user.username, user.isAdmin]), [["bob", false], ["root", true]]);
+    assert.deepEqual(diagnostics, [], "好记录不该产出诊断");
+    // 口令哈希连一次都不该离开 auth 模块。
+    assert.equal(JSON.stringify(users).includes("scrypt"), false);
   });
 });

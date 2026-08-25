@@ -7,6 +7,12 @@
 // 所以这块界面在**没接通的时候更显眼**，接通了反而安静：要防的是前一种。
 
 const notice = document.querySelector("#model-status");
+const form = document.querySelector("#model-config");
+const vendorSelect = document.querySelector("#model-config-vendor");
+const modelInput = document.querySelector("#model-config-model");
+const configHint = document.querySelector("#model-config-hint");
+const configError = document.querySelector("#model-config-error");
+const resetButton = document.querySelector("#model-config-reset");
 
 /** 缺凭证时人要去设的那两个环境变量。写一处，别在文案里散着抄。 */
 const SETUP_HINT = "设置 CROCHETGEN_LLM_VENDOR 与 CROCHETGEN_LLM_MODEL"
@@ -50,6 +56,91 @@ function render(status) {
   notice.hidden = false;
 }
 
+/**
+ * 编辑表单只在**是管理员**时出现。
+ *
+ * 不是管理员就整块不渲染，而不是渲染一个点了会被 403 的表单——
+ * 让人先填一遍再被告知没权限，是最没必要的一种挫败。
+ */
+function renderConfigForm(status) {
+  if (!form) return;
+  if (status.canEdit !== true) {
+    form.hidden = true;
+    return;
+  }
+
+  if (vendorSelect && vendorSelect.options.length === 0) {
+    for (const vendor of status.config?.vendors ?? []) {
+      const option = document.createElement("option");
+      option.value = vendor.id;
+      option.textContent = `${vendor.label}（${vendor.id}）`;
+      vendorSelect.append(option);
+    }
+  }
+  if (status.provider?.vendor && vendorSelect) vendorSelect.value = status.provider.vendor;
+  if (status.provider?.model && modelInput) modelInput.value = status.provider.model;
+
+  if (configHint) {
+    // `updatedBy` 为空时**不说「谁改的没记下来」**：单用户模式下这台机器只有一个人，
+    // 「是谁」这个问题在那里根本不适用，说成「没记下来」是把不适用讲成了信息缺失。
+    const by = status.config?.updatedBy ? `，由 ${status.config.updatedBy} 保存` : "";
+    const source = status.config?.source === "stored"
+      ? `当前用的是保存下来的这份配置（${status.config.updatedAt ?? "时间未知"}${by}）。`
+      : "当前用的是环境变量里的那份配置。";
+    // 凭证那句话每次都说：这块界面最容易被误会成「在这里填 key」。
+    configHint.textContent = `${source} ${status.config?.credentialHint ?? ""}`;
+  }
+  form.hidden = false;
+}
+
+async function submitConfig(body, method) {
+  if (configError) configError.textContent = "";
+  let response;
+  try {
+    response = await fetch("/api/model-config", {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+  } catch {
+    // 网络断了和「服务端拒绝了」是两件事，别混成一句「保存失败」。
+    if (configError) configError.textContent = "没能把请求发出去，检查一下网络或服务是不是还在。";
+    return;
+  }
+  const text = await response.text();
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!response.ok) {
+    // 服务端已经把话说全了（缺哪个环境变量、哪个字段不对），原样转述，别另编一句。
+    const detail = (parsed?.fieldErrors ?? []).map((entry) => entry.message).join(" ");
+    if (configError) {
+      configError.textContent = [parsed?.message, detail].filter(Boolean).join(" ")
+        || `保存没有成功（HTTP ${response.status}）。`;
+    }
+    return;
+  }
+  // 保存的响应就是新状态：不用再问一次，也就不会出现一个中间态。
+  render(parsed);
+  renderConfigForm(parsed);
+}
+
+if (form) {
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitConfig({
+      vendor: vendorSelect?.value ?? "",
+      model: (modelInput?.value ?? "").trim()
+    }, "PUT");
+  });
+}
+if (resetButton) {
+  resetButton.addEventListener("click", () => void submitConfig(undefined, "DELETE"));
+}
+
 export async function mountModelStatus() {
   if (!notice) return null;
   let response;
@@ -70,5 +161,6 @@ export async function mountModelStatus() {
     return null;
   }
   render(status);
+  renderConfigForm(status);
   return status;
 }

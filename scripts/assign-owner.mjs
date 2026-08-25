@@ -486,7 +486,15 @@ async function commandAssign({ values, stdout, stderr, stores }) {
  * 返回 null 表示 auth 目录根本不存在，和「目录在但没有用户」不是一回事。
  */
 async function listUserRecordsFromDisk({ dataDir, authStore }) {
-  if (typeof authStore.listUsers === "function") return authStore.listUsers();
+  if (typeof authStore.listUsers === "function") {
+    // store 交出来的是**完整记录**（含 passwordHash）。这里只取两项：
+    // 口令散列没有任何理由出现在一份给人看的名单里。
+    const listed = await authStore.listUsers();
+    return {
+      items: listed.items.map((user) => ({ id: user.id, username: user.username })),
+      diagnostics: listed.diagnostics
+    };
+  }
   const usersRoot = path.join(dataDir, "auth", "users");
   let entries;
   try {

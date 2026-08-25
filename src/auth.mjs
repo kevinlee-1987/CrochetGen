@@ -336,7 +336,14 @@ export function createAuth({
   const publicUser = (record) => ({
     id: record.id,
     username: record.username,
-    createdAt: record.createdAt
+    createdAt: record.createdAt,
+    // **没有 role 字段＝不是管理员。**
+    //
+    // 老记录（管理员这个概念之前建的用户）没有这个字段，读出来就是 false。
+    // 方向是刻意选的：缺失时判成管理员，等于一次升级把所有存量用户都变成管理员，
+    // 而那件事没有任何人会收到通知。判成普通用户最多是「谁都改不了配置」——
+    // 吵闹、看得见、跑一次 CLI 就能修。
+    isAdmin: record.role === "admin"
   });
 
   // 对外永远是同一句话；reason 只挂在错误对象上给日志用，绝不进响应体——
@@ -415,7 +422,7 @@ export function createAuth({
 
   return {
     // 邀请制的唯一入口：给管理端（CLI 或播种脚本）用，不挂 HTTP 注册路由。
-    async createUser({ username, password } = {}) {
+    async createUser({ username, password, role = null } = {}) {
       if (typeof username !== "string" || username.trim().length === 0) {
         throw new AuthError("INVALID_USERNAME", "username must be a non-empty string");
       }
@@ -423,12 +430,19 @@ export function createAuth({
         // 只说长度要求，不回显用户填了什么。
         throw new AuthError("WEAK_PASSWORD", `password must be at least ${MIN_PASSWORD_LENGTH} characters`);
       }
+      if (role !== null && role !== "admin") {
+        throw new AuthError("INVALID_ROLE", "role must be null or \"admin\"");
+      }
       const record = {
         schemaVersion: "1.0.0",
         id: randomUUID(),
         username: username.trim(),
         passwordHash: await hash(password),
-        createdAt: now().toISOString()
+        createdAt: now().toISOString(),
+        // 只在真的是管理员时写这个字段。普通用户**不写 role: null**——
+        // 「没有这个字段」与「显式写着不适用」在这里是同一个意思，
+        // 而多存一份等价信息只会让将来两处不一致时没人说得清该信哪个。
+        ...(role === null ? {} : { role })
       };
       const stored = await authStore.createUser(record).catch((error) => {
         // 落盘层的错误不外泄：调用方只该看到 AuthError，看不到 store 的内部形态。
@@ -507,6 +521,27 @@ export function createAuth({
     // 已经拿到 sessionId（比如从登录响应里）时用这个，省一次 cookie 解析。
     async identify(sessionId) {
       return resolveSession(sessionId);
+    },
+
+    /**
+     * 授予或撤销管理员。**没有自助入口**——这是特权变更，
+     * 只能由能登服务器的人跑 CLI（`node scripts/admin.mjs`）。
+     * 界面上开一个「把自己变成管理员」的按钮，等于没有管理员这回事。
+     */
+    async setUserRole(username, role) {
+      if (role !== null && role !== "admin") {
+        throw new AuthError("INVALID_ROLE", "role must be null or \"admin\"");
+      }
+      const user = await authStore.readUserByUsername(username);
+      if (user === null) throw new AuthError("USER_NOT_FOUND", "user does not exist");
+      const { role: previous, ...rest } = user;
+      const updated = await authStore.writeUser({ ...rest, ...(role === null ? {} : { role }) });
+      return publicUser(updated);
+    },
+
+    async listUsers() {
+      const { items, diagnostics } = await authStore.listUsers();
+      return { items: items.map(publicUser), diagnostics };
     },
 
     sessionTtlMs,

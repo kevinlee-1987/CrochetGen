@@ -183,11 +183,22 @@ export async function creativeProviderFromEnv({ env = {}, fetch: fetchImpl, prom
       : Number.parseInt(env.CROCHETGEN_LLM_MAX_RETRIES, 10)
   }, env);
 
+  return buildCreativeProvider(config, { fetch: fetchImpl, promptPath });
+}
+
+/**
+ * 从一份**已经解析好**的配置装一个 provider（含 describe）。
+ *
+ * 抽出来是因为它有两个调用方：启动时从环境变量装，以及管理员在界面上改完之后
+ * **当场重装**。两处各写一份的话，早晚有一处的 describe 少一个字段，
+ * 而那一处正是出事时唯一能查的地方。
+ */
+export async function buildCreativeProvider(config, { fetch: fetchImpl, promptPath } = {}) {
   const prompt = await loadPrompt(promptPath);
   const provider = createLlmCreativeProvider(config, { prompt, fetch: fetchImpl });
   return {
     ...provider,
-    /** 给启动日志与诊断用。凭证不在这里，因为它根本不在配置对象上。 */
+    /** 给启动日志、状态页与诊断用。凭证不在这里，因为它根本不在配置对象上。 */
     describe: () => ({
       vendor: config.vendor,
       model: config.model,

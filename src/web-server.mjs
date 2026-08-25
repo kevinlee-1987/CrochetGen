@@ -17,6 +17,9 @@ import {
 import { createCreativeProjectService } from "./creative-project-service.mjs";
 import { createFakeCreativeProvider } from "./creative-provider.mjs";
 import { creativeProviderFromEnv } from "./llm-provider.mjs";
+import { buildCreativeProvider } from "./llm-provider.mjs";
+import { ModelConfigError, assertUsable, createModelConfigStore, validateModelConfig } from "./model-config.mjs";
+import { LLM_VENDORS, resolveLlmConfig } from "./llm-providers.mjs";
 import { createConceptAssetStore } from "./concept-asset-store.mjs";
 import {
   CONCEPT_ASSET_PUBLIC_MESSAGES,
@@ -123,6 +126,8 @@ function currentRequestOwner() {
 
 const currentOwnerId = () => currentRequestOwner().ownerId;
 const currentOwnershipMode = () => currentRequestOwner().mode;
+/** 这次请求是不是管理员发的。缺这个字段一律当作**不是**——猜错的方向永远是放行。 */
+const currentIsAdmin = () => currentRequestOwner().isAdmin === true;
 
 // charset 只对文本类型有意义。给 PNG、STL 这类二进制挂 charset 是错的，
 // 严格的客户端会据此尝试按文本解码。
@@ -1816,6 +1821,23 @@ async function resolveJob(jobs, legacyStore, id) {
 
 // 任务列表收进 legacy-store：它要求必传 ownerId，「列全部」这个调用方式已经不存在。
 
+/**
+ * 启动时决定用哪一份模型配置。
+ *
+ * 两个来源、一个优先级：**管理员保存的那份优先，环境变量兜底**。
+ * 优先级必须只写在这一处——写两处，早晚有一天启动和热重装选出不同的东西，
+ * 而那时界面显示的是一份，实际在跑的是另一份。
+ *
+ * 保存下来的那份坏了**不静默退回环境变量**：那会让管理员以为自己配的还在生效，
+ * 而服务其实在用另一套。宁可起不来，也不要起来了却在骗人。
+ */
+export async function startupCreativeProvider({ dataDir, env }) {
+  const stored = await createModelConfigStore({ dataDir }).read();
+  if (stored === null) return creativeProviderFromEnv({ env });
+  const { schemaVersion, updatedAt, updatedBy, ...config } = stored;
+  return buildCreativeProvider(resolveLlmConfig(config, env));
+}
+
 export function createCrochetGenServer({
   dataDir,
   generationEnv = process.env,
@@ -1892,11 +1914,24 @@ export function createCrochetGenServer({
     mode: tenancyMode,
     currentOwnerId
   });
+  // provider 要能**当场换掉**（管理员在界面上改了厂商或型号）。
+  // 服务层拿到的是这层固定的转发壳，换的是壳里那一个引用——
+  // 否则要么重建整条服务链（牵连太广），要么让每个调用方自己去查最新的那一个
+  // （早晚有一个忘了查，而它会一直用着旧配置且看起来完全正常）。
+  //
+  // 正在进行的请求用的是它开始时拿到的那一个，不中途切：
+  // 一次调用横跨两份配置，账记在谁头上都说不清。
+  let activeCreativeProvider = creativeProvider;
+  const creativeProviderProxy = {
+    suggestDesign: (...args) => activeCreativeProvider.suggestDesign(...args),
+    describe: () => activeCreativeProvider.describe?.() ?? null
+  };
   const creativeProjectService = createCreativeProjectService({
     store: creativeProjectStore,
-    provider: creativeProvider,
+    provider: creativeProviderProxy,
     providerTimeoutMs: creativeProviderTimeoutMs
   });
+  const modelConfigStore = createModelConfigStore({ dataDir });
   const conceptAssetStore = createConceptAssetStore({ dataDir });
   const partPlanService = createPartPlanService({
     store: creativeProjectStore,
@@ -2314,6 +2349,26 @@ export function createCrochetGenServer({
   };
 
   /**
+   * 按当前配置重装 creative provider。
+   *
+   * 顺序是**先装出来、再换上去**：装不出来就抛，壳里那一个原样不动。
+   * 反过来（先清空再装）会有一段时间服务处在「没有 provider」的状态，
+   * 而那段时间里进来的请求会看到一个跟他做的事毫无关系的错。
+   */
+  const reloadCreativeProvider = async () => {
+    const stored = await modelConfigStore.read();
+    if (stored === null) {
+      // 退回环境变量那一份。环境变量也没配，就退回内置假数据——
+      // 并且状态页会明说是假数据，不会让人以为还接着。
+      const fromEnv = await creativeProviderFromEnv({ env: generationEnv });
+      activeCreativeProvider = fromEnv ?? createFakeCreativeProvider();
+      return;
+    }
+    const { schemaVersion, updatedAt, updatedBy, ...config } = stored;
+    activeCreativeProvider = await buildCreativeProvider(resolveLlmConfig(config, generationEnv));
+  };
+
+  /**
    * 模型接入状态（只读）。
    *
    * 存在的理由是一个具体的洞：「接的是谁」原本只写在启动日志那一行，
@@ -2332,8 +2387,12 @@ export function createCrochetGenServer({
    * `apiKeyEnv` 是环境变量**名**，不是秘密，而且它正是缺凭证时人要去设的那个。
    */
   const modelStatus = async () => {
-    const described = typeof creativeProvider?.describe === "function"
-      ? creativeProvider.describe()
+    // 读的必须是**当前生效**的那一个，不是构造时传进来的那一个。
+    // 这里原来写的是 creativeProvider（构造参数），于是管理员改完之后
+    // 保存成功、服务也真的换了，而状态页还在显示旧的——
+    // 「界面显示的是一份，实际在跑的是另一份」正是这块界面要防的东西。
+    const described = typeof activeCreativeProvider?.describe === "function"
+      ? activeCreativeProvider.describe()
       : null;
 
     let connected = null;
@@ -2366,7 +2425,37 @@ export function createCrochetGenServer({
       today: usageQuota ? await usageQuota.summary({ ownerId: currentOwnerId() }) : null
     };
 
-    return { connected, message, provider, quota };
+    // 同一件事有两个来源（保存下来的那份 / 环境变量），**必须说得出现在用的是哪一个**。
+    // 不说的话，「我明明改了环境变量怎么没生效」就成了一个查不出来的谜。
+    let stored = null;
+    let storedProblem = null;
+    try {
+      stored = await modelConfigStore.read();
+    } catch (error) {
+      // 保存下来的配置坏了不能当成「没保存过」：那会让服务安静地退回环境变量，
+      // 而管理员以为自己配的那份还在生效。
+      if (!(error instanceof ModelConfigError)) throw error;
+      storedProblem = { code: error.code, message: error.message };
+    }
+
+    return {
+      connected,
+      message,
+      provider,
+      quota,
+      // 谁能改：多租户下只有管理员；单用户模式下这台机器只有一个人。
+      canEdit: currentIsAdmin(),
+      config: {
+        source: stored === null ? "env" : "stored",
+        storedProblem,
+        updatedAt: stored?.updatedAt ?? null,
+        updatedBy: stored?.updatedBy ?? null,
+        // 内置四家的名字给出去，界面上才好做个下拉；这不是秘密。
+        vendors: Object.entries(LLM_VENDORS).map(([id, entry]) => ({ id, label: entry.label })),
+        // **凭证不在这里，也不能在这里改。** 说清楚它该去哪就够了。
+        credentialHint: "凭证只从环境变量读，界面上填不了也改不了。"
+      }
+    };
   };
 
   /**
@@ -2602,7 +2691,8 @@ export function createCrochetGenServer({
         });
         return null;
       }
-      return { ownerId: LOCAL_OWNER_ID, mode: tenancyMode };
+      // 单用户模式下这台机器只有一个使用者，「管理员」这个维度对他不构成限制。
+      return { ownerId: LOCAL_OWNER_ID, mode: tenancyMode, isAdmin: true };
     }
 
     if (url.pathname === "/api/session") {
@@ -2611,7 +2701,9 @@ export function createCrochetGenServer({
     }
 
     const who = await auth.authenticate(request);
-    if (who.authenticated) return { ownerId: who.ownerId, mode: tenancyMode, user: who.user };
+    if (who.authenticated) {
+      return { ownerId: who.ownerId, mode: tenancyMode, user: who.user, isAdmin: who.user?.isAdmin === true };
+    }
 
     if (url.pathname.startsWith("/api/")) {
       // 401 必须是 JSON。/api/* 的调用方一律按 JSON 解析响应，
@@ -2702,6 +2794,69 @@ export function createCrochetGenServer({
           }
           return;
         }
+        if (url.pathname === "/api/model-config") {
+          if (request.method !== "PUT" && request.method !== "DELETE") {
+            sendJson(response, 405, {
+              code: "METHOD_NOT_ALLOWED",
+              message: "模型配置只支持 PUT（保存）与 DELETE（退回环境变量）。",
+              fieldErrors: [],
+              requestId
+            });
+            return;
+          }
+          // 这里用 403 而不是跨 owner 那条 404 规矩：
+          // 这条路由**不属于任何人**，它的存在本身不是秘密，
+          // 藏起来只会让一个非管理员以为「这个功能不存在」而去别处折腾。
+          if (!currentIsAdmin()) {
+            sendJson(response, 403, {
+              code: "ADMIN_REQUIRED",
+              message: "只有管理员能改模型配置。授予管理员：node scripts/admin.mjs grant <用户名> --yes",
+              fieldErrors: [],
+              requestId
+            });
+            return;
+          }
+          try {
+            if (request.method === "DELETE") {
+              await modelConfigStore.clear();
+              await reloadCreativeProvider();
+              sendJson(response, 200, await modelStatus());
+              return;
+            }
+            const input = await parseJsonBody(request, {
+              label: "model config",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            const validation = validateModelConfig(input);
+            if (!validation.ok) {
+              throw new ModelConfigError("MODEL_CONFIG_INVALID", "模型配置不合法。", {
+                fieldErrors: validation.errors
+              });
+            }
+            // **装不出来就不保存。** 顺序反过来的话，一次手滑能把服务改成一个坏配置，
+            // 而那时界面已经答「保存成功」了。凭证缺失也在这一步被挡下，
+            // 报出来的正是该去设的那个环境变量名。
+            assertUsable(validation.value, generationEnv);
+            await modelConfigStore.write(validation.value, {
+              updatedBy: currentRequestOwner().user?.username ?? null
+            });
+            await reloadCreativeProvider();
+            sendJson(response, 200, await modelStatus());
+          } catch (error) {
+            if (error instanceof ModelConfigError) {
+              sendJson(response, error.statusCode, {
+                code: error.code,
+                message: error.message,
+                fieldErrors: error.fieldErrors ?? [],
+                requestId
+              });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
+
         if (url.pathname === "/api/model-status") {
           if (request.method !== "GET") {
             // 这一页是**只读**的。凭证仍然只从环境变量来，界面上填不了也改不了——
@@ -4093,7 +4248,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const dataDir = path.resolve(process.env.CROCHETGEN_DATA_DIR ?? ".tmp/web-data");
   // 真 provider 的装配是异步的（要读提示词文件），且**必须在 listen 之前完成**：
   // 一个跑起来了、要到用户点下按钮才发现没配好的服务，比起不来更糟。
-  const llmProvider = await creativeProviderFromEnv({ env: process.env });
+  // 两个来源：管理员在界面上保存的那份（优先），以及环境变量（兜底）。
+  // 保存下来的那份如果不优先，管理员改完一重启就丢了，而界面上还显示着他改的值。
+  const llmProvider = await startupCreativeProvider({ dataDir, env: process.env });
   // 环境变量到模式的翻译只发生在这一处。认不出的值在这里就抛，
   // 服务起不来好过起来了却没有隔离。
   const tenancyMode = resolveOwnershipMode(process.env);
@@ -4109,8 +4266,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     // 邀请制：没有注册路由，第一位用户只能从这里播种。
     if (seedUser && seedPassword) {
       try {
-        await createAuth({ dataDir }).createUser({ username: seedUser, password: seedPassword });
-        process.stdout.write(`已创建用户 ${seedUser}。\n`);
+        // **播种出来的第一位就是管理员，并且明说。**
+        // 那一刻它是唯一的账号，而能跑播种的人本来就有服务器访问权——
+        // 再要求他去跑一次 CLI 才能改配置，是纯摩擦、换不来任何安全。
+        // 但这件事绝不能是个惊喜：日志里说出来，没有人会「不知道自己是管理员」。
+        await createAuth({ dataDir }).createUser({
+          username: seedUser,
+          password: seedPassword,
+          role: "admin"
+        });
+        process.stdout.write(`已创建用户 ${seedUser}，并授予**管理员**（可在界面上改模型配置）。\n`);
+        process.stdout.write("授予或撤销管理员：node scripts/admin.mjs grant|revoke <用户名> --yes\n");
       } catch (error) {
         // 已经存在不是错误：重启一次不该失败。其它情况要说出来，但**不带口令**。
         if (error?.code !== "USER_EXISTS") throw error;

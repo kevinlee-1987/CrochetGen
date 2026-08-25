@@ -984,6 +984,31 @@
     </section>
 
     <p class="research-warning"><strong>研究状态：</strong>“可开始实物试钩”表示语法和针数守恒通过，不代表尺寸与形状已经过实物验证。</p>
+    <!-- 只有管理员看得到。默认 hidden：不是管理员时这块界面根本不该出现，
+         摆一个点了会被拒的表单，等于让人先填一遍再被告知没权限。
+
+         放在页面**末尾**而不是首屏之上，有两个理由：设置类的东西不该挡在
+         正事前面；而且它是拉完接口才出现的，摆在上面会把整个首屏顶下去
+         （实测桌面端 CLS 从通过变成 0.207）。上面那条状态提示留在顶部——
+         那是警告，本来就该显眼。 -->
+    <form id="model-config" class="model-config" hidden>
+      <h2 class="model-config-title">模型配置</h2>
+      <p class="model-config-hint" id="model-config-hint"></p>
+      <div class="model-config-row">
+        <label for="model-config-vendor">厂商</label>
+        <select id="model-config-vendor" name="vendor"></select>
+      </div>
+      <div class="model-config-row">
+        <label for="model-config-model">型号</label>
+        <input id="model-config-model" name="model" type="text" autocomplete="off"
+               aria-describedby="model-config-error" required>
+      </div>
+      <div class="model-config-actions">
+        <button type="submit" class="model-config-save">保存并立即生效</button>
+        <button type="button" id="model-config-reset" class="model-config-reset">退回环境变量</button>
+      </div>
+      <p id="model-config-error" class="model-config-error" role="status" aria-live="polite"></p>
+    </form>
   </main>
 
   <script type="module" src="/app.js"></script>
