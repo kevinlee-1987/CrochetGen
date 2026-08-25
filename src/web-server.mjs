@@ -27,6 +27,7 @@ import { createBomService } from "./bom-service.mjs";
 import { createProjectPackageService } from "./project-package-service.mjs";
 import { createTrialWeighingService } from "./trial-weighing-service.mjs";
 import { compareWeighing } from "./weighing-comparison.mjs";
+import { buildTrialReport } from "./trial-report.mjs";
 import { loadCoefficientTable } from "./bom-coefficients.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1744,6 +1745,48 @@ export function createCrochetGenServer({
     conceptProvider,
     conceptProviderTimeoutMs
   });
+  /**
+   * 跨项目汇总首批记录（E-08）。
+   *
+   * 把两类记录**放在一起看**，但不并成一条：Phase E 的称重绑项目、记耗线；
+   * Phase 0 的试钩反馈绑单个生成任务、记尺寸与图解修改。
+   * 计划 §3 明确写了两者不合并——合并会让一份老记录突然多出几个空字段。
+   */
+  const collectTrialCohort = async () => {
+    const listed = await creativeProjectStore.listProjects().catch(() => ({ items: [] }));
+    const cohort = [];
+    for (const project of listed.items ?? []) {
+      const revisions = await creativeProjectStore.listTrialWeighings(project.id).catch(() => []);
+      const weighings = [];
+      for (const revision of revisions) {
+        const weighing = await creativeProjectStore.readTrialWeighing(project.id, revision)
+          .catch(() => null);
+        // 只收已采信的：保存不等于采信（V2-FR-10）。
+        if (weighing?.status !== "accepted") continue;
+        const comparedBom = await creativeProjectStore
+          .readBomRevision(project.id, weighing.lockedInputs?.bomRevision)
+          .catch(() => null);
+        weighings.push({ weighing, comparison: compareWeighing({ weighing, bom: comparedBom }) });
+      }
+
+      // Phase 0 的试钩反馈挂在生成任务上，通过部件任务的 patternJobId 找回来。
+      const tasks = await partTaskService.listTasks(project.id).catch(() => ({ items: [] }));
+      const feedbacks = [];
+      for (const task of tasks.items ?? []) {
+        if (!task.patternJobId) continue;
+        const job = await resolveJob(jobs, dataDir, task.patternJobId);
+        if (!job) continue;
+        const feedback = await readFeedback(job).catch(() => null);
+        if (feedback) feedbacks.push({ ...feedback, jobId: task.patternJobId });
+      }
+
+      // 一条记录都没有的项目不算进首批：它还没开始试钩。
+      if (weighings.length === 0 && feedbacks.length === 0) continue;
+      cohort.push({ projectId: project.id, name: project.name, weighings, feedbacks });
+    }
+    return cohort;
+  };
+
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
@@ -2047,6 +2090,18 @@ export function createCrochetGenServer({
             maximumBytes: MAX_PROJECT_BYTES
           });
           sendJson(response, 201, await trialWeighingService.recordWeighing(weighingsMatch[1], body));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/trial-report") {
+        try {
+          sendJson(response, 200, buildTrialReport({
+            projects: await collectTrialCohort(),
+            generatedAt: new Date().toISOString()
+          }));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

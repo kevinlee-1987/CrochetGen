@@ -468,6 +468,21 @@ try {
     assert.equal(weighing.total.error, expected, "PDF 与 JSON 的误差必须是同一个数");
   }
 
+  // ---- 12.5 首批汇总报告：有记录了，但样本远不够，所以一个结论都不下 ----
+  const report = await call(baseUrl, "/api/trial-report");
+  assert.equal(report.status, 200, report.text);
+  assert.equal(report.body.cohort.projectCount, 1);
+  assert.equal(report.body.cohort.enough, false);
+  // 从一套里算出来的完成率不是完成率——门槛必须说「算不出」而不是「达成」。
+  for (const entry of report.body.gates) {
+    assert.notEqual(entry.status, "met", `${entry.id} 在样本不足时不该判达成`);
+  }
+  assert.match(report.body.verdict, /还差 9 套/);
+  // 但统计照样给：不下结论不等于不统计。
+  assert.equal(report.body.yarn.weighingCount, 3, "三条已采信的称重都算进来");
+  assert.equal(report.body.yarn.comparableCount, 0, "BOM 是 D 级，一个可比样本都没有");
+  assert.deepEqual(report.body.lineageProblems, [], "锁定输入必须全都自洽");
+
   // ---- 13. 改一次图解：记录标为过期，但原文不变、也照样进汇总 ----
   const beforeStale = await call(baseUrl, `${projectPath}/trial-weighings/${first.body.weighing.revision}`);
   assert.equal(beforeStale.body.invalidation.stale, false);
@@ -537,6 +552,8 @@ try {
     staleAfterPlanEdit: afterStale.body.invalidation.stale,
     staleSampleStillCounted: true,
     packageTrialWeighings: packageJson.body.trial.weighings.length,
+    reportProjects: report.body.cohort.projectCount,
+    reportGatesAllUnevaluable: true,
     zipHasTrialFeedback: true,
     pdfTrialMatchesJson: true,
     restoredAfterRestart: true
