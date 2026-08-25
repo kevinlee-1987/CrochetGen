@@ -1,5 +1,5 @@
 {
-  "$comment": "占位系数表。全部 source 为 null 不是遗漏，是当前的事实：PRD 24.1 有两条阻断 Phase D 的领域顾问决策尚未确认——P0 通用针法耗线系数与默认损耗率如何取得、填充程度对应的克数采集规范与容许误差。在它们确认之前，引擎必须拒绝给出任何克数与购买团数，并把相关条目标为置信等级 D。补上实测数据是一次数据变更，不是代码变更：填上 value 与 source 即可，无需改动任何逻辑。详见 docs/adr/005-bom-coefficients.md。",
+  "$comment": "占位系数表。全部 source 为 null 不是遗漏，是当前的事实：PRD 24.1 有两条阻断 Phase D 的领域顾问决策尚未确认——P0 通用针法耗线系数与默认损耗率如何取得、填充程度对应的克数采集规范与容许误差。在它们确认之前，引擎必须拒绝给出任何克数与购买团数，并把相关条目标为置信等级 D。补上实测数据是一次数据变更，不是代码变更：填上 value 与 source 即可，无需改动任何逻辑。注意：source 若是 measured-swatch，还要写上 materialProfileId 说明那是拿哪一团线量的——PRD 13.5 的置信 B 要求同材料，不写就只能到 C。详见 docs/adr/005-bom-coefficients.md。",
   "schemaVersion": "2.0.0",
   "bomFormulaVersion": "1.0.0",
   "createdAt": "2026-08-24T00:00:00.000Z",

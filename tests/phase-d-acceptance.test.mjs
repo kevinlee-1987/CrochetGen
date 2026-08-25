@@ -21,7 +21,14 @@ import { validateCoefficientTable } from "../src/bom.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-const SOURCE = { kind: "measured-swatch", reference: "2026-09 标准样片第 3 批", sampleCount: 5 };
+// 实测样片要说清是拿哪一团线量的：PRD 13.5 的 B 要求同材料。
+const PROFILE_ID = "33333333-3333-4333-8333-333333333333";
+const SOURCE = {
+  kind: "measured-swatch",
+  reference: "2026-09 标准样片第 3 批",
+  sampleCount: 5,
+  materialProfileId: PROFILE_ID
+};
 
 /** 一份系数齐全的表，用来验「补上来源之后会怎样」。 */
 function calibratedTable(base, { omit = [] } = {}) {
@@ -112,7 +119,7 @@ test("门槛：引擎代码里没有字面量系数——有一个就等于有�
 
 test("8.1-1/2：占位表下给得出结构与缺失项，给不出克数与团数", async () => {
   const table = await loadCoefficientTable();
-  const availability = assessAvailability(table, "yarn");
+  const availability = assessAvailability(table, "yarn", { materialProfileIds: [PROFILE_ID] });
   assert.equal(availability.usable, false);
   assert.equal(availability.confidence, "D");
   // 必须点名具体是哪一项，「数据不足」等于让用户自己猜。
@@ -128,11 +135,11 @@ test("8.1-3：补上线材那几项来源后只有线材升级，填充棉仍为
   const table = calibratedTable(base, { omit: ["stuffingDensityGramsPerCm3"] });
   assert.equal(validateCoefficientTable(table).ok, true, JSON.stringify(validateCoefficientTable(table).errors));
 
-  const yarn = assessAvailability(table, "yarn");
+  const yarn = assessAvailability(table, "yarn", { materialProfileIds: [PROFILE_ID] });
   assert.equal(yarn.usable, true);
   assert.equal(yarn.confidence, "B", "实测样片来源可以到 B");
 
-  const stuffing = assessAvailability(table, "stuffing");
+  const stuffing = assessAvailability(table, "stuffing", { materialProfileIds: [PROFILE_ID] });
   assert.equal(stuffing.usable, false, "没补的那一项不该跟着升级");
   assert.equal(stuffing.confidence, "D");
 });
@@ -151,8 +158,8 @@ test("8.1-9/确定性：相同输入与公式版本产出逐字节相同的 BOM"
     }]
   };
   const profilesById = new Map([[
-    "33333333-3333-4333-8333-333333333333",
-    { id: "33333333-3333-4333-8333-333333333333", revision: 2, materialSpec: { skeinGrams: 100, skeinMetres: 200 } }
+    PROFILE_ID,
+    { id: PROFILE_ID, revision: 2, materialSpec: { skeinGrams: 100, skeinMetres: 200 } }
   ]]);
   const usage = { counts: { mr: 1, sc: 240, inc: 24, dec: 12 } };
   const projectGauge = { stitchesPer10cm: 20, roundsPer10cm: 22, hookSizeMm: 3 };

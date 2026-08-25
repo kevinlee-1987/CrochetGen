@@ -262,6 +262,14 @@
             }
           ],
           "description": "Required at 2 or more for measured swatches — a single weighing is one observation, not a coefficient. Must be null for the other kinds, so a sample count cannot be used to lend borrowed credibility to a figure nobody measured."
+        },
+        "materialProfileId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "description": "Which material profile this coefficient was measured on. Confidence B requires the same material (PRD 13.5); a measured-swatch source without it can only support C."
         }
       }
     }

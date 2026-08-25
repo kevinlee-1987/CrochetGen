@@ -122,7 +122,7 @@ export function coefficientTableSha256(table) {
  * 损耗和克数也就无从谈起。所以这里返回的是「整条」的结论，不是逐字段的。
  * 部分降级发生在条目之间：缺填充棉密度不影响线材条目（ADR-005）。
  */
-export function assessAvailability(table, kind) {
+export function assessAvailability(table, kind, { materialProfileIds = null } = {}) {
   if (!Object.hasOwn(BOM_ITEM_REQUIREMENTS, kind)) {
     throw new Error(`未知的 BOM 条目类型：${kind}`);
   }
@@ -135,6 +135,7 @@ export function assessAvailability(table, kind) {
       usable: false,
       confidence: "D",
       missing: ["系数表不合法，无法据此计算。"],
+      caveats: [],
       sources: []
     };
   }
@@ -151,15 +152,36 @@ export function assessAvailability(table, kind) {
   }
 
   if (missing.length > 0) {
-    return { kind, usable: false, confidence: "D", missing, sources };
+    return { kind, usable: false, confidence: "D", missing, caveats: [], sources };
   }
+  const confidence = required.length === 0
+    ? "C"
+    : confidenceForSources(sources, { materialProfileIds });
+
+  // 只到 C 而不是 B 时，要说清是「来源类型不够」还是「不知道那是哪一团线」——
+  // 两者要补的东西完全不同。
+  const caveats = [];
+  if (confidence === "C" && required.length > 0
+    && sources.every((source) => source.kind === "measured-swatch")) {
+    // 分两种说，因为要补的东西完全不同：
+    // 「没写清是哪团线」要补的是记录；「拿另一团线量的」要补的是重新量一次。
+    caveats.push(
+      sources.some((source) => !source.materialProfileId)
+        ? "这些系数来自实测样片，但没有说明是拿哪一团线量的，所以只能算未校准估算。"
+        : !Array.isArray(materialProfileIds) || materialProfileIds.length === 0
+          ? "这些系数来自实测样片，但不知道本项目用的是哪一团线，无法确认是否同材料。"
+          : "这些系数是拿另一团线量的，与本项目实际用的线不是同一团，所以只能算未校准估算。"
+    );
+  }
+
   return {
     kind,
     usable: true,
     // 置信只看这一条实际依赖的那几项，不看整张表——
     // 否则填充棉那项会被线材依赖里的研究基线无端拖低。
-    confidence: required.length === 0 ? "C" : confidenceForSources(sources),
+    confidence,
     missing: [],
+    caveats,
     sources
   };
 }

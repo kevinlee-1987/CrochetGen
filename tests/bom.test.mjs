@@ -17,10 +17,14 @@ import {
   validateCoefficientTable
 } from "../src/bom.mjs";
 
+// 实测样片要说清是拿哪一团线量的：不写清楚就到不了 B（PRD 13.5 要求同材料）。
+const MEASURED_PROFILE_ID = "33333333-3333-4333-8333-333333333333";
+
 const measured = (overrides = {}) => ({
   kind: "measured-swatch",
   reference: "2026-09 统一材料标准样片第 3 批",
   sampleCount: 12,
+  materialProfileId: MEASURED_PROFILE_ID,
   ...overrides
 });
 
@@ -145,12 +149,33 @@ test("任何一项来源为空，整体置信等级就是 D", () => {
   assert.equal(confidenceForSources([]), "D", "一项都没有时也是 D");
 });
 
-test("全部是研究基线时是 C，全部是实测样片时是 B", () => {
+test("全部是研究基线时是 C；全部是实测样片且**同材料**时才是 B", () => {
   const baseline = { kind: "research-baseline", reference: "x", sampleCount: null };
-  assert.equal(confidenceForSources([baseline, baseline]), "C");
-  assert.equal(confidenceForSources([measured(), measured()]), "B");
+  const ids = [MEASURED_PROFILE_ID];
+  assert.equal(confidenceForSources([baseline, baseline], { materialProfileIds: ids }), "C");
+  assert.equal(confidenceForSources([measured(), measured()], { materialProfileIds: ids }), "B");
   // 混合时取最弱的那一档：一项没校准，整体就没校准。
-  assert.equal(confidenceForSources([measured(), baseline]), "C");
+  assert.equal(confidenceForSources([measured(), baseline], { materialProfileIds: ids }), "C");
+});
+
+test("**不知道是拿哪一团线量的就到不了 B**——PRD 13.5 的 B 要求同材料", () => {
+  const anonymous = { kind: "measured-swatch", reference: "某次样片", sampleCount: 12 };
+  // 只看来源类型就判 B，等于让一个在棉线上量出来的系数替腈纶项目背书。
+  assert.equal(
+    confidenceForSources([anonymous, anonymous], { materialProfileIds: [MEASURED_PROFILE_ID] }),
+    "C"
+  );
+  // 调用方压根没给材料时同样只到 C：宁可少说一档，也不说一句没有依据的话。
+  assert.equal(confidenceForSources([measured(), measured()]), "C");
+});
+
+test("拿另一团线量的系数也到不了 B", () => {
+  assert.equal(
+    confidenceForSources([measured(), measured()], {
+      materialProfileIds: ["99999999-9999-4999-8999-999999999999"]
+    }),
+    "C"
+  );
 });
 
 test("厂商标称不比研究基线更可信", () => {

@@ -36,33 +36,21 @@ function locksSameVersion(bom, weighing) {
  *
  * `verifications`：`[{ weighing, comparison }]`，只应传已采信（accepted）的那些。
  * `tolerance`：`{ maxMeanAbsoluteErrorPercent, source }`，来自系数表；没有就判不了 A。
- * `referenceMaterialProfileId`：系数表声明它是拿哪一份材料档案量的；没有就只能给出提醒。
  */
 export function deriveVerifiedConfidence({
   bom,
   verifications = [],
-  tolerance = null,
-  referenceMaterialProfileId = null
+  tolerance = null
 }) {
   if (!bom) throw new TypeError("没有 BOM 就无从谈这一版对没对上。");
 
   const reasons = [];
   const caveats = [];
 
-  // B 只说明系数来自实测样片，没说明那是哪一团线量的。
-  // PRD 13.5 的 B 要求「同材料」，而系数表目前不一定记得下这一点——
-  // 记不下就说出来，不要让 B 声称它证明不了的事。
-  if (bom.confidence === "B") {
-    const usedProfiles = [...new Set((bom.items ?? [])
-      .filter((item) => item.kind === "yarn" && item.materialProfileId)
-      .map((item) => item.materialProfileId))].sort();
-    if (!referenceMaterialProfileId) {
-      caveats.push("系数表没有记录它是拿哪一份材料档案量的，所以 B 只能说明「来自实测样片」，"
-        + "不能说明「拿同一团线量的」。");
-    } else if (usedProfiles.length && !usedProfiles.includes(referenceMaterialProfileId)) {
-      caveats.push("系数是拿另一份材料档案量的，与本项目实际用的线不是同一团。");
-    }
-  }
+  // 这里曾经挂过一条 caveat：「B 只能说明来自实测样片，不能说明同材料」。
+  // 现在不需要了——`confidenceForSources` 会去看每条来源的 materialProfileId，
+  // 材料对不上的根本到不了 B。**用一个真正的保证取代了一句提醒**：
+  // 提醒要靠人读到才有用，保证不用。
 
   const fallback = () => ({
     level: bom.confidence,

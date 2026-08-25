@@ -59,7 +59,6 @@ const derive = (overrides = {}) => deriveVerifiedConfidence({
   bom: bom(),
   verifications: [{ weighing: weighing(), comparison: comparison(10) }],
   tolerance: TOLERANCE,
-  referenceMaterialProfileId: PROFILE,
   ...overrides
 });
 
@@ -207,29 +206,15 @@ test("D 级 BOM 的展示状态跟着它自己走，不被判定改写", () => {
   assert.equal(result.status, "spec-incomplete");
 });
 
-// ---- B 的界限 ----
+// ---- B 的界限：现在由置信判定本身保证，不再靠提醒 ----
 
-test("系数表没记它是拿哪团线量的时候，B 不许声称「同材料」", () => {
-  const result = derive({ referenceMaterialProfileId: null });
-  // PRD 13.5 的 B 要求同材料；系数表记不下这一点，就说出来。
-  assert.ok(result.caveats.some((note) => /哪一份材料档案/.test(note)));
-});
-
-test("系数是拿另一团线量的时候要点出来", () => {
-  const result = derive({
-    referenceMaterialProfileId: "99999999-9999-4999-8999-999999999999"
-  });
-  assert.ok(result.caveats.some((note) => /不是同一团/.test(note)));
-});
-
-test("材料对得上时没有提醒", () => {
+test("这里不再挂「B 可能不同材料」的提醒——材料对不上根本到不了 B", () => {
+  // 曾经这里有一条 caveat 说「B 只能说明来自实测样片，不能说明同材料」。
+  // 现在 confidenceForSources 会去看每条来源的 materialProfileId，
+  // 材料对不上的连 B 都拿不到。**用一个真正的保证取代了一句提醒**：
+  // 提醒要靠人读到才有用，保证不用。相应的测试在 tests/bom.test.mjs。
   assert.deepEqual(derive().caveats, []);
-});
-
-test("提醒不阻止升到 A——它是提醒，不是拦路的东西", () => {
-  const result = derive({ referenceMaterialProfileId: null });
-  assert.equal(result.level, "A");
-  assert.ok(result.caveats.length > 0);
+  assert.equal(derive().level, "A");
 });
 
 test("没有 BOM 时直接抛错", () => {

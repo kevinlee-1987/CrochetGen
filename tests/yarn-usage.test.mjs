@@ -9,7 +9,14 @@ import test from "node:test";
 import { COEFFICIENT_KEYS } from "../src/bom.mjs";
 import { computeYarnItems } from "../src/yarn-usage.mjs";
 
-const measured = (reference) => ({ kind: "measured-swatch", reference, sampleCount: 12 });
+// 实测样片要说清是拿哪一团线量的：PRD 13.5 的 B 要求同材料。
+// 这里量的正是本项目在用的那份档案，所以能到 B。
+const measured = (reference) => ({
+  kind: "measured-swatch",
+  reference,
+  sampleCount: 12,
+  materialProfileId: "11111111-1111-4111-8111-111111111111"
+});
 
 const REFERENCE_CONDITIONS = {
   stitchesPer10cm: 20,

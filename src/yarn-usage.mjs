@@ -70,6 +70,7 @@ export function computeYarnItems({
 }) {
   if (contributions.length === 0) return [];
 
+  // 先判一次「系数齐不齐」——这一层与材料无关，整类线材共用。
   const availability = assessAvailability(table, "yarn");
   const conditionProblem = availability.usable ? checkConditions(table, projectGauge) : null;
   const entriesById = new Map((palette?.entries ?? []).map((entry) => [entry.designPaletteId, entry]));
@@ -151,7 +152,11 @@ export function computeYarnItems({
       estimatedGrams,
       // 只有购买包装向上取整——买线只能整团买。
       purchaseUnits: Math.ceil(estimatedGrams / skeinGrams),
-      confidence: availability.confidence,
+      // **置信按组判**：材料是逐组不同的。整类线材共用一个置信等级，
+      // 等于让一团线的实测样片替另一团线背书（PRD 13.5 的 B 要求同材料）。
+      confidence: assessAvailability(table, "yarn", {
+        materialProfileIds: [group.materialProfileId]
+      }).confidence,
       missing: []
     };
   });

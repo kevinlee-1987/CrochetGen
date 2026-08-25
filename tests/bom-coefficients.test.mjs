@@ -14,7 +14,14 @@ import {
 } from "../src/bom-coefficients.mjs";
 import { COEFFICIENT_KEYS, validateCoefficientTable } from "../src/bom.mjs";
 
-const measured = (reference) => ({ kind: "measured-swatch", reference, sampleCount: 12 });
+// 实测样片必须说清是拿哪一团线量的，否则 PRD 13.5 的 B（同材料）就没有依据。
+const YARN_PROFILE = "33333333-3333-4333-8333-333333333333";
+const measured = (reference, materialProfileId = YARN_PROFILE) => ({
+  kind: "measured-swatch",
+  reference,
+  sampleCount: 12,
+  materialProfileId
+});
 
 async function placeholder() {
   return loadCoefficientTable(PLACEHOLDER_TABLE_PATH);
@@ -101,7 +108,7 @@ test("降级的粒度是条目：缺填充棉密度只让填充棉那项降 D", 
   });
   assert.equal(validateCoefficientTable(table).ok, true);
 
-  const yarn = assessAvailability(table, "yarn");
+  const yarn = assessAvailability(table, "yarn", { materialProfileIds: [YARN_PROFILE] });
   assert.equal(yarn.usable, true, "线材条目的依赖齐了，就该算得出");
   assert.equal(yarn.confidence, "B", "全部实测样片");
 
@@ -120,7 +127,7 @@ test("只缺一项也算不出整条——条目要么整条算得出，要么�
     seamAllowanceMetres: { value: 0.3, unit: "metre", source: measured("样片 A") }
     // 少了 wasteRate
   });
-  const yarn = assessAvailability(table, "yarn");
+  const yarn = assessAvailability(table, "yarn", { materialProfileIds: [YARN_PROFILE] });
   assert.equal(yarn.usable, false);
   assert.equal(yarn.missing.length, 1);
   assert.match(yarn.missing[0], /wasteRate|损耗/);
@@ -138,9 +145,16 @@ test("置信等级取该条目实际依赖的那几项里最弱的一档", () =>
     stuffingDensityGramsPerCm3: { value: 0.03, unit: "gram-per-cm3", source: measured("样片 B") }
   });
   // 线材依赖里混进一个研究基线，整条就是 C。
-  assert.equal(assessAvailability(table, "yarn").confidence, "C");
+  assert.equal(
+    assessAvailability(table, "yarn", { materialProfileIds: [YARN_PROFILE] }).confidence,
+    "C"
+  );
   // 填充棉只依赖那一项实测，所以是 B——不该被线材那边的基线拖下去。
-  assert.equal(assessAvailability(table, "stuffing").confidence, "B");
+  // 填充棉那一项的系数也来自实测样片；这里传的是它所依赖的那份材料。
+  assert.equal(
+    assessAvailability(table, "stuffing", { materialProfileIds: [YARN_PROFILE] }).confidence,
+    "B"
+  );
 });
 
 test("认不出的条目类型是程序错误，不是「暂时算不出」", () => {
@@ -219,4 +233,50 @@ test("测量条件可以记下它是拿哪份材料档案量的，填了就必�
     validateCoefficientTable({ ...base, referenceConditions: { ...conditions, materialProfileId: "not-a-uuid" } }).ok,
     false
   );
+});
+
+test("只到 C 时说清是「来源类型不够」还是「不知道那是哪一团线」", async () => {
+  const base = await placeholder();
+  const anonymous = { kind: "measured-swatch", reference: "某次样片", sampleCount: 12 };
+  const table = {
+    ...base,
+    coefficients: Object.fromEntries(COEFFICIENT_KEYS.map((key) => [
+      key,
+      { ...base.coefficients[key], value: 0.01, source: anonymous }
+    ]))
+  };
+
+  // 两者要补的东西完全不同：一个要补记录，一个要重新量。
+  const unknown = assessAvailability(table, "yarn", { materialProfileIds: [YARN_PROFILE] });
+  assert.equal(unknown.confidence, "C");
+  assert.match(unknown.caveats[0], /没有说明是拿哪一团线量的/);
+
+  const wrongYarn = assessAvailability(
+    { ...table, coefficients: Object.fromEntries(COEFFICIENT_KEYS.map((key) => [
+      key,
+      { ...base.coefficients[key], value: 0.01, source: { ...anonymous, materialProfileId: YARN_PROFILE } }
+    ])) },
+    "yarn",
+    { materialProfileIds: ["99999999-9999-4999-8999-999999999999"] }
+  );
+  assert.equal(wrongYarn.confidence, "C");
+  assert.match(wrongYarn.caveats[0], /另一团线/);
+});
+
+test("研究基线到 C 时不挂材料提醒——它本来就不声称同材料", async () => {
+  const base = await placeholder();
+  const table = {
+    ...base,
+    coefficients: Object.fromEntries(COEFFICIENT_KEYS.map((key) => [
+      key,
+      {
+        ...base.coefficients[key],
+        value: 0.01,
+        source: { kind: "research-baseline", reference: "某研究", sampleCount: null }
+      }
+    ]))
+  };
+  const result = assessAvailability(table, "yarn", { materialProfileIds: [YARN_PROFILE] });
+  assert.equal(result.confidence, "C");
+  assert.deepEqual(result.caveats, [], "补材料身份对研究基线没有用，别给一条做不到的提示");
 });

@@ -70,7 +70,8 @@ const COEFFICIENT_TABLE_FIELDS = new Set([
 const COEFFICIENT_FIELDS = new Set(["value", "unit", "source"]);
 // 来源里刻意没有 confidence：置信等级是从来源推出来的结论，不是可以另行填写的字段。
 // 允许它被写死，就等于允许一份研究基线自称 B 级。
-const SOURCE_FIELDS = new Set(["kind", "reference", "sampleCount"]);
+// measured-swatch 必须说清是拿哪一团线量的，否则「同材料」这句话就没有依据。
+const SOURCE_FIELDS = new Set(["kind", "reference", "sampleCount", "materialProfileId"]);
 
 const BOM_FIELDS = new Set([
   "schemaVersion",
@@ -213,7 +214,13 @@ function validateSourceInto(source, addError, at) {
     );
   }
   if (source.kind === "measured-swatch") {
-    if (!Number.isInteger(source.sampleCount) || source.sampleCount < MIN_MEASURED_SAMPLE_COUNT) {
+    if (Object.hasOwn(source, "materialProfileId")
+    && source.materialProfileId !== null
+    && (typeof source.materialProfileId !== "string" || !UUID_PATTERN.test(source.materialProfileId))) {
+    addError(`${at}.materialProfileId`, "INVALID_UUID", "材料档案 id 必须是 UUID 或 null。");
+  }
+
+  if (!Number.isInteger(source.sampleCount) || source.sampleCount < MIN_MEASURED_SAMPLE_COUNT) {
       addError(
         `${at}.sampleCount`,
         "INVALID_SAMPLE_COUNT",
@@ -501,14 +508,23 @@ export function resolveCoefficient(table, key) {
  * A 永远推不出来：A 的定义是「当前锁定项目版本已完成合格称重和复核」，
  * 那是对成品的验证，不是对系数的验证，Phase E 才可能达到。
  */
-export function confidenceForSources(sources) {
+export function confidenceForSources(sources, { materialProfileIds = null } = {}) {
   if (!Array.isArray(sources) || sources.length === 0) return "D";
   // 按下标逐个取，不用 every——它会跳过数组空洞，于是一个来源都没有的
   // new Array(n) 会被判成 B。而按系数键下标写 sources[i] 正是调用方最自然的写法。
   const entries = [];
   for (let index = 0; index < sources.length; index += 1) entries.push(sources[index]);
   if (!entries.every((source) => isUsableSource(source))) return "D";
-  return entries.every((source) => source.kind === "measured-swatch") ? "B" : "C";
+  if (!entries.every((source) => source.kind === "measured-swatch")) return "C";
+
+  // PRD 13.5 的 B 是「使用**同材料**、钩针和相近 gauge 的合格样本」。
+  // 只看来源类型就判 B，等于让一个在棉线上量出来的系数替腈纶项目背书。
+  // 所以 B 还要求每条来源都说清它是拿哪一团线量的，且那团线正是本项目在用的。
+  //
+  // 调用方没给材料时一律降到 C：宁可少说一档，也不说一句没有依据的话。
+  if (!Array.isArray(materialProfileIds) || materialProfileIds.length === 0) return "C";
+  const allowed = new Set(materialProfileIds);
+  return entries.every((source) => allowed.has(source.materialProfileId)) ? "B" : "C";
 }
 
 /** 置信等级对应的展示状态。二者必须同步，否则界面会说出与数据不符的话。 */

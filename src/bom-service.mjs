@@ -255,8 +255,7 @@ export function createBomService({
       verified: deriveVerifiedConfidence({
         bom,
         verifications: await listVerifications(projectId).catch(() => []),
-        tolerance: table?.verificationTolerance ?? null,
-        referenceMaterialProfileId: table?.referenceConditions?.materialProfileId ?? null
+        tolerance: table?.verificationTolerance ?? null
       })
     };
   };
