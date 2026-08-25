@@ -233,8 +233,9 @@ web-server 的常驻 `jobs` Map 里、起服务后不再刷新，于是运行期
      只是没有登录这件事；`GET` 答 200 而 `DELETE` 答「查无此路由」，
      对调用方来说像是路由消失了。而且 `/api/*` 的调用方一律按 JSON 解析响应，
      回 `text/plain` 会让它们报一个跟这件事毫无关系的错。
-5. **前端资源：多一个 `/session-panel.js`，另有四份内容变了。**
-   `/session-panel.js` 改造前 404，因为这个文件那时不存在。
+5. **前端资源：多了 `/session-panel.js` 与 `/model-status.js`，另有四份内容变了。**
+   这两个文件改造前 404，因为它们那时不存在（`/model-status.js` 是模型接入状态页，
+   两种租户模式下都要能取到——它说的是「接的是谁」，与租户无关）。
    `web/index.html` 多两个节点（`#session-bar`、`#ownership-notice`，都带 `hidden`）、
    `web/app.css`、`web/creative-workspace.js`、`web/app.js` 内容也变了。
    其中 `app.js` 的 `responseJson` 改了错误取值：

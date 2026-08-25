@@ -296,6 +296,16 @@ function sizedSuggestion(suggestion, content) {
 export function createFakeCreativeProvider({ delayMs = 0 } = {}) {
   if (!Number.isFinite(delayMs) || delayMs < 0) throw new TypeError("delayMs must be a non-negative number");
   return {
+    /**
+     * 自报「我是假的」。
+     *
+     * 状态页要分清三种情况：接了真模型、在用内置假数据、注入了一个说不出是谁的
+     * provider。**把第二种说成第三种、或反过来，都会误导人**——
+     * 一个真在花钱的部署看起来像在用假数据，或者反过来让人以为已经接通了。
+     * 假 provider 自己说出来，比让上层靠「有没有 describe」去猜要准。
+     */
+    describe: () => ({ vendor: "fake", model: "fixture-v1", promptVersion: "creative-v1", promptSha256: null }),
+
     async suggestDesign({ messages = [], currentDesign = null, signal } = {}) {
       await delay(delayMs, signal);
       const content = latestUserText(messages);

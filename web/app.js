@@ -2,6 +2,7 @@ import { mountInputPreview, mountPreview } from "/preview.js";
 import { downloadMultiPartProjectPdf, downloadPatternPdf } from "/pdf-export.js";
 import { estimateRegeneratedPattern, formatDirection } from "/parameters.js";
 import { mountSessionPanel, reportOwnershipDiagnostics } from "/session-panel.js";
+import { mountModelStatus } from "/model-status.js";
 
 const form = document.querySelector("#generation-form");
 const modelInput = document.querySelector("#model-input");
@@ -1700,6 +1701,7 @@ async function restoreLastJob() {
 }
 
 void mountSessionPanel();
+void mountModelStatus();
 refreshHistoryButton.addEventListener("click", () => void refreshHistory());
 for (const button of previewModeButtons) {
   button.addEventListener("click", () => setPreviewMode(button.dataset.previewMode));

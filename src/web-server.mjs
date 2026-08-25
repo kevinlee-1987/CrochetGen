@@ -68,6 +68,7 @@ const pdfExportScriptPath = path.join(projectRoot, "web", "pdf-export.js");
 const parametersScriptPath = path.join(projectRoot, "web", "parameters.js");
 const creativeWorkspaceScriptPath = path.join(projectRoot, "web", "creative-workspace.js");
 const sessionPanelScriptPath = path.join(projectRoot, "web", "session-panel.js");
+const modelStatusScriptPath = path.join(projectRoot, "web", "model-status.js");
 const loginPagePath = path.join(projectRoot, "web", "login.html");
 const loginScriptPath = path.join(projectRoot, "web", "login.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
@@ -2146,6 +2147,7 @@ export function createCrochetGenServer({
     ["/parameters.js", { file: parametersScriptPath, contentType: "text/javascript" }],
     ["/creative-workspace.js", { file: creativeWorkspaceScriptPath, contentType: "text/javascript" }],
     ["/session-panel.js", { file: sessionPanelScriptPath, contentType: "text/javascript" }],
+    ["/model-status.js", { file: modelStatusScriptPath, contentType: "text/javascript" }],
     // 登录页只在多租户模式下存在：单用户本机应用没有登录这件事。
     ...(multiTenant
       ? [
@@ -2309,6 +2311,62 @@ export function createCrochetGenServer({
     // 指名报出来还不够：看日志的人得知道下一步去哪儿做。
     if (waitingForAssignment > 0) log(`[ownership] ${OWNERSHIP_ASSIGN_HINT}`);
     if (broken > 0) log(`[ownership] ${OWNERSHIP_REPAIR_HINT}`);
+  };
+
+  /**
+   * 模型接入状态（只读）。
+   *
+   * 存在的理由是一个具体的洞：「接的是谁」原本只写在启动日志那一行，
+   * 而远程访问的人看不到 stdout。**「以为接通了其实没有」是这一层最贵的错误**——
+   * 假数据的产出看起来完全正常，人会照着它一路做下去。
+   *
+   * 三种状态必须分得清，任意两种混起来都会误导人：
+   *
+   * - `connected: false` —— 在用内置假数据。假 provider 自己会自报家门。
+   * - `connected: true` —— 真接了，说得出是哪一家、哪个型号、哪一版提示词。
+   * - `connected: null` —— 注入了一个**说不出是谁**的 provider（测试里常见）。
+   *   这是「不知道」，不是「没接」。把它说成没接，会让一个真在花钱的部署
+   *   看起来像在用假数据。
+   *
+   * **凭证一个字符都不出现在这里**，连尾部几位也不给：这一页根本不需要展示它。
+   * `apiKeyEnv` 是环境变量**名**，不是秘密，而且它正是缺凭证时人要去设的那个。
+   */
+  const modelStatus = async () => {
+    const described = typeof creativeProvider?.describe === "function"
+      ? creativeProvider.describe()
+      : null;
+
+    let connected = null;
+    let message = "创意对话接了一个自定义 provider，它说不出自己是谁——这里也就说不出。";
+    let provider = null;
+    if (described === null) {
+      // 保持 connected = null：说不出就是说不出。
+    } else if (described.vendor === "fake") {
+      connected = false;
+      message = "创意对话使用内置假数据：未设置 CROCHETGEN_LLM_VENDOR，不会调用任何模型。";
+    } else {
+      connected = true;
+      message = null;
+      provider = {
+        vendor: described.vendor,
+        model: described.model,
+        baseUrl: described.baseUrl ?? null,
+        apiKeyEnv: described.apiKeyEnv ?? null,
+        structuredOutput: described.structuredOutput ?? null,
+        promptVersion: described.promptVersion ?? null,
+        promptSha256: described.promptSha256 ?? null
+      };
+    }
+
+    // 没配上限时 `today` 是 **null＝不适用**，不是「今天用了 0 次」：
+    // 根本没有在统计，给一个 0 等于说「统计过了，结果是零」。
+    const quota = {
+      configured: Boolean(quotaConfig?.configured),
+      description: describeQuotaConfig(quotaConfig),
+      today: usageQuota ? await usageQuota.summary({ ownerId: currentOwnerId() }) : null
+    };
+
+    return { connected, message, provider, quota };
   };
 
   /**
@@ -2642,6 +2700,22 @@ export function createCrochetGenServer({
           } catch (error) {
             sendLegacyError(response, error);
           }
+          return;
+        }
+        if (url.pathname === "/api/model-status") {
+          if (request.method !== "GET") {
+            // 这一页是**只读**的。凭证仍然只从环境变量来，界面上填不了也改不了——
+            // 一个能填 API Key 的界面会正面动「凭证绝不进仓库、日志、响应」那条规矩，
+            // 那是一次要单独决定的降级，不该顺手做掉。
+            sendJson(response, 405, {
+              code: "MODEL_STATUS_READ_ONLY",
+              message: "模型接入状态只能读，配置改在环境变量里。",
+              fieldErrors: [],
+              requestId
+            });
+            return;
+          }
+          sendJson(response, 200, await modelStatus());
           return;
         }
         if (request.method === "GET" && url.pathname === "/api/jobs") {
