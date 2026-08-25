@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4efe5">
+  <meta name="description" content="CrochetGen 登录：本工具为邀请制，账号由管理者创建，不开放自助开户。">
+  <title>登录 · CrochetGen</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23d7654c'/%3E%3Ctext x='32' y='38' text-anchor='middle' font-family='Arial' font-size='19' font-weight='700' fill='white'%3ECG%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="site-header">
+    <span class="brand">
+      <span class="brand-mark">CG</span>
+      <span>CrochetGen</span>
+    </span>
+    <span class="build-badge">LOCAL RESEARCH BUILD</span>
+  </header>
+
+  <main class="login-shell">
+    <section class="login-card" aria-labelledby="login-title">
+      <p class="eyebrow">SIGN IN</p>
+      <h1 id="login-title">登录 CrochetGen</h1>
+      <p class="login-lede">本工具是邀请制的：账号由管理者创建，这里不开放自助开户。忘记口令请联系为你开账号的人重置。</p>
+
+      <form id="login-form" class="login-form" method="post" action="/api/session" novalidate>
+        <div class="login-field">
+          <label for="login-username">用户名</label>
+          <input
+            id="login-username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+            aria-describedby="login-error">
+        </div>
+
+        <div class="login-field">
+          <label for="login-password">口令</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            aria-describedby="login-error">
+        </div>
+
+        <!-- 出错时才有内容。aria-live 让读屏软件在不移动焦点的情况下也能听到失败原因。 -->
+        <p id="login-error" class="login-error" role="status" aria-live="polite"></p>
+
+        <button id="login-submit" class="login-submit" type="submit">登录</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="/login.js" type="module"></script>
+</body>
+</html>

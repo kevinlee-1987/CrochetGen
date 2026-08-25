@@ -45,6 +45,26 @@ function rethrowStoreError(error) {
   throw new ConceptAssetServiceError(error.code, messages[error.code], { statusCode });
 }
 
+/**
+ * 把「这一笔厂商调用」挂到错误身上带出去。
+ *
+ * 上层的成本上限只认 `error.providerCall.calledProvider`：没有这个字段就当成
+ * 「没打到厂商」，一笔都不记。所以厂商返回**之后**的任何失败都必须经过这里，
+ * 否则就成了「图出了、钱花了、账上一片空白」。
+ */
+function attachProviderCall(error, providerCall) {
+  if (error && typeof error === "object" && !Object.isFrozen(error)) {
+    return Object.assign(error, { providerCall });
+  }
+  // 连挂个字段都挂不上的抛出物（原始值、冻结对象）也不能把这笔账吞掉，包一层带出去。
+  return Object.assign(
+    new ConceptAssetServiceError("CONCEPT_ASSET_PERSIST_FAILED", "概念图已生成但保存失败。", {
+      statusCode: 500
+    }),
+    { providerCall, cause: error }
+  );
+}
+
 export function parseUnclearRegions(raw) {
   if (raw === undefined || raw === null || raw === "") return [];
   let parsed;
@@ -134,6 +154,9 @@ export function createConceptAssetService({
     },
 
     async getAssetBinary(projectId, assetId) {
+      // 同文件的 listAssets / getAsset 都先读项目，只有这里没读——而项目正是归属的把关点。
+      // 少这一句，概念图的二进制就绕过了整个创意侧的归属校验。
+      await projectStore.readProject(projectId);
       try {
         const asset = await store.readAsset(projectId, assetId);
         return { asset, binary: await store.readAssetBinary(projectId, assetId) };
@@ -184,7 +207,8 @@ export function createConceptAssetService({
       if (previous?.status === "completed") {
         const items = [];
         for (const assetId of previous.assetIds) items.push(await store.readAsset(projectId, assetId));
-        return { requestId, images: items };
+        // 重放：这一次一个字都没发给厂商，所以不是「用量不知道」，是**不适用**。
+        return { requestId, images: items, providerCall: { calledProvider: false, usage: null } };
       }
       if (previous?.status === "failed") {
         throw new ConceptAssetServiceError(previous.error.code, previous.error.message, {
@@ -237,32 +261,54 @@ export function createConceptAssetService({
           assetIds: [],
           error: { code: safeCode, message: safeMessage, statusCode: safeStatusCode }
         });
-        throw new ConceptAssetServiceError(safeCode, safeMessage, { statusCode: safeStatusCode });
+        // 打到厂商才算一次花钱的调用。
+        //
+        // 注意 requestConceptImages 的入参校验（CONCEPT_PROVIDER_INVALID_REQUEST）
+        // 抛在**这个 try 里面**——它发生在真正调用厂商之前，一分钱都没花。
+        // 早先这里的注释说它「抛在 try 之外」，那是假话，后果是用户能拿格式错误的
+        // 请求把自己当天的配额吃光。判据只能是「厂商到底被调用了没有」，
+        // 不能是「有没有抛错」。
+        // 真打过厂商的那几支拿不到 result，所以用量是**不知道**（null），不是 0。
+        const calledProvider = safeCode !== "CONCEPT_PROVIDER_INVALID_REQUEST";
+        throw attachProviderCall(
+          new ConceptAssetServiceError(safeCode, safeMessage, { statusCode: safeStatusCode }),
+          { calledProvider, usage: null }
+        );
       }
 
-      const created = [];
-      for (const image of result.images) {
-        created.push(await store.writeAssetWithId(projectId, idFactory(), {
-          projectId,
-          designRevision: project.confirmedDesignRevision,
-          role: image.role,
-          source: "provider",
-          unclearRegions: image.unclearRegions,
-          provider: {
-            name: result.provider,
-            model: result.model,
-            promptVersion: result.promptVersion,
-            seed: image.seed
-          },
-          referenceHashes,
-          createdAt: now()
-        }, image.binary));
+      // 厂商已经返回，这一笔钱就已经花掉了。**从这里往下的每一条失败路径都必须
+      // 带着 providerCall 出去**：落盘、完成生成这些是我们自己的问题，
+      // 记不记这笔账却与它们无关。
+      // usage 是厂商自己报的那一份（concept-provider 的 resultFields 里有 usage，
+      // 并且原样透传回来）；厂商没报才是 null＝不知道，绝不拿 0 去填。
+      const providerCall = { calledProvider: true, usage: result.usage ?? null };
+      try {
+        const created = [];
+        for (const image of result.images) {
+          created.push(await store.writeAssetWithId(projectId, idFactory(), {
+            projectId,
+            designRevision: project.confirmedDesignRevision,
+            role: image.role,
+            source: "provider",
+            unclearRegions: image.unclearRegions,
+            provider: {
+              name: result.provider,
+              model: result.model,
+              promptVersion: result.promptVersion,
+              seed: image.seed
+            },
+            referenceHashes,
+            createdAt: now()
+          }, image.binary));
+        }
+        await store.completeGeneration(projectId, requestId, {
+          status: "completed",
+          assetIds: created.map((asset) => asset.id)
+        });
+        return { requestId, images: created, providerCall };
+      } catch (error) {
+        throw attachProviderCall(error, providerCall);
       }
-      await store.completeGeneration(projectId, requestId, {
-        status: "completed",
-        assetIds: created.map((asset) => asset.id)
-      });
-      return { requestId, images: created };
     },
 
     // 同一角色下只允许一张已选择的概念图；选中新的会把旧的降回候选。

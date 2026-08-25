@@ -184,8 +184,9 @@ export function createCreativeProjectService({
       return store.updateProject(saved);
     },
 
-    async listProjects() {
-      return store.listProjects();
+    /** ownerId 原样透传给 store：这一层不该有「不过滤」的重载，缺了就让 store 抛。 */
+    async listProjects(options) {
+      return store.listProjects(options);
     },
 
     async getProject(projectId) {
@@ -374,6 +375,18 @@ export function createCreativeProjectService({
     },
 
     async getDesignRevision(projectId, revision) {
+      // 多租户下先读一遍项目，理由不是「顺手校验一下」：readDesignRevision 会把项目目录
+      // 不存在的 ENOENT 一并改写成 DESIGN_REVISION_NOT_FOUND，而别人的项目走的是
+      // CREATIVE_PROJECT_NOT_FOUND——两种 404 的 code 一旦不同，这个接口就是一台
+      // 「这个 id 是不是真的存在」的预言机，任何登录用户都能拿它枚举全站项目 id。
+      // 先读项目让两种情况都在同一步、以同一个错误结束。其余子资源（BOM、装配、
+      // 称重、配色、部件形状、部件任务）本来就是这么做的，这里是漏掉的一处。
+      //
+      // 但预言机只在有「谁」这个维度时才成立：单用户模式那台机器上没有别人可枚举，
+      // 这次读盘剩下的唯一效果就是把改造前的 DESIGN_REVISION_NOT_FOUND 换成
+      // CREATIVE_PROJECT_NOT_FOUND——为一个不存在的威胁改掉接口行为。
+      // store 那边的归属校验也是这么分的（多租户才读 project.json）。
+      if (store.mode === "multi") await store.readProject(projectId);
       return store.readDesignRevision(projectId, revision);
     },
 
@@ -414,7 +427,9 @@ export function createCreativeProjectService({
             requestId,
             userMessage: publicMessage(previousUserMessage),
             assistantMessage: publicMessage(previousAssistantMessage),
-            designRevision: await store.readDesignRevision(projectId, previousAssistantMessage.designRevision)
+            designRevision: await store.readDesignRevision(projectId, previousAssistantMessage.designRevision),
+            // 重放：这一次一个字都没发给厂商，所以不是「用量不知道」，是**不适用**。
+            providerCall: { calledProvider: false, usage: null }
           };
         }
         if (previousAssistantMessage?.status === "failed") {
@@ -542,7 +557,13 @@ export function createCreativeProjectService({
             diagnostic: { providerError: { code: diagnosticCode } },
             createdAt: failedAt
           });
-          throw new CreativeProjectServiceError(safeCode, safeMessage, { statusCode: safeStatusCode });
+          // 调用方（成本上限）要能分清这次失败到底有没有真的打到厂商：
+          // 打过就该记一笔账（厂商多半已经计费），而 usage 是**不知道**，不是 0。
+          // 参数校验那几种失败抛在这个 try 之外，身上没有这个字段，也就不会被记账。
+          throw Object.assign(
+            new CreativeProjectServiceError(safeCode, safeMessage, { statusCode: safeStatusCode }),
+            { providerCall: { calledProvider: true, usage: providerResult?.usage ?? null } }
+          );
         }
 
         const assistantMessage = {
@@ -569,7 +590,16 @@ export function createCreativeProjectService({
           requestId,
           userMessage: publicMessage(userMessage),
           assistantMessage: publicMessage(assistantMessage),
-          designRevision
+          designRevision,
+          /**
+           * 这次调用的厂商用量，交给成本上限用（门槛 5 的 maxTokensPerDay）。
+           *
+           * 三种情况必须分得开：`calledProvider: false` 是重放，压根没调厂商（不适用）；
+           * `calledProvider: true, usage: null` 是真调了但**厂商没报用量**（不知道）；
+           * `usage` 里的数字才是厂商自己报的。这里绝不拿 0 去填第二种——
+           * 补出来的 0 会被当成事实用在账上，而账面会永远比真实便宜。
+           */
+          providerCall: { calledProvider: true, usage: providerResult.usage ?? null }
         };
       });
     }

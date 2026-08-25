@@ -3817,6 +3817,14 @@ export function mountCreativeWorkspace(root = document) {
     renderProjectList();
     try {
       const body = await creativeJson(await fetch("/api/creative-projects", { cache: "no-store" }));
+      // 「哪几条老项目没被列出来」通过 DOM 事件交给会话面板，而不是 import 它：
+      // 这个文件里的纯函数被 Node 测试直接 import，多一条浏览器专属的顶层依赖
+      // 就会让那一整批测试连模块都载不进来。
+      // 多租户下响应里根本没有 diagnostics 这个键，那时传出去的是 null＝
+      // 「这台部署不在响应里说这件事」，不是「说了、一条都没有」。
+      document.dispatchEvent(new CustomEvent("crochetgen:ownership-diagnostics", {
+        detail: { scope: "creative-projects", diagnostics: body.diagnostics ?? null }
+      }));
       listState = { status: "ready", items: body.items ?? [], error: null };
     } catch (error) {
       listState = { status: "failed", items: [], error };

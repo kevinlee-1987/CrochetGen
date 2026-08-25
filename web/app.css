@@ -770,6 +770,8 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 
 @media (max-width: 560px) {
   .site-header { height: auto; min-height: 64px; padding: 9px 12px; flex-wrap: wrap; gap: 4px 10px; }
+  .session-bar { order: 2; }
+  .session-user { font-size: 11px; }
   .build-badge { display: none; }
   .workspace-nav { order: 3; width: 100%; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
   .workspace-nav::-webkit-scrollbar { display: none; }
@@ -870,3 +872,57 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .trial-weighing-color-fields { display: flex; flex-wrap: wrap; gap: 10px; }
 .trial-weighing-color-fields label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
 .trial-weighing-color-fields input, .trial-weighing-color-fields select { min-width: 108px; }
+
+/* F：登录页。只在多租户模式下会被用到，样式跟着现有面板走。
+   对比度按 AA 取值：--ink 在 --white 上约 15:1，错误提示的红在白底上 5.9:1，
+   不靠颜色单独表意——出错时同时给出文字，并把 aria-invalid 打在输入框上。 */
+.login-shell { width: min(440px, calc(100% - 40px)); margin: 0 auto; padding: clamp(40px, 12vh, 96px) 0 48px; }
+.login-card { padding: clamp(24px, 5vw, 36px); border: 1px solid var(--line); border-radius: 20px; background: var(--white); box-shadow: var(--shadow); }
+.login-card h1 { margin: 6px 0 0; font-family: Georgia, "Noto Serif SC", serif; font-size: 28px; font-weight: 500; letter-spacing: -0.03em; }
+.login-lede { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.login-form { display: grid; gap: 16px; margin-top: 24px; }
+.login-field { display: grid; gap: 7px; }
+.login-field label { color: var(--ink); font-size: 13px; font-weight: 650; }
+.login-field input { height: 46px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--white); }
+.login-field input:focus-visible { border-color: var(--coral); outline: 2px solid var(--coral-dark); outline-offset: 1px; }
+.login-field input[aria-invalid="true"] { border-color: var(--coral-dark); }
+/* 没有错误时不占位，也不留一个空的红色方块。 */
+.login-error:empty { display: none; }
+.login-error { margin: 0; padding: 10px 12px; border-radius: 10px; color: var(--coral-dark); background: rgba(173, 69, 47, 0.09); font-size: 13px; line-height: 1.55; }
+.login-submit { min-height: 46px; border: 1px solid var(--coral-dark); border-radius: 10px; color: var(--white); background: var(--coral); font-size: 14px; font-weight: 700; cursor: pointer; }
+.login-submit:hover { background: var(--coral-dark); }
+.login-submit:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.login-submit[disabled] { cursor: progress; opacity: 0.72; }
+
+/* 会话与老数据提示（多租户模式才会出现；单用户模式下这两块永远是 hidden）。 */
+.session-bar { display: inline-flex; align-items: center; gap: 10px; }
+.session-user { color: var(--muted-on-deep); font-size: 12px; letter-spacing: 0.01em; }
+.session-user strong { color: var(--ink); font-weight: 700; }
+.session-logout {
+  min-height: 34px;
+  padding: 0 14px;
+  /* 边框用 --muted-on-deep 而不是 --line：--line 在米色底上只有 1.4:1，
+     而一个控件的轮廓要看得出来（WCAG 1.4.11 要求非文本对比度 3:1）。 */
+  border: 1px solid var(--muted-on-deep);
+  border-radius: 999px;
+  color: var(--ink);
+  background: var(--white);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.session-logout:hover { border-color: var(--coral-dark); color: var(--coral-dark); }
+.session-logout:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.session-logout[disabled] { cursor: progress; opacity: 0.72; }
+
+.ownership-notice {
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  border: 1px solid var(--coral-dark);
+  border-left-width: 4px;
+  border-radius: 12px;
+  background: rgba(173, 69, 47, 0.07);
+  color: var(--coral-dark);
+  font-size: 13px;
+  line-height: 1.65;
+}

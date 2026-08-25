@@ -25,9 +25,16 @@
       <a href="#job-history">历史记录</a>
     </nav>
     <span class="build-badge">LOCAL RESEARCH BUILD</span>
+    <!-- 默认隐藏：单用户模式下没有「会话」这件事，这块界面根本不该出现。 -->
+    <div id="session-bar" class="session-bar" hidden>
+      <span class="session-user">已登录 <strong id="session-username"></strong></span>
+      <button id="logout-button" class="session-logout" type="button">退出登录</button>
+    </div>
   </header>
 
   <main class="page-shell">
+    <!-- 老数据的去向：空列表和「数据被删掉了」必须让人分得开。 -->
+    <p id="ownership-notice" class="ownership-notice" role="status" aria-live="polite" hidden></p>
     <section class="intro" aria-labelledby="page-title">
       <p class="eyebrow">3D MODEL → CROCHET PATTERN</p>
       <h1 id="page-title">把简单造型，变成<br><em>能够验证</em>的钩织初稿。</h1>

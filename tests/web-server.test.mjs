@@ -325,7 +325,8 @@ test("user creates and lists a reusable trial profile", async () => {
   try {
     const emptyResponse = await fetch(`${baseUrl}/api/trial-profiles`);
     assert.equal(emptyResponse.status, 200);
-    assert.deepEqual(await emptyResponse.json(), { items: [], total: 0 });
+    // 单用户模式下列表带一份指名的 diagnostics（坏记录要报出来），一切正常时它是空的。
+    assert.deepEqual(await emptyResponse.json(), { items: [], total: 0, diagnostics: [] });
 
     const createResponse = await fetch(`${baseUrl}/api/trial-profiles`, {
       method: "POST",
@@ -966,7 +967,10 @@ f 1 2 3 4
     const response = await fetch(`${baseUrl}/api/jobs`, { method: "POST", body: form });
     assert.equal(response.status, 400);
     assert.match((await response.json()).error, /OBJ.*exactly three vertices/i);
-    assert.deepEqual(await responseJson(`${baseUrl}/api/jobs`), { items: [], total: 0 });
+    assert.deepEqual(
+      await responseJson(`${baseUrl}/api/jobs`),
+      { items: [], total: 0, diagnostics: [] }
+    );
   } finally {
     await close(server);
   }

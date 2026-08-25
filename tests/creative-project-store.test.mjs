@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { LOCAL_OWNER_ID } from "../src/ownership.mjs";
 import { createCreativeProjectStore } from "../src/creative-project-store.mjs";
 
 const FIRST_ID = "11111111-1111-4111-8111-111111111111";
@@ -63,7 +64,7 @@ test("projects survive store recreation and list newest first", async () => {
     await store.createProject(second);
 
     assert.deepEqual(await store.readProject(FIRST_ID), first);
-    assert.deepEqual(await store.listProjects(), {
+    assert.deepEqual(await store.listProjects({ ownerId: LOCAL_OWNER_ID }), {
       items: [second, first],
       total: 2,
       diagnostics: []
@@ -176,7 +177,7 @@ test("corrupt projects are diagnosed without blocking healthy projects", async (
       "utf8"
     );
 
-    assert.deepEqual(await store.listProjects(), {
+    assert.deepEqual(await store.listProjects({ ownerId: LOCAL_OWNER_ID }), {
       items: [second],
       total: 1,
       diagnostics: [{ projectId: FIRST_ID, code: "CREATIVE_PROJECT_CORRUPT" }]
@@ -242,7 +243,7 @@ test("one hundred projects list in stable updated order", async () => {
     });
 
     for (const item of projects) await store.createProject(item);
-    const listed = await store.listProjects();
+    const listed = await store.listProjects({ ownerId: LOCAL_OWNER_ID });
 
     assert.equal(listed.total, 100);
     assert.deepEqual(listed.diagnostics, []);

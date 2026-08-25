@@ -1,6 +1,7 @@
 import { mountInputPreview, mountPreview } from "/preview.js";
 import { downloadMultiPartProjectPdf, downloadPatternPdf } from "/pdf-export.js";
 import { estimateRegeneratedPattern, formatDirection } from "/parameters.js";
+import { mountSessionPanel, reportOwnershipDiagnostics } from "/session-panel.js";
 
 const form = document.querySelector("#generation-form");
 const modelInput = document.querySelector("#model-input");
@@ -223,6 +224,8 @@ function applyTrialProfile(profile) {
 
 async function loadTrialProfiles(selectedId = "") {
   const response = await responseJson(await fetch("/api/trial-profiles", { cache: "no-store" }));
+  // 哪几条老档案没被列出来——不说的话，这份列表看起来就是完整的。
+  reportOwnershipDiagnostics("trial-profiles", response.diagnostics);
   trialProfiles = response.items;
   trialProfileSelect.replaceChildren(new Option("不使用预设", ""), ...trialProfiles.map((profile) => (
     new Option(`${profile.name} · v${profile.revision}`, profile.id)
@@ -313,9 +316,27 @@ function showStatus(message, isError = false) {
   statusCard.textContent = message;
 }
 
+/**
+ * 服务端有两种错误形状，这里两种都得认。
+ *
+ * Phase 0 那批老接口回 `{ error }`；成本上限、认证与创意侧回
+ * `{ code, message, ... }`。只认 `body.error` 的后果是：一次「今天的配额用完了，
+ * 将在 xx:xx 恢复」到了界面上变成一句「HTTP 429」——服务端明明算好了具体恢复时刻，
+ * 却在唯一的消费方这里被丢掉。
+ *
+ * `resetsAt` 是上限那条独有的：拿得到就把它一并说出来，说不出「稍后再试」——
+ * 那等于让人去轮询一个我们其实算得出来的时刻。
+ */
 async function responseJson(response) {
-  const body = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
-  if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const described = body?.message ?? body?.error ?? `HTTP ${response.status}`;
+    const resetsAt = typeof body?.resetsAt === "string" ? body.resetsAt : null;
+    throw new Error(resetsAt ? `${described}（恢复时间：${resetsAt}）` : described);
+  }
+  // 状态码说成功、响应体却不是 JSON：这时候我们**不知道**服务端到底做没做成，
+  // 返回一个 null 让调用方去解引用，只会在别处炸出一个跟原因无关的报错。
+  if (body === null) throw new Error(`服务器返回了无法解析的内容（HTTP ${response.status}）。`);
   return body;
 }
 
@@ -1355,6 +1376,7 @@ function renderMultiPartProjects(projects) {
 async function refreshMultiPartProjects() {
   try {
     const projects = await responseJson(await fetch("/api/projects", { cache: "no-store" }));
+    reportOwnershipDiagnostics("projects", projects.diagnostics);
     renderMultiPartProjects(projects);
   } catch (error) {
     const failure = document.createElement("p");
@@ -1368,6 +1390,7 @@ async function refreshHistory() {
   refreshHistoryButton.disabled = true;
   try {
     const history = await responseJson(await fetch("/api/jobs", { cache: "no-store" }));
+    reportOwnershipDiagnostics("jobs", history.diagnostics);
     renderHistory(history);
     renderProjectPartPicker(history);
   } catch (error) {
@@ -1676,6 +1699,7 @@ async function restoreLastJob() {
   }
 }
 
+void mountSessionPanel();
 refreshHistoryButton.addEventListener("click", () => void refreshHistory());
 for (const button of previewModeButtons) {
   button.addEventListener("click", () => setPreviewMode(button.dataset.previewMode));

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { createServer } from "node:http";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
@@ -9,7 +10,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inspectStlBuffer } from "./stl-preflight.mjs";
 import { normalizeObjBuffer } from "./obj-import.mjs";
-import { createCreativeProjectStore } from "./creative-project-store.mjs";
+import {
+  CREATIVE_PROJECT_NOT_FOUND_MESSAGE,
+  createCreativeProjectStore
+} from "./creative-project-store.mjs";
 import { createCreativeProjectService } from "./creative-project-service.mjs";
 import { createFakeCreativeProvider } from "./creative-provider.mjs";
 import { creativeProviderFromEnv } from "./llm-provider.mjs";
@@ -31,6 +35,19 @@ import { createTrialWeighingService } from "./trial-weighing-service.mjs";
 import { compareWeighing } from "./weighing-comparison.mjs";
 import { buildTrialReport } from "./trial-report.mjs";
 import { loadCoefficientTable } from "./bom-coefficients.mjs";
+import {
+  LOCAL_OWNER_ID,
+  OwnershipError,
+  resolveOwnershipMode
+} from "./ownership.mjs";
+import { createLegacyStore } from "./legacy-store.mjs";
+import {
+  buildLogoutCookie,
+  buildSessionCookie,
+  createAuth,
+  sessionIdFromRequest
+} from "./auth.mjs";
+import { createUsageQuota, describeQuotaConfig, loadQuotaConfig } from "./usage-quota.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -40,6 +57,9 @@ const previewScriptPath = path.join(projectRoot, "web", "preview.js");
 const pdfExportScriptPath = path.join(projectRoot, "web", "pdf-export.js");
 const parametersScriptPath = path.join(projectRoot, "web", "parameters.js");
 const creativeWorkspaceScriptPath = path.join(projectRoot, "web", "creative-workspace.js");
+const sessionPanelScriptPath = path.join(projectRoot, "web", "session-panel.js");
+const loginPagePath = path.join(projectRoot, "web", "login.html");
+const loginScriptPath = path.join(projectRoot, "web", "login.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
 const configTemplatePath = path.join(projectRoot, "configs", "trial-sphere-50mm.json");
 const packageMetadata = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
@@ -66,6 +86,33 @@ const PREVIEW_ASSETS = new Map([
   ["patch.bin", { contentType: "application/octet-stream", location: (job) => path.join(job.resultPath, "patch.bin") }]
 ]);
 
+/**
+ * 「这次请求是谁」的唯一来源。
+ *
+ * 用 AsyncLocalStorage 而不是逐个函数多加一个参数，是因为所有服务都在启动时
+ * 一次性装配、闭包捕获 dataDir：lookupJob / readMaterialProfile / readPatternJob
+ * 这些注入点物理上拿不到请求参数。靠透传就必然会有漏掉的一处，
+ * 而漏掉的那一处就是跨租户泄漏口。挂在这里，resolveJob 和 readProject
+ * 这两个收口点自己就能问出「是谁」，调用方一处都不用改。
+ */
+const requestOwner = new AsyncLocalStorage();
+
+function currentRequestOwner() {
+  const context = requestOwner.getStore();
+  if (!context) {
+    // 宁可 500 也不放行：没有请求上下文就说明有人在请求之外读数据，
+    // 那时「是谁」是不知道的——不知道时不许猜一个出来。
+    throw new OwnershipError(
+      "OWNER_ID_REQUIRED",
+      "当前没有请求上下文，无法判断这次访问属于谁。"
+    );
+  }
+  return context;
+}
+
+const currentOwnerId = () => currentRequestOwner().ownerId;
+const currentOwnershipMode = () => currentRequestOwner().mode;
+
 // charset 只对文本类型有意义。给 PNG、STL 这类二进制挂 charset 是错的，
 // 严格的客户端会据此尝试按文本解码。
 const TEXT_CONTENT_TYPE = /^text\/|^application\/(json|javascript|xml)$|\+json$|\+xml$/;
@@ -86,6 +133,104 @@ function sendJson(response, status, value) {
   send(response, status, `${JSON.stringify(value)}\n`, "application/json");
 }
 
+/**
+ * 取一条错误自己的文案。
+ *
+ * 这个出口同时收两种东西：服务层抛出的 Error，和路由里就地构造的
+ * `{ code, message, statusCode }` 普通对象。原来写的是
+ * `error instanceof Error ? error.message : String(error)`，普通对象走 String()
+ * 就变成 "[object Object]"，写好的中文文案被整句丢掉。
+ *
+ * 现在只问一件事：**它身上有没有一句能给人看的话**，不管装在什么壳里。
+ * 一句都没有时返回 null＝「不知道这条错误该怎么讲」，由调用方回落到固定文案——
+ * 绝不把 "undefined"、"[object Object]" 这种字符串当成一句话交给用户。
+ */
+export function describeErrorMessage(error) {
+  if (typeof error === "string") return error.length > 0 ? error : null;
+  const message = error?.message;
+  return typeof message === "string" && message.length > 0 ? message : null;
+}
+
+/**
+ * 路由里就地构造的对外错误，一律走这里。
+ *
+ * 统一成真的 Error，是因为「同一个函数既收 Error 又收普通对象」正是
+ * "[object Object]" 那个 bug 的根：两条形态里只要有一条没人测到，
+ * 它就会安静地把文案换成一句没有意义的话。
+ */
+function httpError(code, message, statusCode, extra = {}) {
+  const error = new Error(message);
+  error.code = code;
+  error.statusCode = statusCode;
+  return Object.assign(error, extra);
+}
+
+/**
+ * 仓库自己拥有、确认不含路径的错误码：**照原样回，不被固定文案抹掉**。
+ *
+ * 500 的响应改成一句固定文案，理由是底层错误的 message 里就带着 dataDir 绝对路径
+ * （`EEXIST: ... mkdir 'C:\Users\...'`），门槛 6 优先于门槛 7。但那条规则声明的是
+ * 「500 响应**形状**」，被一并换掉的却是**内容**：下面这些 code 是这个仓库自己抛的，
+ * message 是我们自己写的中文，逐条看过——只有记录种类和账本日期行号，
+ * 没有路径、没有别人的 id、也不会把厂商原文透出来。
+ *
+ * 「你的项目文件坏了」和「服务器出问题了」是两件事：前者用户拿着 code 就知道
+ * 该去修哪一份数据，后者他只能干等。混成一句，等于把一条可行动的答复删掉。
+ *
+ * 这份名单只能手工加。加一个 code 进来之前必须确认它的 message 里没有路径、
+ * 没有别人的 id：把「自己抛的就放行」写成一条通则，迟早会放行一条带路径的。
+ */
+const SELF_OWNED_FAILURE_CODES = new Set([
+  // creative-project-store 的各类「这份 JSON 坏了」。message 一律是
+  // 「<记录种类>不是有效的 JSON。」，不含任何路径。
+  "CREATIVE_PROJECT_CORRUPT",
+  "DESIGN_REVISION_CORRUPT",
+  "CONVERSATION_CORRUPT",
+  "PART_PLAN_CORRUPT",
+  "PART_TASK_CORRUPT",
+  "PART_SHAPE_CORRUPT",
+  "ASSEMBLY_CORRUPT",
+  "TRIAL_WEIGHING_CORRUPT",
+  "BOM_CORRUPT",
+  "PALETTE_CORRUPT",
+  // usage-quota 的账本坏了。message 里只有 `<日期>.jsonl` 与行号，
+  // 运维照着就能找到那一行；对用户则说明「不是你这次操作有问题」。
+  "USAGE_LOG_CORRUPT"
+]);
+
+/**
+ * 「去哪儿指派归属」这句话只写一处。
+ *
+ * 启动日志、运行时日志、界面上那句通知都指向同一个命令；
+ * 三处各写各的，迟早有一处写的是一个早就改了名的脚本。
+ */
+export const OWNERSHIP_ASSIGN_HINT =
+  "指派归属：在服务器上运行 `node scripts/assign-owner.mjs list` 看待指派清单，"
+  + "再用 `node scripts/assign-owner.mjs assign --owner <用户名> ...` 指派（加 --yes 才真的落盘）。";
+
+const isSelfOwnedFailure = (error) => (
+  typeof error?.code === "string" && SELF_OWNED_FAILURE_CODES.has(error.code)
+);
+
+/**
+ * Phase 0 那批老接口（试钩档案、多部件项目、生成任务）的错误出口。
+ *
+ * 响应体形状 `{ error: "..." }` 是 Phase 0 就定下的，这里一个字不改。
+ * 改的是**哪一句话能被说出去**：只有我们自己判出来的那些（显式带 statusCode 的
+ * 校验错误）才回原文；落到 500 的一律换成固定文案。
+ * 底层 fs 错误的 message 里就带着 dataDir 绝对路径
+ * （`EEXIST: file already exists, mkdir 'C:\Users\...'`），原样吐出去
+ * 等于把部署路径告诉每一个调用方——门槛 6 说的正是这个。
+ */
+function sendLegacyError(response, error, fallbackStatus = 500) {
+  const status = error?.statusCode ?? fallbackStatus;
+  // 自己拥有的那几个 code 即使落在 5xx 也照原样说：见 SELF_OWNED_FAILURE_CODES。
+  const message = (status < 500 || isSelfOwnedFailure(error))
+    ? describeErrorMessage(error)
+    : null;
+  sendJson(response, status, { error: message ?? "服务器暂时无法处理此请求。" });
+}
+
 function sendCreativeProjectError(response, error, requestId) {
   const storeStatusCodes = {
     CREATIVE_PROJECT_NOT_FOUND: 404,
@@ -101,9 +246,19 @@ function sendCreativeProjectError(response, error, requestId) {
     REQUEST_TOO_LARGE: "请求内容超过允许的大小。",
     INTERNAL_ERROR: "服务器暂时无法处理此请求。"
   };
-  sendJson(response, error?.statusCode ?? storeStatusCodes[code] ?? 500, {
-    code,
-    message: standardMessages[code] ?? (error instanceof Error ? error.message : String(error)),
+  const status = error?.statusCode ?? storeStatusCodes[code] ?? 500;
+  // 落到 500 又不是我们认识的 code，就说明这条错误不是我们写的：
+  // 它的 message 可能带 dataDir 绝对路径、别人的 id（路径里就是 id），
+  // 将来还会带模型厂商的错误原文。这一类一律换成固定文案。
+  // 白名单里那几个是例外：仓库自己抛的、确认不含路径，说的也是另一件事。
+  const unexpected = status === 500
+    && !Object.hasOwn(standardMessages, code)
+    && !isSelfOwnedFailure(error);
+  sendJson(response, status, {
+    code: unexpected ? "INTERNAL_ERROR" : code,
+    message: unexpected
+      ? standardMessages.INTERNAL_ERROR
+      : (standardMessages[code] ?? describeErrorMessage(error) ?? standardMessages.INTERNAL_ERROR),
     fieldErrors: error?.fieldErrors ?? [],
     requestId,
     ...(error?.currentRevision !== undefined ? { currentRevision: error.currentRevision } : {})
@@ -475,72 +630,8 @@ function decorateTrialProfile(profile) {
   };
 }
 
-async function listTrialProfiles(dataDir) {
-  const profileDir = path.join(path.resolve(dataDir), "trial-profiles");
-  let entries;
-  try {
-    entries = await readdir(profileDir, { withFileTypes: true });
-  } catch (error) {
-    if (error?.code === "ENOENT") return { items: [], total: 0 };
-    throw error;
-  }
-  const items = await Promise.all(entries
-    .filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.json$/.test(entry.name))
-    .map((entry) => readFile(path.join(profileDir, entry.name), "utf8").then(JSON.parse)));
-  items.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-  return { items: items.map(decorateTrialProfile), total: items.length };
-}
-
-async function createTrialProfile(dataDir, input) {
-  const now = new Date().toISOString();
-  const profile = {
-    schemaVersion: "1.0.0",
-    id: randomUUID(),
-    revision: 1,
-    ...trialProfileFields(input),
-    createdAt: now,
-    updatedAt: now
-  };
-  const profileDir = path.join(path.resolve(dataDir), "trial-profiles");
-  await mkdir(profileDir, { recursive: true });
-  await writeFile(
-    path.join(profileDir, `${profile.id}.json`),
-    `${JSON.stringify(profile, null, 2)}\n`,
-    "utf8"
-  );
-  return decorateTrialProfile(profile);
-}
-
-async function readTrialProfile(dataDir, id) {
-  try {
-    return JSON.parse(await readFile(
-      path.join(path.resolve(dataDir), "trial-profiles", `${id}.json`),
-      "utf8"
-    ));
-  } catch (error) {
-    if (error?.code === "ENOENT" || error instanceof SyntaxError) return null;
-    throw error;
-  }
-}
-
-async function updateTrialProfile(dataDir, id, input) {
-  const current = await readTrialProfile(dataDir, id);
-  if (!current) return null;
-  const updated = {
-    schemaVersion: "1.0.0",
-    id,
-    revision: current.revision + 1,
-    ...trialProfileFields(input),
-    createdAt: current.createdAt,
-    updatedAt: new Date().toISOString()
-  };
-  await writeFile(
-    path.join(path.resolve(dataDir), "trial-profiles", `${id}.json`),
-    `${JSON.stringify(updated, null, 2)}\n`,
-    "utf8"
-  );
-  return decorateTrialProfile(updated);
-}
+// 试钩档案的读写、路径与归属过滤全部收进 legacy-store：
+// 散在这里的路径字面量意味着「每处都要记得带 ownerId」，那是纪律不是结构。
 
 function projectInputFields(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -587,10 +678,12 @@ function projectInputFields(input) {
   };
 }
 
-async function createMultiPartProject(dataDir, jobs, input) {
+async function createMultiPartProject(legacyStore, jobs, input) {
   const fields = projectInputFields(input);
   const resolvedParts = await Promise.all(fields.parts.map(async (part) => {
-    const job = await resolveJob(jobs, dataDir, part.jobId);
+    // resolveJob 已经按当前请求的归属过滤：别人的结果和不存在的结果在这里
+    // 走同一条 409，错误文案也一样，不给出「这个 id 存在」这条信息。
+    const job = await resolveJob(jobs, legacyStore, part.jobId);
     if (!job || job.status !== "succeeded") {
       const error = new Error(`result version ${part.jobId} is not available as a successful part`);
       error.statusCode = 409;
@@ -632,43 +725,10 @@ async function createMultiPartProject(dataDir, jobs, input) {
     createdAt: now,
     updatedAt: now
   };
-  const projectDir = path.join(path.resolve(dataDir), "projects");
-  await mkdir(projectDir, { recursive: true });
-  await writeFile(
-    path.join(projectDir, `${project.id}.json`),
-    `${JSON.stringify(project, null, 2)}\n`,
-    "utf8"
-  );
-  return project;
+  return legacyStore.writeMultiPartProject(project, currentOwnerId());
 }
 
-async function readMultiPartProject(dataDir, id) {
-  try {
-    return JSON.parse(await readFile(
-      path.join(path.resolve(dataDir), "projects", `${id}.json`),
-      "utf8"
-    ));
-  } catch (error) {
-    if (error?.code === "ENOENT" || error instanceof SyntaxError) return null;
-    throw error;
-  }
-}
-
-async function listMultiPartProjects(dataDir) {
-  const projectDir = path.join(path.resolve(dataDir), "projects");
-  let entries;
-  try {
-    entries = await readdir(projectDir, { withFileTypes: true });
-  } catch (error) {
-    if (error?.code === "ENOENT") return { items: [], total: 0 };
-    throw error;
-  }
-  const items = await Promise.all(entries
-    .filter((entry) => entry.isFile() && /^[0-9a-f-]{36}\.json$/.test(entry.name))
-    .map((entry) => readFile(path.join(projectDir, entry.name), "utf8").then(JSON.parse)));
-  items.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-  return { items, total: items.length };
-}
+// 多部件项目的读取与列表同样收进 legacy-store，理由同上。
 
 function assemblyPlanFields(project, input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
@@ -760,14 +820,16 @@ function assemblyPlanFields(project, input) {
   };
 }
 
-async function updateAssemblyPlan(dataDir, jobs, id, input) {
-  const project = await readMultiPartProject(dataDir, id);
+async function updateAssemblyPlan(legacyStore, jobs, id, input) {
+  // 归属先于一切：下面 assemblyPlanFields 与圈数校验的错误文案会带上部件名和圈数，
+  // 那两样都是别人项目的内容，必须在确认这个项目是自己的之后才允许算到。
+  const project = await legacyStore.readMultiPartProject(id, currentOwnerId());
   if (!project) return null;
   const fields = assemblyPlanFields(project, input);
   const partsById = new Map(project.parts.map((part) => [part.id, part]));
   await Promise.all(fields.steps.map(async (step, index) => {
     const targetPart = partsById.get(step.targetPartId);
-    const targetJob = await resolveJob(jobs, dataDir, targetPart.jobId);
+    const targetJob = await resolveJob(jobs, legacyStore, targetPart.jobId);
     if (!targetJob || targetJob.status !== "succeeded") {
       const error = new Error(`steps[${index}] target result is no longer available`);
       error.statusCode = 409;
@@ -801,12 +863,7 @@ async function updateAssemblyPlan(dataDir, jobs, id, input) {
     },
     updatedAt: now
   };
-  await writeFile(
-    path.join(path.resolve(dataDir), "projects", `${id}.json`),
-    `${JSON.stringify(updated, null, 2)}\n`,
-    "utf8"
-  );
-  return updated;
+  return legacyStore.writeMultiPartProject(updated, currentOwnerId());
 }
 
 function requireFeedbackMeasurement(value, name, required) {
@@ -833,7 +890,7 @@ async function readFeedback(job) {
   }
 }
 
-async function saveFeedback(job, input) {
+async function saveFeedback(legacyStore, job, input) {
   if (job.status !== "succeeded") {
     const error = new Error("feedback is only accepted for a completed pattern job");
     error.statusCode = 409;
@@ -971,7 +1028,7 @@ async function saveFeedback(job, input) {
   await writeFile(path.join(job.jobDir, "feedback.json"), serialized, "utf8");
   job.physicalStatus = feedback.physicalStatus;
   job.updatedAt = feedback.submittedAt;
-  await persistJob(job);
+  await persistJob(legacyStore, job);
   return feedback;
 }
 
@@ -1164,15 +1221,42 @@ async function parseUpload(request) {
   };
 }
 
-async function persistJob(job) {
-  await writeFile(
-    path.join(job.jobDir, "job.json"),
-    `${JSON.stringify(publicJob(job), null, 2)}\n`,
-    "utf8"
-  );
+/**
+ * 落盘形态与对外形态是**两件事**。
+ *
+ * publicJob 是给前端看的固定白名单；job.json 写的一直是它，所以往内存里的 job
+ * 挂 ownerId 不会进盘——重启后所有任务都会退化成「无归属老数据」，
+ * 而且同进程内存命中时测试根本看不出来。这里单独拼一份落盘形态：
+ * 归属只进盘，不进响应（身份不该出现在对外的任务列表里）。
+ *
+ * `ownerStampOnDisk` 是**盘上那份记录写没写 ownerId** 的原样复刻，不是当前请求者。
+ * 要它的理由：单用户模式下 legacy-store 的 ownerStampFor 判的是「传进来的这条记录
+ * 有没有 ownerId 字段」，而 publicJob 是一张白名单、永远没有这个字段。
+ * 不把盘上那一份带回去，单用户模式跑一次首页就会把多租户时期写下的归属抹平——
+ * 那是不可逆的数据损坏，原主人再也拿不回来。
+ */
+function storedJob(job) {
+  return { ...publicJob(job), ...(job.ownerStampOnDisk ?? {}) };
 }
 
-async function ensureJobProvenance(job) {
+/**
+ * 任务落盘的**唯一**出口，必须经 legacyStore。
+ *
+ * 这里以前是一句 writeFile，于是 ownerStampFor（legacy-store 里那条
+ * 「单用户模式绝不抹掉盘上已有归属」的规则）对任务这一类根本没被调用过：
+ * 全仓 writeJobRecord 一个调用方都没有。规则写在 store 里、写盘却绕过 store，
+ * 那条规则就只是一段注释。
+ */
+async function persistJob(legacyStore, job) {
+  await legacyStore.writeJobRecord(job.id, storedJob(job), job.ownerId);
+}
+
+/** 从盘上读回来的记录里，把归属戳原样摘出来：没有这个字段就是没有，不补 null。 */
+function ownerStampOf(stored) {
+  return Object.hasOwn(stored ?? {}, "ownerId") ? { ownerId: stored.ownerId } : {};
+}
+
+async function ensureJobProvenance(legacyStore, job) {
   const provenance = {
     inputSha256: job.provenance?.inputSha256 ?? null,
     generatorVersion: job.provenance?.generatorVersion ?? GENERATOR_VERSION,
@@ -1193,7 +1277,7 @@ async function ensureJobProvenance(job) {
   }
   if (changed) {
     job.provenance = provenance;
-    await persistJob(job);
+    await persistJob(legacyStore, job);
   }
   return job;
 }
@@ -1330,6 +1414,67 @@ async function persistDiagnostic(job, failure) {
   );
 }
 
+/**
+ * 生成子进程能拿到的环境变量白名单。
+ *
+ * 子进程（src/cli.mjs）跑的是纯本机几何计算，**一个模型厂商的凭证都不需要**。
+ * 而它的 stderr 会被原样写进 `<jobDir>/generation.stderr.log`，再经 diagnostic
+ * 出口对外提供——把整个 process.env 交给它，等于把 OPENAI_API_KEY 这类东西的
+ * 爆炸半径白白扩大一个进程。这里改成只给它真正要用的那几个。
+ *
+ * 白名单而不是黑名单：黑名单要求我们提前知道**所有**该挡的名字，
+ * 而下一个厂商的变量名今天还不知道；白名单只要求知道生成器自己要读什么，
+ * 那是我们说得出口的。漏了会让生成失败（吵闹、修得掉），
+ * 而黑名单漏了是静默泄漏（看不见、修不掉）。
+ */
+const GENERATION_ENV_ALLOWLIST = [
+  // 生成器自己读的（src/cli.mjs）。
+  "CROCHETGEN_REMESHER_BIN",
+  "CROCHETGEN_REMESHER_PREFIX_ARGS",
+  "CROCHETGEN_VALIDATOR_BIN",
+  "CROCHETGEN_VALIDATOR_PREFIX_ARGS",
+  "CROCHETGEN_FAULT_RENAME_EPERM_COUNT",
+  // Node 与操作系统起一个进程要用的。少了这些子进程根本跑不起来。
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SystemRoot",
+  "SystemDrive",
+  "windir",
+  "ProgramData",
+  "ProgramFiles",
+  "ProgramFiles(x86)",
+  "NUMBER_OF_PROCESSORS",
+  "OS",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "LANG",
+  "LC_ALL",
+  "TZ"
+];
+
+/**
+ * 按白名单挑一份子进程用的环境。
+ *
+ * Windows 上环境变量名不区分大小写，所以匹配也不区分——否则 `Path` 会被
+ * `PATH` 这一条漏掉，而漏掉 PATH 的后果是子进程起不来。
+ */
+function buildGenerationEnv(sourceEnv) {
+  const wanted = new Map(GENERATION_ENV_ALLOWLIST.map((name) => [name.toLowerCase(), name]));
+  const picked = {};
+  for (const [name, value] of Object.entries(sourceEnv ?? {})) {
+    if (value === undefined) continue;
+    if (!wanted.has(name.toLowerCase())) continue;
+    picked[name] = value;
+  }
+  return picked;
+}
+
 // 生成器没有自己的超时（Phase 0 既有行为）。某些参数组合会长时间不返回，
 // 于是任务永远停在 running：轮询的人永远等不到结果，子进程一直占着 CPU。
 //
@@ -1338,13 +1483,13 @@ async function persistDiagnostic(job, failure) {
 // 默认取 10 分钟：比已知最慢的合法生成宽出一大截，又不至于让人等一整天。
 const DEFAULT_GENERATION_TIMEOUT_MS = 600_000;
 
-function runGeneration(job, generationEnv, {
+function runGeneration(legacyStore, job, generationEnv, {
   timeoutMs = DEFAULT_GENERATION_TIMEOUT_MS,
   spawnGeneration = spawn
 } = {}) {
   job.status = "running";
   job.updatedAt = new Date().toISOString();
-  void persistJob(job);
+  void persistJob(legacyStore, job);
   const child = spawnGeneration(
     process.execPath,
     [
@@ -1405,7 +1550,7 @@ function runGeneration(job, generationEnv, {
       updatedAt: new Date().toISOString()
     };
     await persistDiagnostic(completed, failure);
-    await persistJob(completed);
+    await persistJob(legacyStore, completed);
     Object.assign(job, completed);
   });
   child.once("exit", async (code) => {
@@ -1453,15 +1598,18 @@ function runGeneration(job, generationEnv, {
       updatedAt: new Date().toISOString()
     };
     if (failure) await persistDiagnostic(completed, failure);
-    await persistJob(completed);
+    await persistJob(legacyStore, completed);
     Object.assign(job, completed);
   });
 }
 
-async function createJob({ dataDir, jobs, generationEnv, upload, generationOptions = {} }) {
+async function createJob({ legacyStore, jobs, generationEnv, upload, generationOptions = {} }) {
+  const { ownerId, mode: ownershipMode } = currentRequestOwner();
   let trialProfile = null;
   if (upload.trialProfileId) {
-    const selected = await readTrialProfile(dataDir, upload.trialProfileId);
+    // 别人的档案在这里读出来就是 null，与「档案不存在」走同一条 400——
+    // 否则下面那段逐字段比对就成了一个「这个档案的密度是多少」的猜测通道。
+    const selected = await legacyStore.readTrialProfile(upload.trialProfileId, ownerId);
     if (!selected) {
       const error = new Error("selected trial profile was not found");
       error.statusCode = 400;
@@ -1514,11 +1662,8 @@ async function createJob({ dataDir, jobs, generationEnv, upload, generationOptio
     throw error;
   }
   const id = randomUUID();
-  const jobDir = path.join(path.resolve(dataDir), "jobs", id);
-  const inputPath = path.join(jobDir, "input.stl");
-  const sourcePath = upload.format === "obj" ? path.join(jobDir, "source.obj") : inputPath;
-  const configPath = path.join(jobDir, "config.json");
-  const resultPath = path.join(jobDir, "result");
+  const { jobDir, inputPath, sourcePath, configPath, resultPath, recordPath } =
+    legacyStore.jobPaths(id, { format: upload.format });
   await mkdir(jobDir, { recursive: true });
   const config = JSON.parse(await readFile(configTemplatePath, "utf8"));
   const seedAxis = selectedAxis(upload.parameters);
@@ -1552,76 +1697,65 @@ async function createJob({ dataDir, jobs, generationEnv, upload, generationOptio
       generatorVersion: GENERATOR_VERSION,
       patternSchemaVersion: null
     },
+    // 归属只活在内存与 job.json 上，不进 publicJob（见 storedJob）。
+    ownerId,
+    ownershipMode,
+    // 全新的任务，盘上还没有任何一份记录，所以「盘上原本写了什么」是空的
+    // ——空对象＝这条记录本来就没有 ownerId 字段，不是「归属是 null」。
+    ownerStampOnDisk: {},
     jobDir,
     inputPath,
     sourcePath,
     configPath,
-    resultPath
+    resultPath,
+    recordPath
   };
   jobs.set(id, job);
-  await persistJob(job);
-  setImmediate(() => runGeneration(job, generationEnv, generationOptions));
+  await persistJob(legacyStore, job);
+  setImmediate(() => runGeneration(legacyStore, job, generationEnv, generationOptions));
   return job;
 }
 
-async function resolveJob(jobs, dataDir, id) {
+/**
+ * 按 id 取任务。**归属校验就在这里**——八个任务路由、多部件项目、装配计划、
+ * readPatternJob、部件任务的 lookupJob 全都经过它，
+ * 所以「某一处忘了校验归属」在结构上不再可能发生。
+ *
+ * 不是自己的任务返回 null，与「没有这个任务」完全一致：
+ * 上层已有的 `if (!job) 404` 一句都不用改，也就不会冒出一个泄漏存在性的 403。
+ */
+async function resolveJob(jobs, legacyStore, id) {
+  const { ownerId, mode } = currentRequestOwner();
+  // 归属规则只有一份，就在 legacyStore.owns 里。这里以前自己调 sameOwner，
+  // 于是单用户模式下「跳过归属判断」这条规则在 store 里成立、在这里不成立：
+  // 多租户时期写下的任务被 store 放行、又被这一层滤掉，列表里表现为
+  // JOB_RESOLVE_FAILED，按 id 读则是 404。同一条规则写两遍，迟早有一遍写得不一样。
   const active = jobs.get(id);
-  if (active) return active;
-  const jobDir = path.join(path.resolve(dataDir), "jobs", id);
-  let stored;
-  try {
-    stored = JSON.parse(await readFile(path.join(jobDir, "job.json"), "utf8"));
-  } catch (error) {
-    if (error?.code === "ENOENT" || error instanceof SyntaxError) return null;
-    throw error;
-  }
-    const job = {
+  if (active) return (await legacyStore.owns(active, ownerId)) ? active : null;
+  const stored = await legacyStore.readJobRecord(id);
+  if (!stored) return null;
+  if (!(await legacyStore.owns(stored, ownerId))) return null;
+  const job = {
     ...stored,
-    jobDir,
-    inputPath: path.join(jobDir, "input.stl"),
-    sourcePath: stored.modelSummary?.format === "obj"
-      ? path.join(jobDir, "source.obj")
-      : path.join(jobDir, "input.stl"),
-    configPath: path.join(jobDir, "config.json"),
-    resultPath: path.join(jobDir, "result")
+    ownerId,
+    ownershipMode: mode,
+    // stored.ownerId 会被上面这行请求者的 ownerId 盖掉，所以盘上原本那份
+    // 必须在这里单独留一份：单用户模式回写时要靠它把归属原样写回去。
+    ownerStampOnDisk: ownerStampOf(stored),
+    ...legacyStore.jobPaths(id, { format: stored.modelSummary?.format })
   };
   if (job.status === "queued" || job.status === "running") {
     job.status = "failed";
     job.error = "本地服务在任务完成前重新启动；请重新提交模型。";
     job.updatedAt = new Date().toISOString();
-    await persistJob(job);
+    await persistJob(legacyStore, job);
   }
-  await ensureJobProvenance(job);
+  await ensureJobProvenance(legacyStore, job);
   jobs.set(id, job);
   return job;
 }
 
-async function listJobs(jobs, dataDir) {
-  const jobsRoot = path.join(path.resolve(dataDir), "jobs");
-  let entries;
-  try {
-    entries = await readdir(jobsRoot, { withFileTypes: true });
-  } catch (error) {
-    if (error?.code === "ENOENT") return { items: [], total: 0 };
-    throw error;
-  }
-  const resolved = await Promise.all(entries
-    .filter((entry) => entry.isDirectory() && JOB_ID_PATTERN.test(entry.name))
-    .map(async (entry) => {
-      try {
-        return await resolveJob(jobs, dataDir, entry.name);
-      } catch {
-        return null;
-      }
-    }));
-  const ordered = resolved
-    .filter(Boolean)
-    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
-  return {
-    items: ordered.slice(0, 50).map(publicJob),
-    total: ordered.length
-  };
-}
+// 任务列表收进 legacy-store：它要求必传 ownerId，「列全部」这个调用方式已经不存在。
 
 export function createCrochetGenServer({
   dataDir,
@@ -1635,14 +1769,67 @@ export function createCrochetGenServer({
     generationEnv?.CROCHETGEN_GENERATION_TIMEOUT_MS ?? "",
     10
   ) || DEFAULT_GENERATION_TIMEOUT_MS,
-  spawnGeneration = spawn
+  spawnGeneration = spawn,
+  // 租户模式。默认由环境变量决定，而 resolveOwnershipMode 在没设变量时返回 "single"，
+  // 所以**不设任何租户变量的部署与改造前完全一致**：不要求登录、不做归属判断。
+  // 认不出的变量值会在这里直接抛，不会悄悄退回单用户把隔离整个关掉。
+  tenancyMode = resolveOwnershipMode(generationEnv),
+  // 成本上限（门槛 5）。同样是配置不是代码常量：没配就是不限。
+  quotaConfig = null,
+  // 认证的调参口子（并发上限、节流阈值、会话时长）。默认全走 auth.mjs 自己的默认值；
+  // 部署时调大了 UV_THREADPOOL_SIZE 就该从这里把 maxConcurrentHashes 一起调大。
+  authOptions = null,
+  /**
+   * 服务端日志的出口。
+   *
+   * 「哪条老记录卡住了等人指派」只能从这里出去：那份清单带着记录 id，
+   * 而 id 不能进任何一个按会话过滤的响应体。默认写 stderr，测试注入自己的收集器。
+   */
+  log = (line) => process.stderr.write(`${line}\n`)
 }) {
   if (typeof dataDir !== "string" || dataDir.length === 0) {
     throw new Error("dataDir is required");
   }
+  if (tenancyMode !== "single" && tenancyMode !== "multi") {
+    throw new Error('tenancyMode must be "single" or "multi"');
+  }
+  const multiTenant = tenancyMode === "multi";
+  // 单用户模式压根不构造认证：没有 auth 就没有会话、没有 401、没有登录页，
+  // 「不设租户环境变量时行为完全一致」不靠一堆 if，靠这一行。
+  /**
+   * 认证失败的原因：**只进服务端日志，绝不进响应体**。
+   *
+   * 进了响应体，登录页立刻又变成一个「这个用户名存不存在」的查询接口——
+   * 整个仓库把越权判 404 不判 403，图的就是不确认这一点。
+   * 但知道了不说也不行：一次 schemaVersion 变更、一次会话目录损坏，
+   * 会让所有人被静默登出，而运维手上一行线索都没有。
+   *
+   * stage:"session" 的 NO_SESSION 是每个匿名请求的常态（首页、静态页、未登录轮询），
+   * 按 error 记会把日志刷满，反而把真正的事故盖住，所以单独跳过它。
+   * 事件本身只有 {stage, reason, at}：会话 id 与用户名都不在里面——
+   * 会话 id 是凭证本身，写进日志等于把它复制一份出去。
+   */
+  const logAuthFailure = ({ stage, reason, at }) => {
+    if (stage === "session" && reason === "NO_SESSION") return;
+    log(`[auth] ${at} ${stage} 认证失败：${reason}`);
+  };
+  const auth = multiTenant
+    ? createAuth({ dataDir, onAuthFailure: logAuthFailure, ...authOptions })
+    : null;
+  const usageQuota = quotaConfig
+    ? createUsageQuota({ dataDir, config: quotaConfig })
+    : null;
   const jobs = new Map();
+  // 子进程拿到的是白名单挑过的那一份，不是整个 process.env。
+  // generationEnv 本身仍然照旧用来读租户模式与生成超时——那是本进程的事。
+  const generationChildEnv = buildGenerationEnv(generationEnv);
   const generationOptions = { timeoutMs: generationTimeoutMs, spawnGeneration };
-  const creativeProjectStore = createCreativeProjectStore({ dataDir });
+  const legacyStore = createLegacyStore({ dataDir, mode: tenancyMode });
+  const creativeProjectStore = createCreativeProjectStore({
+    dataDir,
+    mode: tenancyMode,
+    currentOwnerId
+  });
   const creativeProjectService = createCreativeProjectService({
     store: creativeProjectStore,
     provider: creativeProvider,
@@ -1657,13 +1844,13 @@ export function createCrochetGenServer({
   const partTaskService = createPartTaskService({
     store: creativeProjectStore,
     partPlanService,
-    lookupJob: (jobId) => resolveJob(jobs, dataDir, jobId),
+    lookupJob: (jobId) => resolveJob(jobs, legacyStore, jobId),
     modelAssetStore,
     // 走的是和手工上传完全相同的 createJob，不另开一条更宽松的通道。
     submitPatternJob: ({ stl, fileName, parameters }) => createJob({
-      dataDir,
+      legacyStore,
       jobs,
-      generationEnv,
+      generationEnv: generationChildEnv,
       upload: {
         model: new Blob([stl], { type: "model/stl" }),
         format: "stl",
@@ -1685,16 +1872,24 @@ export function createCrochetGenServer({
   });
   const projectPaletteService = createProjectPaletteService({
     store: creativeProjectStore,
-    listMaterialProfiles: () => listTrialProfiles(dataDir),
+    // 候选线材列表也是一个「列全部」入口：即使堵了 /api/trial-profiles，
+    // 只要有一个自己的项目 id 就能从这里拿到全站档案。ownerId 必须传进去。
+    // 这也是一处「列全部」：判不出归属的档案在这里同样会被跳过，
+    // 跳过的原因必须留下痕迹，否则候选线材少一条谁也看不出来。
+    listMaterialProfiles: async () => {
+      const listed = await legacyStore.listTrialProfiles({ ownerId: currentOwnerId() });
+      logOwnershipDiagnostics("trial-profiles", listed.diagnostics);
+      return listed;
+    },
     readMaterialProfile: async (id) => {
-      const profile = await readTrialProfile(dataDir, id);
+      const profile = await legacyStore.readTrialProfile(id, currentOwnerId());
       return profile ? decorateTrialProfile(profile) : null;
     }
   });
   // 图解按内容哈希锁定，不按 job id：同一份几何重跑一次产出相同图解，
   // 那时报「过期」只会让用户白重算一遍。BOM 与装配读的是同一份东西，所以只写一处。
   const readPatternJob = async (jobId) => {
-    const job = await resolveJob(jobs, dataDir, jobId);
+    const job = await resolveJob(jobs, legacyStore, jobId);
     if (!job || job.status !== "succeeded") return null;
     const bytes = await readFile(path.join(job.resultPath, "crochetgen-pattern.json"));
     return {
@@ -1716,7 +1911,7 @@ export function createCrochetGenServer({
     paletteService: projectPaletteService,
     readDesignRevision: (projectId, revision) => creativeProjectStore.readDesignRevision(projectId, revision),
     readMaterialProfile: async (id) => {
-      const profile = await readTrialProfile(dataDir, id);
+      const profile = await legacyStore.readTrialProfile(id, currentOwnerId());
       return profile ? decorateTrialProfile(profile) : null;
     },
     readPatternJob,
@@ -1752,7 +1947,7 @@ export function createCrochetGenServer({
       writeTrialWeighing: (id, weighing) => creativeProjectStore.writeTrialWeighing(id, weighing),
       listTrialWeighings: (id) => creativeProjectStore.listTrialWeighings(id),
       readMaterialProfile: async (id) => {
-        const profile = await readTrialProfile(dataDir, id);
+        const profile = await legacyStore.readTrialProfile(id, currentOwnerId());
         return profile ? decorateTrialProfile(profile) : null;
       }
     },
@@ -1812,7 +2007,14 @@ export function createCrochetGenServer({
    * 计划 §3 明确写了两者不合并——合并会让一份老记录突然多出几个空字段。
    */
   const collectTrialCohort = async () => {
-    const listed = await creativeProjectStore.listProjects().catch(() => ({ items: [] }));
+    // 这条汇总不需要任何资源 id，是全仓单次请求泄漏面最大的入口：
+    // 项目全表 + 任意 job 的试钩反馈。ownerId 必须一路传下去。
+    //
+    // 这里以前挂着一句 `.catch(() => ({ items: [] }))`：任何一次读失败
+    // （目录权限、磁盘错误——ENOENT 由 store 自己回空清单）都会被填成「0 个项目」，
+    // 报告于是斩钉截铁地回 projectCount:0、shortfall:10。
+    // 那不是空答案，是**编出来的**答案：读不出来时唯一诚实的回答是让这次请求失败。
+    const listed = await creativeProjectStore.listProjects({ ownerId: currentOwnerId() });
     const cohort = [];
     for (const project of listed.items ?? []) {
       const revisions = await creativeProjectStore.listTrialWeighings(project.id).catch(() => []);
@@ -1833,7 +2035,7 @@ export function createCrochetGenServer({
       const feedbacks = [];
       for (const task of tasks.items ?? []) {
         if (!task.patternJobId) continue;
-        const job = await resolveJob(jobs, dataDir, task.patternJobId);
+        const job = await resolveJob(jobs, legacyStore, task.patternJobId);
         if (!job) continue;
         const feedback = await readFeedback(job).catch(() => null);
         if (feedback) feedbacks.push({ ...feedback, jobId: task.patternJobId });
@@ -1843,1143 +2045,1753 @@ export function createCrochetGenServer({
       if (weighings.length === 0 && feedbacks.length === 0) continue;
       cohort.push({ projectId: project.id, name: project.name, weighings, feedbacks });
     }
-    return cohort;
+    // 「没算进来的那几条」必须跟着一起交出去。
+    // 报告的每个数都是拿 projects 算的，而 listProjects 会把归属未知、读不出来的
+    // 记录挡在外面——不说的话，一份「projectCount: 0，还差 10 套」的报告
+    // 看起来和「盘上真的一套都没有」一模一样。
+    return { projects: cohort, listing: listed };
   };
 
-  return createServer(async (request, response) => {
-    try {
-      const url = new URL(request.url ?? "/", "http://localhost");
-      const requestId = randomUUID();
-      if (request.method === "GET" && url.pathname === "/") {
-        send(response, 200, await readFile(indexPath, "utf8"), "text/html");
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/app.css") {
-        send(response, 200, await readFile(stylePath, "utf8"), "text/css");
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/app.js") {
-        send(response, 200, await readFile(scriptPath, "utf8"), "text/javascript");
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/preview.js") {
-        send(response, 200, await readFile(previewScriptPath, "utf8"), "text/javascript");
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/pdf-export.js") {
-        send(response, 200, await readFile(pdfExportScriptPath, "utf8"), "text/javascript");
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/parameters.js") {
-        send(response, 200, await readFile(parametersScriptPath, "utf8"), "text/javascript");
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/creative-workspace.js") {
-        send(response, 200, await readFile(creativeWorkspaceScriptPath, "utf8"), "text/javascript");
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/api/trial-profiles") {
-        sendJson(response, 200, await listTrialProfiles(dataDir));
-        return;
-      }
-      if (request.method === "POST" && url.pathname === "/api/trial-profiles") {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "trial profile",
-            maximumBytes: MAX_PROFILE_BYTES
-          });
-          sendJson(response, 201, await createTrialProfile(dataDir, input));
-        } catch (error) {
-          sendJson(response, error.statusCode ?? 500, {
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-        return;
-      }
-      const trialProfileMatch = url.pathname.match(/^\/api\/trial-profiles\/([0-9a-f-]{36})$/);
-      if (request.method === "PUT" && trialProfileMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "trial profile",
-            maximumBytes: MAX_PROFILE_BYTES
-          });
-          const profile = await updateTrialProfile(dataDir, trialProfileMatch[1], input);
-          if (!profile) {
-            sendJson(response, 404, { error: "trial profile not found" });
-            return;
-          }
-          sendJson(response, 200, profile);
-        } catch (error) {
-          sendJson(response, error.statusCode ?? 500, {
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-        return;
-      }
-      if (request.method === "GET" && url.pathname === "/api/jobs") {
-        sendJson(response, 200, await listJobs(jobs, dataDir));
-        return;
-      }
-      if (url.pathname === "/api/creative-projects" && ["GET", "POST"].includes(request.method ?? "")) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await creativeProjectService.listProjects());
-          } else {
-            const input = await parseJsonBody(request, {
-              label: "creative project",
-              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
-            });
-            sendJson(response, 201, await creativeProjectService.createProject(input));
-          }
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      const creativeArchiveMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/archive$/);
-      if (request.method === "POST" && creativeArchiveMatch) {
-        try {
-          sendJson(response, 200, await creativeProjectService.archiveProject(creativeArchiveMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      const creativeDesignSpecMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/design-spec$/);
-      if (request.method === "PUT" && creativeDesignSpecMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "design spec",
-            maximumBytes: MAX_CREATIVE_PROJECT_BYTES
-          });
-          sendJson(response, 201, await creativeProjectService.saveDesignSpec(creativeDesignSpecMatch[1], input));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      const creativeConfirmMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions\/([1-9][0-9]{0,5})\/confirm$/
-      );
-      if (request.method === "POST" && creativeConfirmMatch) {
-        try {
-          sendJson(
-            response,
-            200,
-            await creativeProjectService.confirmDesignRevision(creativeConfirmMatch[1], Number(creativeConfirmMatch[2]))
-          );
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      const creativeRevisionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions\/([1-9][0-9]{0,5})$/
-      );
-      if (request.method === "GET" && creativeRevisionMatch) {
-        try {
-          sendJson(
-            response,
-            200,
-            await creativeProjectService.getDesignRevision(creativeRevisionMatch[1], Number(creativeRevisionMatch[2]))
-          );
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      const creativeRevisionsMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions$/
-      );
-      if (request.method === "GET" && creativeRevisionsMatch) {
-        try {
-          sendJson(response, 200, await creativeProjectService.listDesignRevisions(creativeRevisionsMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      const creativeMessagesMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/messages$/);
-      if (["GET", "POST"].includes(request.method ?? "") && creativeMessagesMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await creativeProjectService.getMessages(creativeMessagesMatch[1]));
-          } else {
-            const input = await parseJsonBody(request, {
-              label: "creative message",
-              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
-            });
-            sendJson(response, 201, await creativeProjectService.suggestDesign(creativeMessagesMatch[1], input));
-          }
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      const paletteCandidatesMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/candidates$/
-      );
-      if (request.method === "GET" && paletteCandidatesMatch) {
-        try {
-          sendJson(response, 200, await projectPaletteService.listCandidates(paletteCandidatesMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
+  // 登录页与静态资源必须在认证之前放行，否则登录页取不到自己的样式和脚本，
+  // 用户看到的会是一张没有样式、也提交不了的表单。
+  const publicAssets = new Map([
+    ["/app.css", { file: stylePath, contentType: "text/css" }],
+    ["/app.js", { file: scriptPath, contentType: "text/javascript" }],
+    ["/preview.js", { file: previewScriptPath, contentType: "text/javascript" }],
+    ["/pdf-export.js", { file: pdfExportScriptPath, contentType: "text/javascript" }],
+    ["/parameters.js", { file: parametersScriptPath, contentType: "text/javascript" }],
+    ["/creative-workspace.js", { file: creativeWorkspaceScriptPath, contentType: "text/javascript" }],
+    ["/session-panel.js", { file: sessionPanelScriptPath, contentType: "text/javascript" }],
+    // 登录页只在多租户模式下存在：单用户本机应用没有登录这件事。
+    ...(multiTenant
+      ? [
+        ["/login", { file: loginPagePath, contentType: "text/html" }],
+        ["/login.js", { file: loginScriptPath, contentType: "text/javascript" }]
+      ]
+      : [])
+  ]);
 
-      const paletteMappingMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/mappings$/
-      );
-      if (request.method === "POST" && paletteMappingMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "palette mapping",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 200, await projectPaletteService.mapColor(paletteMappingMatch[1], {
-            designPaletteId: input?.designPaletteId,
-            materialProfileId: input?.materialProfileId ?? null
-          }));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
+  // https 与否不猜：Secure cookie 加在 http://127.0.0.1 上会静默失效，
+  // 不加又等于把会话交给中间人。按实际协议说明，说不出来就让它抛。
+  const isSecureRequest = (request) => (
+    request.headers["x-forwarded-proto"] === "https" || Boolean(request.socket?.encrypted)
+  );
 
-      const paletteRevisionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/revisions\/([1-9][0-9]{0,5})$/
-      );
-      if (request.method === "GET" && paletteRevisionMatch) {
-        try {
-          sendJson(response, 200, await projectPaletteService.getRevision(
-            paletteRevisionMatch[1],
-            Number(paletteRevisionMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const paletteMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/palette$/);
-      if (["GET", "POST"].includes(request.method ?? "") && paletteMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await projectPaletteService.getPalette(paletteMatch[1]));
-            return;
-          }
-          sendJson(response, 201, await projectPaletteService.derivePalette(paletteMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const weighingContextMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/context$/
-      );
-      if (request.method === "GET" && weighingContextMatch) {
-        try {
-          sendJson(response, 200, await trialWeighingService.getContext(weighingContextMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const calibrationMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/calibration-suggestion$/
-      );
-      if (request.method === "GET" && calibrationMatch) {
-        try {
-          sendJson(response, 200, await trialWeighingService.getSuggestion(calibrationMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const weighingReviewMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/([1-9][0-9]{0,5})\/review$/
-      );
-      if (request.method === "POST" && weighingReviewMatch) {
-        try {
-          const body = await parseJsonBody(request, {
-            label: "trial weighing review",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 201, await trialWeighingService.reviewWeighing(
-            weighingReviewMatch[1],
-            Number(weighingReviewMatch[2]),
-            { status: body?.status, notes: body?.notes }
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const weighingRevisionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/([1-9][0-9]{0,5})$/
-      );
-      if (request.method === "GET" && weighingRevisionMatch) {
-        try {
-          sendJson(response, 200, await trialWeighingService.getRevision(
-            weighingRevisionMatch[1],
-            Number(weighingRevisionMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const weighingsMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings$/
-      );
-      if (["GET", "POST"].includes(request.method ?? "") && weighingsMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await trialWeighingService.listWeighings(weighingsMatch[1]));
-            return;
-          }
-          const body = await parseJsonBody(request, {
-            label: "trial weighing",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 201, await trialWeighingService.recordWeighing(weighingsMatch[1], body));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      if (request.method === "GET" && url.pathname === "/api/trial-report") {
-        try {
-          sendJson(response, 200, buildTrialReport({
-            projects: await collectTrialCohort(),
-            generatedAt: new Date().toISOString()
-          }));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const packageJsonMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/package\.json$/
-      );
-      if (request.method === "GET" && packageJsonMatch) {
-        try {
-          sendJson(response, 200, await projectPackageService.getPackage(packageJsonMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const packageZipMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/package\.zip$/
-      );
-      if (request.method === "GET" && packageZipMatch) {
-        try {
-          const { bytes, fileName } = await projectPackageService.getZip(packageZipMatch[1]);
-          response.writeHead(200, {
-            "content-type": "application/zip",
-            "content-length": String(bytes.length),
-            // 项目包是要保存下来的东西，不该在浏览器里就地打开。
-            "content-disposition": `attachment; filename="${fileName}"`,
-            "cache-control": "no-store",
-            "x-content-type-options": "nosniff"
-          });
-          response.end(Buffer.from(bytes));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const shapeSuggestionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/suggestion$/
-      );
-      if (request.method === "GET" && shapeSuggestionMatch) {
-        try {
-          sendJson(response, 200, await partShapeService.getSuggestion(shapeSuggestionMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const shapeGenerateMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/([1-9][0-9]{0,5})\/model$/
-      );
-      if (request.method === "POST" && shapeGenerateMatch) {
-        try {
-          sendJson(response, 201, await partShapeService.generateModel(
-            shapeGenerateMatch[1],
-            Number(shapeGenerateMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const shapeRevisionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/([1-9][0-9]{0,5})$/
-      );
-      if (request.method === "GET" && shapeRevisionMatch) {
-        try {
-          sendJson(response, 200, await partShapeService.getRevision(
-            shapeRevisionMatch[1],
-            Number(shapeRevisionMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const shapesMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes$/
-      );
-      if (["GET", "POST"].includes(request.method ?? "") && shapesMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await partShapeService.getLatest(shapesMatch[1]));
-            return;
-          }
-          const body = await parseJsonBody(request, {
-            label: "part shapes",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 201, await partShapeService.saveShapes(shapesMatch[1], body));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const assemblySuggestionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly\/suggestion$/
-      );
-      if (request.method === "GET" && assemblySuggestionMatch) {
-        try {
-          sendJson(response, 200, await assemblyService.getSuggestion(assemblySuggestionMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const assemblyRevisionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly\/revisions\/([1-9][0-9]{0,5})$/
-      );
-      if (request.method === "GET" && assemblyRevisionMatch) {
-        try {
-          sendJson(response, 200, await assemblyService.getRevision(
-            assemblyRevisionMatch[1],
-            Number(assemblyRevisionMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const creativeAssemblyMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly$/
-      );
-      if (["GET", "POST"].includes(request.method ?? "") && creativeAssemblyMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await assemblyService.getLatest(creativeAssemblyMatch[1]));
-            return;
-          }
-          const input = await parseJsonBody(request, {
-            label: "assembly version",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 201, await assemblyService.saveAssembly(creativeAssemblyMatch[1], input));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const bomRevisionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/bom\/revisions\/([1-9][0-9]{0,5})$/
-      );
-      if (request.method === "GET" && bomRevisionMatch) {
-        try {
-          sendJson(response, 200, await bomService.getRevision(
-            bomRevisionMatch[1],
-            Number(bomRevisionMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const bomMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/bom$/);
-      if (["GET", "POST"].includes(request.method ?? "") && bomMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await bomService.getLatest(bomMatch[1]));
-            return;
-          }
-          sendJson(response, 201, await bomService.computeBom(bomMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const overviewMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/overview$/
-      );
-      if (request.method === "GET" && overviewMatch) {
-        try {
-          sendJson(response, 200, await projectOverviewService.getOverview(overviewMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const modelComparisonMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/comparison$/
-      );
-      if (request.method === "GET" && modelComparisonMatch) {
-        try {
-          sendJson(response, 200, await modelAssetService.getComparison(
-            modelComparisonMatch[1],
-            modelComparisonMatch[2]
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const modelOriginalMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/original$/
-      );
-      if (request.method === "GET" && modelOriginalMatch) {
-        try {
-          const { mediaType, binary } = await modelAssetService.getOriginal(
-            modelOriginalMatch[1],
-            modelOriginalMatch[2]
-          );
-          send(response, 200, binary, mediaType);
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const modelPartMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/part$/
-      );
-      if (request.method === "GET" && modelPartMatch) {
-        try {
-          // 对象名走查询参数而不是路径段：它是建模软件里的任意文本，
-          // 放进路径会引出一整类转义问题，而仓储层本来就按哈希存。
-          const { binary } = await modelAssetService.getPartStl(
-            modelPartMatch[1],
-            modelPartMatch[2],
-            url.searchParams.get("object") ?? ""
-          );
-          send(response, 200, binary, "model/stl");
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const modelAssignmentsMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/assignments$/
-      );
-      if (request.method === "POST" && modelAssignmentsMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "model assignment",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 200, await modelAssetService.assignPart(
-            modelAssignmentsMatch[1],
-            modelAssignmentsMatch[2],
-            { objectName: input?.objectName, partId: input?.partId ?? null }
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const modelConfirmMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/confirm$/
-      );
-      if (request.method === "POST" && modelConfirmMatch) {
-        try {
-          sendJson(response, 200, await modelAssetService.confirmAsset(
-            modelConfirmMatch[1],
-            modelConfirmMatch[2]
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const modelAssetMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})$/
-      );
-      if (request.method === "GET" && modelAssetMatch) {
-        try {
-          sendJson(response, 200, await modelAssetService.getAsset(modelAssetMatch[1], modelAssetMatch[2]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const modelAssetsMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets$/
-      );
-      if (["GET", "POST"].includes(request.method ?? "") && modelAssetsMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await modelAssetService.listAssets(modelAssetsMatch[1]));
-            return;
-          }
-          const upload = await parseModelUpload(request);
-          sendJson(response, 201, await modelAssetService.uploadModel(modelAssetsMatch[1], upload));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const conceptImageMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})\/image$/
-      );
-      if (request.method === "GET" && conceptImageMatch) {
-        try {
-          const { asset, binary } = await conceptAssetService.getAssetBinary(
-            conceptImageMatch[1],
-            conceptImageMatch[2]
-          );
-          // 内容类型来自服务端嗅探结果；nosniff 阻止浏览器再做二次猜测。
-          send(response, 200, binary, asset.mediaType);
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const conceptSelectionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})\/selection$/
-      );
-      if (request.method === "POST" && conceptSelectionMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "concept selection",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 200, await conceptAssetService.updateSelection(
-            conceptSelectionMatch[1],
-            conceptSelectionMatch[2],
-            input?.status
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const conceptAssetMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})$/
-      );
-      if (request.method === "GET" && conceptAssetMatch) {
-        try {
-          sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTaskBatchSyncMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/patterns\/sync$/
-      );
-      if (request.method === "POST" && partTaskBatchSyncMatch) {
-        try {
-          sendJson(response, 200, await partTaskService.syncPatternBatch(partTaskBatchSyncMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTaskBatchMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/patterns$/
-      );
-      if (request.method === "POST" && partTaskBatchMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "pattern batch",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 202, await partTaskService.submitPatternBatch(
-            partTaskBatchMatch[1],
-            input ?? {}
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTaskPatternSyncMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/pattern\/sync$/
-      );
-      if (request.method === "POST" && partTaskPatternSyncMatch) {
-        try {
-          sendJson(response, 200, await partTaskService.syncPattern(
-            partTaskPatternSyncMatch[1],
-            partTaskPatternSyncMatch[2]
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTaskPatternMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/pattern$/
-      );
-      if (request.method === "POST" && partTaskPatternMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "pattern submission",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          const { task, created } = await partTaskService.submitPattern(
-            partTaskPatternMatch[1],
-            partTaskPatternMatch[2],
-            input ?? {}
-          );
-          // 202 表示"已排队"，200 表示"重放了已有的那一个"。
-          sendJson(response, created ? 202 : 200, task);
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTaskModelMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/model$/
-      );
-      if (request.method === "POST" && partTaskModelMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "part task model",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 200, await partTaskService.bindModel(
-            partTaskModelMatch[1],
-            partTaskModelMatch[2],
-            { modelJobId: input?.modelJobId }
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTaskStatusMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/status$/
-      );
-      if (request.method === "POST" && partTaskStatusMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "part task status",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 200, await partTaskService.transition(
-            partTaskStatusMatch[1],
-            partTaskStatusMatch[2],
-            {
-              status: input?.status,
-              error: input?.error ?? null,
-              ...(Object.hasOwn(input ?? {}, "modelJobId") ? { modelJobId: input.modelJobId } : {})
-            }
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTaskMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})$/
-      );
-      if (request.method === "GET" && partTaskMatch) {
-        try {
-          sendJson(response, 200, await partTaskService.getTask(partTaskMatch[1], partTaskMatch[2]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partTasksMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks$/);
-      if (["GET", "POST"].includes(request.method ?? "") && partTasksMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await partTaskService.listTasks(partTasksMatch[1]));
-            return;
-          }
-          const input = await parseJsonBody(request, {
-            label: "part tasks",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 201, await partTaskService.createBatch(partTasksMatch[1], {
-            provider: input?.provider ?? "manual-upload"
-          }));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partPlanConfirmMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions\/([1-9][0-9]{0,5})\/confirm$/
-      );
-      if (request.method === "POST" && partPlanConfirmMatch) {
-        try {
-          sendJson(response, 200, await partPlanService.confirmPlan(
-            partPlanConfirmMatch[1],
-            Number(partPlanConfirmMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partPlanRevisionMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions\/([1-9][0-9]{0,5})$/
-      );
-      if (request.method === "GET" && partPlanRevisionMatch) {
-        try {
-          sendJson(response, 200, await partPlanService.getRevision(
-            partPlanRevisionMatch[1],
-            Number(partPlanRevisionMatch[2])
-          ));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partPlanRevisionsMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions$/
-      );
-      if (request.method === "GET" && partPlanRevisionsMatch) {
-        try {
-          sendJson(response, 200, await partPlanService.listRevisions(partPlanRevisionsMatch[1]));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const partPlanMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan$/);
-      if (["GET", "POST", "PUT"].includes(request.method ?? "") && partPlanMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await partPlanService.getLatest(partPlanMatch[1]));
-            return;
-          }
-          if (request.method === "POST") {
-            sendJson(response, 201, await partPlanService.deriveFromDesign(partPlanMatch[1]));
-            return;
-          }
-          const input = await parseJsonBody(request, {
-            label: "part plan",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 201, await partPlanService.savePlan(partPlanMatch[1], input));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const conceptGenerationMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/generate$/
-      );
-      if (request.method === "POST" && conceptGenerationMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "concept generation",
-            maximumBytes: MAX_PROJECT_BYTES
-          });
-          sendJson(response, 201, await conceptAssetService.generateAssets(conceptGenerationMatch[1], {
-            requestId: input?.requestId,
-            roles: input?.roles ?? ["primary"],
-            seed: input?.seed,
-            referenceHashes: input?.referenceHashes ?? []
-          }));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const conceptAssetsMatch = url.pathname.match(
-        /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets$/
-      );
-      if (["GET", "POST"].includes(request.method ?? "") && conceptAssetsMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await conceptAssetService.listAssets(conceptAssetsMatch[1]));
-            return;
-          }
-          const upload = await parseConceptUpload(request);
-          sendJson(response, 201, await conceptAssetService.uploadAsset(conceptAssetsMatch[1], upload));
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-
-      const creativeProjectMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})$/);
-      if (["GET", "PATCH"].includes(request.method ?? "") && creativeProjectMatch) {
-        try {
-          if (request.method === "GET") {
-            sendJson(response, 200, await creativeProjectService.getProject(creativeProjectMatch[1]));
-          } else {
-            const input = await parseJsonBody(request, {
-              label: "creative project update",
-              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
-            });
-            sendJson(response, 200, await creativeProjectService.updateProject(creativeProjectMatch[1], input));
-          }
-        } catch (error) {
-          sendCreativeProjectError(response, error, requestId);
-        }
-        return;
-      }
-      if (url.pathname.startsWith("/api/creative-projects/")) {
-        sendJson(response, 404, {
-          code: "CREATIVE_PROJECT_NOT_FOUND",
-          message: "创意项目或请求的项目资源不存在。",
+  /** 登录、登出。两条都排在认证之前，否则没登录的人永远登不上来。 */
+  const handleSessionRoute = async (request, response, requestId) => {
+    if (request.method === "POST") {
+      let input;
+      try {
+        input = await parseJsonBody(request, { label: "session", maximumBytes: MAX_PROFILE_BYTES });
+      } catch (error) {
+        sendJson(response, error.statusCode ?? 400, {
+          code: "INVALID_JSON",
+          message: "请求内容不是有效的 JSON。",
           fieldErrors: [],
           requestId
         });
         return;
       }
-      if (request.method === "GET" && url.pathname === "/api/projects") {
-        sendJson(response, 200, await listMultiPartProjects(dataDir));
-        return;
-      }
-      if (request.method === "POST" && url.pathname === "/api/projects") {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "project",
-            maximumBytes: MAX_PROJECT_BYTES
+      try {
+        const session = await auth.login({
+          username: input?.username,
+          password: input?.password,
+          // 按来源那份节流要有来源才成立。这里给的是 TCP 对端地址：
+          // 部署在反向代理后面时它会变成代理的地址，那时要不要改用
+          // x-forwarded-for 必须由部署方**显式**决定——那个头是客户端能随便写的，
+          // 这里不替他猜一个出来。拿不到地址时干脆不传：
+          // 「不知道来源」不该被塞进同一个桶里跟别人一起计数。
+          source: request.socket?.remoteAddress ?? null
+        });
+        response.setHeader("set-cookie", buildSessionCookie({
+          sessionId: session.sessionId,
+          maxAgeSeconds: session.maxAgeSeconds,
+          secure: isSecureRequest(request)
+        }));
+        // 只回用户名与过期时间：sessionId 已经在 HttpOnly cookie 里，
+        // 再放进响应体等于让页面上任何一段脚本都能读到它。
+        sendJson(response, 200, {
+          username: session.user.username,
+          expiresAt: session.expiresAt,
+          requestId
+        });
+      } catch (error) {
+        // 这里没有「登录被限速」那一支。应用层的登录限速被明确移除了——
+        // 做过两版，两版都出了能锁住别人的洞（见 src/auth.mjs 头部）。
+        // 失败一律同一句 401，不带 Retry-After：限速交给反向代理。
+        //
+        // 哈希排不上队是服务端忙，不是这次口令不对。**不发 Retry-After**：
+        // 前面那些哈希什么时候跑完，这个时刻是不知道的，编一个等于让人照假数字排期。
+        if (error?.code === "HASH_QUEUE_FULL") {
+          sendJson(response, 503, {
+            code: "HASH_QUEUE_FULL",
+            message: "登录服务繁忙，请稍后再试。",
+            fieldErrors: [],
+            requestId
           });
-          sendJson(response, 201, await createMultiPartProject(dataDir, jobs, input));
-        } catch (error) {
-          sendJson(response, error.statusCode ?? 500, {
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-        return;
-      }
-      const multiPartProjectMatch = url.pathname.match(/^\/api\/projects\/([0-9a-f-]{36})$/);
-      if (request.method === "GET" && multiPartProjectMatch) {
-        const project = await readMultiPartProject(dataDir, multiPartProjectMatch[1]);
-        if (!project) {
-          sendJson(response, 404, { error: "multi-part project not found" });
           return;
         }
-        sendJson(response, 200, project);
+        // 「用户不存在」和「口令错」是同一句话：分开说，登录页就成了用户名查询接口。
+        sendJson(response, 401, {
+          code: "INVALID_CREDENTIALS",
+          message: "用户名或口令不正确。",
+          fieldErrors: [],
+          requestId
+        });
+      }
+      return;
+    }
+    if (request.method === "GET") {
+      // 界面靠这条判断「现在是多租户模式，而且登录的是谁」。
+      // `tenancy` 字段是给前端的**唯一**判据：用状态码当模式探测手段
+      // （单用户回 404）会让首页控制台恒挂一条红色报错，也让把 4xx 计数
+      // 当健康指标的监控多一条噪声。单用户那一支在 establishIdentity 里。
+      const who = await auth.authenticate(request);
+      if (!who.authenticated) {
+        sendJson(response, 401, {
+          code: "UNAUTHENTICATED",
+          message: "请先登录。",
+          fieldErrors: [],
+          requestId
+        });
         return;
       }
-      const assemblyPlanMatch = url.pathname.match(/^\/api\/projects\/([0-9a-f-]{36})\/assembly$/);
-      if (request.method === "PUT" && assemblyPlanMatch) {
-        try {
-          const input = await parseJsonBody(request, {
-            label: "assembly plan",
-            maximumBytes: MAX_PROJECT_BYTES
+      // 只说用户名和过期时刻：sessionId 在 HttpOnly cookie 里，
+      // 放进响应体等于让页面上任何一段脚本都能读到它。
+      sendJson(response, 200, {
+        tenancy: "multi",
+        username: who.user.username,
+        expiresAt: who.session.expiresAt
+      });
+      return;
+    }
+    if (request.method === "DELETE") {
+      // 服务端那份会话记录必须真的删掉：只发一个过期 cookie 拦不住重放。
+      await auth.logout(sessionIdFromRequest(request));
+      response.setHeader("set-cookie", buildLogoutCookie({ secure: isSecureRequest(request) }));
+      // 204 不该带响应体：这里只是把 cookie 作废掉的那个头发出去。
+      send(response, 204, "", "application/json");
+      return;
+    }
+    sendJson(response, 405, {
+      code: "METHOD_NOT_ALLOWED",
+      message: "不支持的请求方法。",
+      fieldErrors: [],
+      requestId
+    });
+  };
+
+  /**
+   * 老记录没被列出来的原因，指名写进服务端日志。
+   *
+   * store 那一层已经算出了「哪一条、为什么」，但这份东西只能从这个出口走：
+   * 记录 id 一旦进了按会话过滤的响应体，任何一个新登录的陌生人都能拿这份列表
+   * 把全站既有记录的 id 成批枚举走——而整个仓库把越权一律判 404 不判 403，
+   * 图的正是不确认「这个 id 存在」。
+   */
+  const logOwnershipDiagnostics = (scope, diagnostics) => {
+    const items = diagnostics ?? [];
+    for (const item of items) {
+      log(`[ownership] ${scope} 记录 ${item.id ?? item.projectId} 未列出：${item.code}${
+        item.message ? ` ${item.message}` : ""
+      }`);
+    }
+    // 指名报出来还不够：看日志的人得知道下一步去哪儿做。
+    if (items.length > 0) log(`[ownership] ${OWNERSHIP_ASSIGN_HINT}`);
+  };
+
+  /**
+   * **四处「列全部」的唯一出口**（门槛 3 + 门槛 7）。
+   *
+   * 四处都必须经过这一个函数。以前只有三处走它、创意列表把 store 的 listing
+   * 原样发出去，两份实现碰巧对上就被当成「口径统一」——那不是结构保证：
+   * 改这里的口径不会作用到第四处，而多租户下创意列表也因此比另外三处
+   * 多一个恒为空的 diagnostics 键。
+   *
+   * 口径只有一条，按模式分两半：
+   *
+   * - **单用户模式**：坏记录**指名**报出来。这台机器只有一个使用者，
+   *   说出 id 不存在「泄漏给谁」这回事，而不说等于让一条记录悄悄从列表里消失——
+   *   改造前它是一个吵闹的 500，现在成了 200 加安静地少一条，那是错误答案不是故障。
+   * - **多租户模式**：`items` 之外**一个字都不多说**。归属未知的记录按定义不属于
+   *   任何人，也就没法按 owner 过滤；把「全站还有几条」发给每一个登录者，
+   *   等于 alice 那边多卡一条、bob 的响应体就跟着变——一条谁都能读的跨租户信道。
+   *   指名的那份走服务端日志，人工指派靠 `node scripts/assign-owner.mjs list`。
+   *
+   * diagnostics 的条目形状按 store 原样透传（创意侧是 {projectId, code}，
+   * 老数据侧是 {scope, id, code, message}）：那是各自 store 的既有对外形状，
+   * 在这里改写它只会让「与改造前一致」这条又多一处偏离。
+   */
+  const withOwnershipDiagnostics = (scope, listing) => {
+    logOwnershipDiagnostics(scope, listing.diagnostics);
+    const body = { items: listing.items, total: listing.total };
+    if (!multiTenant) body.diagnostics = listing.diagnostics ?? [];
+    return body;
+  };
+
+  /**
+   * 创意项目的指名清单——**只补多租户那一半**。
+   *
+   * 多租户下 store 的 listProjects 只回一个计数（它必须只回计数：答案取决于谁在问，
+   * 而归属未知的记录不属于任何人），指名的那份得另外扫一遍，来自
+   * listUnattributedProjects()——它不收 ownerId、答案跟谁在问无关，所以只能进服务端日志。
+   * 单用户模式下 listProjects 本来就带着指名的 diagnostics，`unattributed` 这个键
+   * 压根不存在，于是这一整段直接跳过，不会去扫第二遍。
+   * 多租户下也只有真有东西卡住时才扫——正常情况下这一段一次都不会跑。
+   */
+  const logCreativeUnattributed = async (listing) => {
+    const summary = listing?.unattributed;
+    if (!summary || (summary.ownerMissing === 0 && summary.unreadable === 0)) return;
+    const named = await creativeProjectStore.listUnattributedProjects();
+    logOwnershipDiagnostics("creative-projects", [
+      ...named.ownerMissing.map((projectId) => ({
+        projectId,
+        code: "OWNER_MISSING",
+        message: "早于多租户的创意项目，需要人工指派归属。"
+      })),
+      ...named.unreadable
+    ]);
+  };
+
+  /**
+   * 调模型之前**占住**额度（门槛 5）。
+   *
+   * 这里不是「问一句还能不能调」：查询与落盘之间隔着整个业务流程，
+   * 并发的每一个请求都会在第一笔落盘之前看到同一个「还没用」，
+   * 超出量于是等于并发度，而与上限值本身无关。真正的入口是 reserve——
+   * 读、判断、写占位三步在 usage-quota 的 owner 锁里一次做完。
+   *
+   * `count` 是这次请求**会产出几份要付钱的东西**：一次批量提交 N 条图解就是 N，
+   * 一版轮廓有 N 个部件就是 N，一次概念图请求要 N 张就是 N。
+   * 按请求计一次的话，一次提交二十条只占一笔额度，上限也就形同虚设。
+   *
+   * 返回 null＝**已经答复过 429 了**，路由必须立刻 return。
+   * 返回值里的 reservation 可能是 null，那表示**没配上限**（不限就是不限，
+   * 不是「占了 0 笔」）；settle / release 遇到它就是空操作。
+   */
+  const reserveQuota = async (response, requestId, { kind, count = 1 }) => {
+    if (!usageQuota) return { reservation: null };
+    let decision;
+    try {
+      decision = await usageQuota.reserve({ ownerId: currentOwnerId(), kind, count });
+    } catch (error) {
+      // 账本坏了要让运维知道是**哪个 owner、哪一天、哪一行**：
+      // 对外那份答复（503 + USAGE_LOG_CORRUPT）里只有日期与行号，没有归属。
+      if (error?.code === "USAGE_LOG_CORRUPT") {
+        log(`[usage] owner=${currentOwnerId()} 的用量账本读不下去：`
+          + `${error.details?.day ?? "?"}.jsonl 第 ${error.details?.line ?? "?"} 行`);
+      }
+      throw error;
+    }
+    if (decision.allowed) return decision;
+    // 「何时恢复」只有一个来源：decision 里算好的日界。不写「稍后再试」——
+    // 那等于让用户去轮询一个我们其实算得出来的时刻。
+    const retryAfterSeconds = Math.max(1, Math.ceil((Date.parse(decision.resetsAt) - Date.now()) / 1000));
+    response.setHeader("retry-after", String(retryAfterSeconds));
+    sendJson(response, 429, {
+      code: decision.code,
+      message: decision.message,
+      resetsAt: decision.resetsAt,
+      fieldErrors: [],
+      requestId
+    });
+    return null;
+  };
+
+  /**
+   * 业务做完了，把占位结成实际发生的那几笔。
+   *
+   * `usage` 只有厂商真的报了才填。没报就是 **null＝不知道**，不是 0——
+   * 补一个 0 会让账面永远比真实便宜，而这个便宜从账上看不出来。
+   * 占多了的那几笔在 settle 的那一刻自动还回去，不用另外 release。
+   */
+  const settleQuota = async (decision, options) => {
+    if (!decision?.reservation) return;
+    // 一律用 calls 逐条给：这样每一笔都带得上 requestId（出事时要能把账上的一行
+    // 和当时那次请求对起来）。N 笔里最多只有一笔带真实用量，其余是 null——
+    // 把一份用量复制到 N 笔上就是编数字，这里从来不那么拼。
+    await usageQuota.settle(decision.reservation, options);
+  };
+
+  /** 一次都没发生（业务在打到厂商之前就失败了）：整笔还回去，不占到超时。 */
+  const releaseQuota = async (decision, reason) => {
+    if (!decision?.reservation) return;
+    await usageQuota.release(decision.reservation, { reason });
+  };
+
+  /**
+   * 失败路径上的收尾：**打到过厂商就记账，没打到就还回去**。
+   *
+   * 服务层会在真发出去的那种失败上挂 providerCall；参数校验、状态冲突、
+   * 重放一条已失败的记录，都不带这个字段，也就不该算成一次生成。
+   *
+   * 这里一律不再往外抛：记账本身再出错，也不能把用户真正遇到的那个错误顶掉，
+   * 换成一句跟他的操作毫无关系的记账失败。记不上账是运维的事，写日志。
+   */
+  /** 这个错误是不是「结算自己失败了」——那种情况下占位绝不能退回去。 */
+  const isSettlementFailure = (error) => error?.name === "UsageQuotaError"
+    || (typeof error?.code === "string" && error.code.startsWith("USAGE_"));
+
+  const closeQuotaAfterFailure = async (decision, error, requestId = null) => {
+    try {
+      // 结算本身失败时**绝不能退回占位**。
+      //
+      // 踩过的洞：settleQuota 写在路由的 try 里，它一抛就落到这里，而那个错误身上
+      // 没有 providerCall，于是被判成「没打到厂商」→ release。结果是厂商真调用了、
+      // 图真落盘了、用户拿到 500，账上却是 reserve + release、折算 0 笔——
+      // 「图出了、钱花了、账上一片空白」换了一扇门又回来了。
+      //
+      // 钱这一侧只能 fail-closed：判不出来就按占位数记账，宁可多记也不能不记。
+      // 漏掉的那几笔在账上**永远看不见**，多记的至少还看得见、还能对。
+      if (isSettlementFailure(error)) {
+        // 按占位数整笔记账，用量一律 null＝**不知道**（不是 0）：
+        // 结算都失败了，这一批到底各自用了多少更无从谈起。
+        await settleQuota(decision, { count: decision.reservation.count });
+      } else if (error?.providerCall?.calledProvider) {
+        await settleQuota(decision, {
+          calls: [{ requestId, usage: error.providerCall.usage ?? null }]
+        });
+      } else {
+        await releaseQuota(decision, "调用在打到厂商之前就失败了");
+      }
+    } catch (settleError) {
+      log(`[usage] 结算失败，这笔占位要等超时才会回收：`
+        + `${describeErrorMessage(settleError) ?? String(settleError)}`);
+    }
+  };
+
+  /**
+   * 认证与租户上下文的**唯一**入口。
+   *
+   * 放在第一个路由之前而不是逐路由加：一百多个分支里漏掉一个就是一个洞，
+   * 而漏掉哪一个不会有任何报警。返回 null 表示这次请求已经答复过了。
+   */
+  const establishIdentity = async (request, response, url, requestId) => {
+    // 单用户本机模式：没有「谁」这个维度，也就没有登录、没有 401。
+    if (!auth) {
+      // 但「没有这个维度」不能用 404 说出口。前端每次打开首页都要问一次
+      // 「现在是不是多租户」，拿 404 当探测手段的后果是：控制台恒挂一条红色报错
+      // （改造前是零条），任何把 4xx 计数当健康指标的监控也跟着多一条噪声。
+      // 所以这里明确答一句「本部署未启用租户」，让探测有一个正常的出口。
+      if (url.pathname === "/api/session") {
+        if (request.method === "GET") {
+          // 不带 username / expiresAt：这台机器上它们**不适用**，
+          // 给一个 null 会被读成「有这么个人、只是还不知道是谁」。
+          sendJson(response, 200, {
+            tenancy: "single",
+            message: "本部署未启用租户：这台机器只有一个使用者，没有登录、登出与归属指派。"
           });
-          const project = await updateAssemblyPlan(dataDir, jobs, assemblyPlanMatch[1], input);
+          return null;
+        }
+        sendJson(response, 405, {
+          code: "TENANCY_NOT_ENABLED",
+          message: "本部署未启用租户，没有登录与登出这件事。",
+          fieldErrors: [],
+          requestId
+        });
+        return null;
+      }
+      return { ownerId: LOCAL_OWNER_ID, mode: tenancyMode };
+    }
+
+    if (url.pathname === "/api/session") {
+      await handleSessionRoute(request, response, requestId);
+      return null;
+    }
+
+    const who = await auth.authenticate(request);
+    if (who.authenticated) return { ownerId: who.ownerId, mode: tenancyMode, user: who.user };
+
+    if (url.pathname.startsWith("/api/")) {
+      // 401 必须是 JSON。/api/* 的调用方一律按 JSON 解析响应，
+      // 回一张 HTML 登录页会让它们报一个跟认证毫无关系的错。
+      // 也不把 who.reason 吐出去：「没带会话」和「会话过期」的差别
+      // 对攻击者有用，只对服务端日志有意义。
+      sendJson(response, 401, {
+        code: "UNAUTHENTICATED",
+        message: "请先登录。",
+        fieldErrors: [],
+        requestId
+      });
+      return null;
+    }
+    response.writeHead(302, { location: "/login", "cache-control": "no-store" });
+    response.end();
+    return null;
+  };
+
+  return createServer(async (request, response) => {
+    const requestId = randomUUID();
+    try {
+      const url = new URL(request.url ?? "/", "http://localhost");
+      const publicAsset = request.method === "GET" ? publicAssets.get(url.pathname) : undefined;
+      if (publicAsset) {
+        send(response, 200, await readFile(publicAsset.file, "utf8"), publicAsset.contentType);
+        return;
+      }
+      const identity = await establishIdentity(request, response, url, requestId);
+      // null＝已经回过 401 或跳转了；下面的路由一句都不该再跑。
+      if (identity === null) return;
+      await requestOwner.run(identity, async () => {
+        if (request.method === "GET" && url.pathname === "/") {
+          send(response, 200, await readFile(indexPath, "utf8"), "text/html");
+          return;
+        }
+        if (request.method === "GET" && url.pathname === "/api/trial-profiles") {
+          sendJson(response, 200, withOwnershipDiagnostics(
+            "trial-profiles",
+            await legacyStore.listTrialProfiles({ ownerId: currentOwnerId() })
+          ));
+          return;
+        }
+        if (request.method === "POST" && url.pathname === "/api/trial-profiles") {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "trial profile",
+              maximumBytes: MAX_PROFILE_BYTES
+            });
+            sendJson(response, 201, await legacyStore.createTrialProfile({
+              fields: trialProfileFields(input),
+              ownerId: currentOwnerId()
+            }));
+          } catch (error) {
+            sendLegacyError(response, error);
+          }
+          return;
+        }
+        const trialProfileMatch = url.pathname.match(/^\/api\/trial-profiles\/([0-9a-f-]{36})$/);
+        if (request.method === "PUT" && trialProfileMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "trial profile",
+              maximumBytes: MAX_PROFILE_BYTES
+            });
+            // 存在性先问，字段校验后跑。反过来的话，「这条记录根本不存在」
+            // 这个事实再没机会被说出口：任何一处字段不合法都会抢先答成 400，
+            // 而 400 是在说「你的请求写错了」，不是「你要改的东西不在」。
+            // 跨 owner 与不存在在这里同样是 null，仍旧只回 404，不泄漏存在性。
+            const existing = await legacyStore.readTrialProfile(trialProfileMatch[1], currentOwnerId());
+            if (!existing) {
+              sendJson(response, 404, { error: "线材档案不存在。" });
+              return;
+            }
+            const profile = await legacyStore.updateTrialProfile({
+              id: trialProfileMatch[1],
+              fields: trialProfileFields(input),
+              ownerId: currentOwnerId()
+            });
+            if (!profile) {
+              // 读到与写回之间被删掉了。这是竞态，不是「一开始就不在」。
+              sendJson(response, 404, { error: "线材档案不存在。" });
+              return;
+            }
+            sendJson(response, 200, profile);
+          } catch (error) {
+            sendLegacyError(response, error);
+          }
+          return;
+        }
+        if (request.method === "GET" && url.pathname === "/api/jobs") {
+          sendJson(response, 200, withOwnershipDiagnostics("jobs", await legacyStore.listJobs({
+            ownerId: currentOwnerId(),
+            resolveJob: (id) => resolveJob(jobs, legacyStore, id),
+            present: publicJob
+          })));
+          return;
+        }
+        if (url.pathname === "/api/creative-projects" && ["GET", "POST"].includes(request.method ?? "")) {
+          try {
+            if (request.method === "GET") {
+              const listing = await creativeProjectService.listProjects({
+                ownerId: currentOwnerId()
+              });
+              // 多租户下 store 只回一个计数，指名的那份要另外扫一遍才有；
+              // 两份都只进服务端日志，响应体一个字都不多说。
+              await logCreativeUnattributed(listing);
+              sendJson(response, 200, withOwnershipDiagnostics("creative-projects", listing));
+            } else {
+              const input = await parseJsonBody(request, {
+                label: "creative project",
+                maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+              });
+              sendJson(response, 201, await creativeProjectService.createProject(input));
+            }
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        const creativeArchiveMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/archive$/);
+        if (request.method === "POST" && creativeArchiveMatch) {
+          try {
+            sendJson(response, 200, await creativeProjectService.archiveProject(creativeArchiveMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        const creativeDesignSpecMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/design-spec$/);
+        if (request.method === "PUT" && creativeDesignSpecMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "design spec",
+              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+            });
+            sendJson(response, 201, await creativeProjectService.saveDesignSpec(creativeDesignSpecMatch[1], input));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        const creativeConfirmMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions\/([1-9][0-9]{0,5})\/confirm$/
+        );
+        if (request.method === "POST" && creativeConfirmMatch) {
+          try {
+            sendJson(
+              response,
+              200,
+              await creativeProjectService.confirmDesignRevision(creativeConfirmMatch[1], Number(creativeConfirmMatch[2]))
+            );
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        const creativeRevisionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions\/([1-9][0-9]{0,5})$/
+        );
+        if (request.method === "GET" && creativeRevisionMatch) {
+          try {
+            sendJson(
+              response,
+              200,
+              await creativeProjectService.getDesignRevision(creativeRevisionMatch[1], Number(creativeRevisionMatch[2]))
+            );
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        const creativeRevisionsMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/design-revisions$/
+        );
+        if (request.method === "GET" && creativeRevisionsMatch) {
+          try {
+            sendJson(response, 200, await creativeProjectService.listDesignRevisions(creativeRevisionsMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        const creativeMessagesMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/messages$/);
+        if (["GET", "POST"].includes(request.method ?? "") && creativeMessagesMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await creativeProjectService.getMessages(creativeMessagesMatch[1]));
+            } else {
+              const input = await parseJsonBody(request, {
+                label: "creative message",
+                maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+              });
+              // 一次对话就是一次厂商调用，占一笔。
+              const decision = await reserveQuota(response, requestId, {
+                kind: "creative-suggestion",
+                count: 1
+              });
+              if (!decision) return;
+              try {
+                const suggestion = await creativeProjectService.suggestDesign(creativeMessagesMatch[1], input);
+                const { providerCall, ...body } = suggestion;
+                if (providerCall.calledProvider) {
+                  await settleQuota(decision, { calls: [{ requestId, usage: providerCall.usage }] });
+                } else {
+                  // 重放一条已有的建议：没有新的厂商调用，占位当场还回去。
+                  await releaseQuota(decision, "重放已有结果，没有打到厂商");
+                }
+                // providerCall 是给成本上限看的账目，不是这条 API 的对外形状：
+                // 剥掉它，响应与接上限之前逐字节一致。
+                sendJson(response, 201, body);
+              } catch (error) {
+                await closeQuotaAfterFailure(decision, error, requestId);
+                throw error;
+              }
+            }
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        const paletteCandidatesMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/candidates$/
+        );
+        if (request.method === "GET" && paletteCandidatesMatch) {
+          try {
+            sendJson(response, 200, await projectPaletteService.listCandidates(paletteCandidatesMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const paletteMappingMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/mappings$/
+        );
+        if (request.method === "POST" && paletteMappingMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "palette mapping",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 200, await projectPaletteService.mapColor(paletteMappingMatch[1], {
+              designPaletteId: input?.designPaletteId,
+              materialProfileId: input?.materialProfileId ?? null
+            }));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const paletteRevisionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/palette\/revisions\/([1-9][0-9]{0,5})$/
+        );
+        if (request.method === "GET" && paletteRevisionMatch) {
+          try {
+            sendJson(response, 200, await projectPaletteService.getRevision(
+              paletteRevisionMatch[1],
+              Number(paletteRevisionMatch[2])
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const paletteMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/palette$/);
+        if (["GET", "POST"].includes(request.method ?? "") && paletteMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await projectPaletteService.getPalette(paletteMatch[1]));
+              return;
+            }
+            sendJson(response, 201, await projectPaletteService.derivePalette(paletteMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const weighingContextMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/context$/
+        );
+        if (request.method === "GET" && weighingContextMatch) {
+          try {
+            sendJson(response, 200, await trialWeighingService.getContext(weighingContextMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const calibrationMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/calibration-suggestion$/
+        );
+        if (request.method === "GET" && calibrationMatch) {
+          try {
+            sendJson(response, 200, await trialWeighingService.getSuggestion(calibrationMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const weighingReviewMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/([1-9][0-9]{0,5})\/review$/
+        );
+        if (request.method === "POST" && weighingReviewMatch) {
+          try {
+            const body = await parseJsonBody(request, {
+              label: "trial weighing review",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 201, await trialWeighingService.reviewWeighing(
+              weighingReviewMatch[1],
+              Number(weighingReviewMatch[2]),
+              { status: body?.status, notes: body?.notes }
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const weighingRevisionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings\/([1-9][0-9]{0,5})$/
+        );
+        if (request.method === "GET" && weighingRevisionMatch) {
+          try {
+            sendJson(response, 200, await trialWeighingService.getRevision(
+              weighingRevisionMatch[1],
+              Number(weighingRevisionMatch[2])
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const weighingsMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/trial-weighings$/
+        );
+        if (["GET", "POST"].includes(request.method ?? "") && weighingsMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await trialWeighingService.listWeighings(weighingsMatch[1]));
+              return;
+            }
+            const body = await parseJsonBody(request, {
+              label: "trial weighing",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 201, await trialWeighingService.recordWeighing(weighingsMatch[1], body));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        if (request.method === "GET" && url.pathname === "/api/trial-report") {
+          try {
+            const { projects, listing } = await collectTrialCohort();
+            const report = buildTrialReport({
+              projects,
+              generatedAt: new Date().toISOString()
+            });
+            // 被挡在报告之外的记录与四处列表同一个口径：单用户指名，多租户只进日志
+            // （见 withOwnershipDiagnostics）。多租户下这个键整个不出现——
+            // 「有几条卡住」是一条谁都能读的跨租户信道，不该挂在报告上。
+            await logCreativeUnattributed(listing);
+            const excluded = withOwnershipDiagnostics("trial-report", listing).diagnostics;
+            sendJson(response, 200, excluded === undefined
+              ? report
+              : { ...report, cohort: { ...report.cohort, excluded } });
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const packageJsonMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/package\.json$/
+        );
+        if (request.method === "GET" && packageJsonMatch) {
+          try {
+            sendJson(response, 200, await projectPackageService.getPackage(packageJsonMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const packageZipMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/package\.zip$/
+        );
+        if (request.method === "GET" && packageZipMatch) {
+          try {
+            const { bytes, fileName } = await projectPackageService.getZip(packageZipMatch[1]);
+            response.writeHead(200, {
+              "content-type": "application/zip",
+              "content-length": String(bytes.length),
+              // 项目包是要保存下来的东西，不该在浏览器里就地打开。
+              "content-disposition": `attachment; filename="${fileName}"`,
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff"
+            });
+            response.end(Buffer.from(bytes));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const shapeSuggestionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/suggestion$/
+        );
+        if (request.method === "GET" && shapeSuggestionMatch) {
+          try {
+            sendJson(response, 200, await partShapeService.getSuggestion(shapeSuggestionMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const shapeGenerateMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/([1-9][0-9]{0,5})\/model$/
+        );
+        if (request.method === "POST" && shapeGenerateMatch) {
+          try {
+            // 一版轮廓有几个部件，这一次就会建出几份模型（上限 24）。
+            // 本机 CPU 没有厂商账单，但「一次请求 N 份产物」的口径不该有两种写法。
+            //
+            // 读不出这一版轮廓时，产物数是**不知道**——不猜一个数，
+            // 而是占最小的一笔：那种情况下 generateModel 必然也会失败、一份产物都不会有，
+            // 占这一笔只为让「今天的配额已经用完」仍然排在详细报错之前，随后立刻还回去。
+            const revisionNumber = Number(shapeGenerateMatch[2]);
+            const shapeCount = await partShapeService
+              .getRevision(shapeGenerateMatch[1], revisionNumber)
+              .then((revision) => revision.shapes?.length ?? null)
+              .catch(() => null);
+            const decision = await reserveQuota(response, requestId, {
+              kind: "part-shape-model",
+              count: Math.max(1, shapeCount ?? 1)
+            });
+            if (!decision) return;
+            try {
+              const generated = await partShapeService.generateModel(
+                shapeGenerateMatch[1],
+                revisionNumber
+              );
+              // 建模跑在本机、没有厂商，这条链路上「token 用量」这件事**不适用**。
+              // 账本只有一种 null（＝不知道），表达不了「不适用」，所以这几笔会被
+              // 当成「厂商没报用量」。后果要说清：onUnknownUsage=deny 的部署里，
+              // 本机建模也会把当天的 token 判断压成下界。要分开表达得先改账本。
+              await settleQuota(decision, {
+                calls: Array.from({ length: Math.max(1, shapeCount ?? 1) }, () => ({
+                  requestId,
+                  usage: null
+                }))
+              });
+              sendJson(response, 201, generated);
+            } catch (error) {
+              await closeQuotaAfterFailure(decision, error, requestId);
+              throw error;
+            }
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const shapeRevisionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/([1-9][0-9]{0,5})$/
+        );
+        if (request.method === "GET" && shapeRevisionMatch) {
+          try {
+            sendJson(response, 200, await partShapeService.getRevision(
+              shapeRevisionMatch[1],
+              Number(shapeRevisionMatch[2])
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const shapesMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes$/
+        );
+        if (["GET", "POST"].includes(request.method ?? "") && shapesMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await partShapeService.getLatest(shapesMatch[1]));
+              return;
+            }
+            const body = await parseJsonBody(request, {
+              label: "part shapes",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 201, await partShapeService.saveShapes(shapesMatch[1], body));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const assemblySuggestionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly\/suggestion$/
+        );
+        if (request.method === "GET" && assemblySuggestionMatch) {
+          try {
+            sendJson(response, 200, await assemblyService.getSuggestion(assemblySuggestionMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const assemblyRevisionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly\/revisions\/([1-9][0-9]{0,5})$/
+        );
+        if (request.method === "GET" && assemblyRevisionMatch) {
+          try {
+            sendJson(response, 200, await assemblyService.getRevision(
+              assemblyRevisionMatch[1],
+              Number(assemblyRevisionMatch[2])
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const creativeAssemblyMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/assembly$/
+        );
+        if (["GET", "POST"].includes(request.method ?? "") && creativeAssemblyMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await assemblyService.getLatest(creativeAssemblyMatch[1]));
+              return;
+            }
+            const input = await parseJsonBody(request, {
+              label: "assembly version",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 201, await assemblyService.saveAssembly(creativeAssemblyMatch[1], input));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const bomRevisionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/bom\/revisions\/([1-9][0-9]{0,5})$/
+        );
+        if (request.method === "GET" && bomRevisionMatch) {
+          try {
+            sendJson(response, 200, await bomService.getRevision(
+              bomRevisionMatch[1],
+              Number(bomRevisionMatch[2])
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const bomMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/bom$/);
+        if (["GET", "POST"].includes(request.method ?? "") && bomMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await bomService.getLatest(bomMatch[1]));
+              return;
+            }
+            sendJson(response, 201, await bomService.computeBom(bomMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const overviewMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/overview$/
+        );
+        if (request.method === "GET" && overviewMatch) {
+          try {
+            sendJson(response, 200, await projectOverviewService.getOverview(overviewMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const modelComparisonMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/comparison$/
+        );
+        if (request.method === "GET" && modelComparisonMatch) {
+          try {
+            sendJson(response, 200, await modelAssetService.getComparison(
+              modelComparisonMatch[1],
+              modelComparisonMatch[2]
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const modelOriginalMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/original$/
+        );
+        if (request.method === "GET" && modelOriginalMatch) {
+          try {
+            const { mediaType, binary } = await modelAssetService.getOriginal(
+              modelOriginalMatch[1],
+              modelOriginalMatch[2]
+            );
+            send(response, 200, binary, mediaType);
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const modelPartMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/part$/
+        );
+        if (request.method === "GET" && modelPartMatch) {
+          try {
+            // 对象名走查询参数而不是路径段：它是建模软件里的任意文本，
+            // 放进路径会引出一整类转义问题，而仓储层本来就按哈希存。
+            const { binary } = await modelAssetService.getPartStl(
+              modelPartMatch[1],
+              modelPartMatch[2],
+              url.searchParams.get("object") ?? ""
+            );
+            send(response, 200, binary, "model/stl");
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const modelAssignmentsMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/assignments$/
+        );
+        if (request.method === "POST" && modelAssignmentsMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "model assignment",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 200, await modelAssetService.assignPart(
+              modelAssignmentsMatch[1],
+              modelAssignmentsMatch[2],
+              { objectName: input?.objectName, partId: input?.partId ?? null }
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const modelConfirmMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})\/confirm$/
+        );
+        if (request.method === "POST" && modelConfirmMatch) {
+          try {
+            sendJson(response, 200, await modelAssetService.confirmAsset(
+              modelConfirmMatch[1],
+              modelConfirmMatch[2]
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const modelAssetMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets\/([0-9a-f-]{36})$/
+        );
+        if (request.method === "GET" && modelAssetMatch) {
+          try {
+            sendJson(response, 200, await modelAssetService.getAsset(modelAssetMatch[1], modelAssetMatch[2]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const modelAssetsMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/model-assets$/
+        );
+        if (["GET", "POST"].includes(request.method ?? "") && modelAssetsMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await modelAssetService.listAssets(modelAssetsMatch[1]));
+              return;
+            }
+            const upload = await parseModelUpload(request);
+            sendJson(response, 201, await modelAssetService.uploadModel(modelAssetsMatch[1], upload));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const conceptImageMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})\/image$/
+        );
+        if (request.method === "GET" && conceptImageMatch) {
+          try {
+            const { asset, binary } = await conceptAssetService.getAssetBinary(
+              conceptImageMatch[1],
+              conceptImageMatch[2]
+            );
+            // 内容类型来自服务端嗅探结果；nosniff 阻止浏览器再做二次猜测。
+            send(response, 200, binary, asset.mediaType);
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const conceptSelectionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})\/selection$/
+        );
+        if (request.method === "POST" && conceptSelectionMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "concept selection",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 200, await conceptAssetService.updateSelection(
+              conceptSelectionMatch[1],
+              conceptSelectionMatch[2],
+              input?.status
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const conceptAssetMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/([0-9a-f-]{36})$/
+        );
+        if (request.method === "GET" && conceptAssetMatch) {
+          try {
+            sendJson(response, 200, await conceptAssetService.getAsset(conceptAssetMatch[1], conceptAssetMatch[2]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTaskBatchSyncMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/patterns\/sync$/
+        );
+        if (request.method === "POST" && partTaskBatchSyncMatch) {
+          try {
+            sendJson(response, 200, await partTaskService.syncPatternBatch(partTaskBatchSyncMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTaskBatchMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/patterns$/
+        );
+        if (request.method === "POST" && partTaskBatchMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "pattern batch",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            // 占位按**上界**：还没有图解的部件任务，最多就提交这么多条。
+            // 其余的跳过条件（已绑本机结果、状态不对、没有唯一的已确认模型）
+            // 都只会让实际条数更少，而真提交了几条在 settle 那一步才结算，
+            // 多占的当场还回去。上界估在这里而不是照抄 submitPatternBatch 的
+            // 筛选逻辑，是因为那份逻辑一旦在这里复制一份，迟早有一份写得不一样。
+            // 这一句读不出来就让它抛：submitPatternBatch 第一件事也是读这个项目，
+            // 读不到的话它同样会失败。在这里吞成空清单，只会让占位数变成一个编出来的 0。
+            const beforeTasks = (await partTaskService.listTasks(partTaskBatchMatch[1])).items ?? [];
+            const pendingBefore = new Set(
+              beforeTasks.filter((task) => !task.patternJobId).map((task) => task.id)
+            );
+            const decision = await reserveQuota(response, requestId, {
+              kind: "part-pattern",
+              count: Math.max(1, pendingBefore.size)
+            });
+            if (!decision) return;
+            let batch;
+            try {
+              batch = await partTaskService.submitPatternBatch(
+                partTaskBatchMatch[1],
+                input ?? {}
+              );
+            } catch (error) {
+              // 批量中途抛出时，已经起来的那几个生成子进程是真花掉的。
+              // 这里不猜也不整笔丢：回头数一遍**盘上真的多出了几个 patternJobId**，
+              // 那就是实际提交出去的条数。数不出来（连列表都读不了）时才按占位的
+              // 上界结算——宁可多记也不要漏记，漏掉的那几笔在账上永远看不见。
+              const submitted = await partTaskService.listTasks(partTaskBatchMatch[1])
+                .then((listed) => (listed.items ?? [])
+                  .filter((task) => task.patternJobId && pendingBefore.has(task.id)).length)
+                .catch(() => null);
+              try {
+                await settleQuota(decision, {
+                  calls: Array.from(
+                    { length: submitted ?? Math.max(1, pendingBefore.size) },
+                    () => ({ requestId, usage: null })
+                  )
+                });
+              } catch (settleError) {
+                log(`[usage] 批量图解结算失败，占位要等超时才回收：`
+                  + `${describeErrorMessage(settleError) ?? String(settleError)}`);
+              }
+              throw error;
+            }
+            // **按条数计**：这一批真提交出去几条就记几笔。重放的那些用的是
+            // 已有结果，没有新的生成，所以不进账。
+            await settleQuota(decision, {
+              calls: Array.from({ length: batch.submitted }, () => ({ requestId, usage: null }))
+            });
+            sendJson(response, 202, batch);
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTaskPatternSyncMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/pattern\/sync$/
+        );
+        if (request.method === "POST" && partTaskPatternSyncMatch) {
+          try {
+            sendJson(response, 200, await partTaskService.syncPattern(
+              partTaskPatternSyncMatch[1],
+              partTaskPatternSyncMatch[2]
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTaskPatternMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/pattern$/
+        );
+        if (request.method === "POST" && partTaskPatternMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "pattern submission",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            // 一条部件任务就是一份产物，占一笔。
+            const decision = await reserveQuota(response, requestId, {
+              kind: "part-pattern",
+              count: 1
+            });
+            if (!decision) return;
+            let submission;
+            try {
+              submission = await partTaskService.submitPattern(
+                partTaskPatternMatch[1],
+                partTaskPatternMatch[2],
+                input ?? {}
+              );
+            } catch (error) {
+              await closeQuotaAfterFailure(decision, error, requestId);
+              throw error;
+            }
+            const { task, created } = submission;
+            // 202 表示"已排队"，200 表示"重放了已有的那一个"。重放没有新的生成，不进账。
+            if (created) await settleQuota(decision, { calls: [{ requestId, usage: null }] });
+            else await releaseQuota(decision, "重放已有的图解任务，没有新的生成");
+            sendJson(response, created ? 202 : 200, task);
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTaskModelMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/model$/
+        );
+        if (request.method === "POST" && partTaskModelMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "part task model",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 200, await partTaskService.bindModel(
+              partTaskModelMatch[1],
+              partTaskModelMatch[2],
+              { modelJobId: input?.modelJobId }
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTaskStatusMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})\/status$/
+        );
+        if (request.method === "POST" && partTaskStatusMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "part task status",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            // 这是 modelJobId 的第二个入口：它直接透传进状态机，不走 bindModel 那条
+            // 有校验的路径。多租户下补一次归属校验，否则别人的 job 能被钉进自己的任务里。
+            // 单用户模式一句都不多做——那里没有「别人」。
+            if (multiTenant
+              && typeof input?.modelJobId === "string"
+              && !(await resolveJob(jobs, legacyStore, input.modelJobId))) {
+              sendCreativeProjectError(
+                response,
+                httpError("MODEL_JOB_NOT_FOUND", "找不到该本机生成结果。", 404),
+                requestId
+              );
+              return;
+            }
+            sendJson(response, 200, await partTaskService.transition(
+              partTaskStatusMatch[1],
+              partTaskStatusMatch[2],
+              {
+                status: input?.status,
+                error: input?.error ?? null,
+                ...(Object.hasOwn(input ?? {}, "modelJobId") ? { modelJobId: input.modelJobId } : {})
+              }
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTaskMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks\/([0-9a-f-]{36})$/
+        );
+        if (request.method === "GET" && partTaskMatch) {
+          try {
+            sendJson(response, 200, await partTaskService.getTask(partTaskMatch[1], partTaskMatch[2]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partTasksMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/part-tasks$/);
+        if (["GET", "POST"].includes(request.method ?? "") && partTasksMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await partTaskService.listTasks(partTasksMatch[1]));
+              return;
+            }
+            const input = await parseJsonBody(request, {
+              label: "part tasks",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 201, await partTaskService.createBatch(partTasksMatch[1], {
+              provider: input?.provider ?? "manual-upload"
+            }));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partPlanConfirmMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions\/([1-9][0-9]{0,5})\/confirm$/
+        );
+        if (request.method === "POST" && partPlanConfirmMatch) {
+          try {
+            sendJson(response, 200, await partPlanService.confirmPlan(
+              partPlanConfirmMatch[1],
+              Number(partPlanConfirmMatch[2])
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partPlanRevisionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions\/([1-9][0-9]{0,5})$/
+        );
+        if (request.method === "GET" && partPlanRevisionMatch) {
+          try {
+            sendJson(response, 200, await partPlanService.getRevision(
+              partPlanRevisionMatch[1],
+              Number(partPlanRevisionMatch[2])
+            ));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partPlanRevisionsMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan\/revisions$/
+        );
+        if (request.method === "GET" && partPlanRevisionsMatch) {
+          try {
+            sendJson(response, 200, await partPlanService.listRevisions(partPlanRevisionsMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const partPlanMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/part-plan$/);
+        if (["GET", "POST", "PUT"].includes(request.method ?? "") && partPlanMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await partPlanService.getLatest(partPlanMatch[1]));
+              return;
+            }
+            if (request.method === "POST") {
+              sendJson(response, 201, await partPlanService.deriveFromDesign(partPlanMatch[1]));
+              return;
+            }
+            const input = await parseJsonBody(request, {
+              label: "part plan",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 201, await partPlanService.savePlan(partPlanMatch[1], input));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const conceptGenerationMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets\/generate$/
+        );
+        if (request.method === "POST" && conceptGenerationMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "concept generation",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            // 概念图是这几个计费点里最贵的一个，占得比谁都早。
+            // 要几张就占几笔：一次请求可以要到 CONCEPT_ROLES 那么多个角色，
+            // 按请求占一笔的话，上限会被整整放大到角色数那么多倍。
+            const requestedRoles = Array.isArray(input?.roles) ? input.roles : ["primary"];
+            const decision = await reserveQuota(response, requestId, {
+              kind: "concept-image",
+              count: Math.max(1, requestedRoles.length)
+            });
+            if (!decision) return;
+            try {
+              const generated = await conceptAssetService.generateAssets(conceptGenerationMatch[1], {
+                requestId: input?.requestId,
+                roles: input?.roles ?? ["primary"],
+                seed: input?.seed,
+                referenceHashes: input?.referenceHashes ?? []
+              });
+              const { providerCall, ...body } = generated;
+              if (providerCall.calledProvider) {
+                // 真出了几张就结几笔，多占的当场还回去。
+                //
+                // 用量只有一份：厂商是一次调用出这一批图，只报了一个总数。
+                // 把它除以张数摊到每一笔上就是编数字，所以整份如实记在第一笔上，
+                // 其余几笔的 usage 是 null＝**这一笔单独用了多少不知道**。
+                // 加起来的总量因此是准的；账本据此把当天判成「下界」，
+                // 那是偏保守的一侧，不会让人误以为还没花到。
+                const produced = Math.max(1, body.images.length);
+                const reserved = decision.reservation?.count ?? produced;
+                if (produced > reserved) {
+                  // 厂商出的张数比要的还多。账本不许结算超过占位的笔数，
+                  // 所以这里只能记到占位那么多——差额是真花掉却记不下的钱，得吵出来。
+                  log(`[usage] 概念图出了 ${produced} 张、只占了 ${reserved} 笔，差额没有进账。`);
+                }
+                const settled = Math.min(produced, reserved);
+                await settleQuota(decision, {
+                  calls: Array.from({ length: settled }, (_unused, index) => ({
+                    requestId,
+                    usage: index === 0 ? providerCall.usage : null
+                  }))
+                });
+              } else {
+                await releaseQuota(decision, "重放已有结果，没有打到厂商");
+              }
+              sendJson(response, 201, body);
+            } catch (error) {
+              await closeQuotaAfterFailure(decision, error, requestId);
+              throw error;
+            }
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const conceptAssetsMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/concept-assets$/
+        );
+        if (["GET", "POST"].includes(request.method ?? "") && conceptAssetsMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await conceptAssetService.listAssets(conceptAssetsMatch[1]));
+              return;
+            }
+            const upload = await parseConceptUpload(request);
+            sendJson(response, 201, await conceptAssetService.uploadAsset(conceptAssetsMatch[1], upload));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const creativeProjectMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})$/);
+        if (["GET", "PATCH"].includes(request.method ?? "") && creativeProjectMatch) {
+          try {
+            if (request.method === "GET") {
+              sendJson(response, 200, await creativeProjectService.getProject(creativeProjectMatch[1]));
+            } else {
+              const input = await parseJsonBody(request, {
+                label: "creative project update",
+                maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+              });
+              sendJson(response, 200, await creativeProjectService.updateProject(creativeProjectMatch[1], input));
+            }
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+        if (url.pathname.startsWith("/api/creative-projects/")) {
+          sendJson(response, 404, {
+            code: "CREATIVE_PROJECT_NOT_FOUND",
+            // 引用 store 那份常量，不再各写各的字面量：这句话必须和 store 抛出来的
+            // 那一句**逐字相同**，否则「路由没接上」和「记录不存在」就被文案区分开了。
+            message: CREATIVE_PROJECT_NOT_FOUND_MESSAGE,
+            fieldErrors: [],
+            requestId
+          });
+          return;
+        }
+        if (request.method === "GET" && url.pathname === "/api/projects") {
+          sendJson(response, 200, withOwnershipDiagnostics(
+            "projects",
+            await legacyStore.listMultiPartProjects({ ownerId: currentOwnerId() })
+          ));
+          return;
+        }
+        if (request.method === "POST" && url.pathname === "/api/projects") {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "project",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 201, await createMultiPartProject(legacyStore, jobs, input));
+          } catch (error) {
+            sendLegacyError(response, error);
+          }
+          return;
+        }
+        const multiPartProjectMatch = url.pathname.match(/^\/api\/projects\/([0-9a-f-]{36})$/);
+        if (request.method === "GET" && multiPartProjectMatch) {
+          const project = await legacyStore.readMultiPartProject(
+            multiPartProjectMatch[1],
+            currentOwnerId()
+          );
           if (!project) {
-            sendJson(response, 404, { error: "multi-part project not found" });
+            sendJson(response, 404, { error: "多部件项目不存在。" });
             return;
           }
           sendJson(response, 200, project);
-        } catch (error) {
-          sendJson(response, error.statusCode ?? 500, {
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-        return;
-      }
-      if (request.method === "POST" && url.pathname === "/api/jobs") {
-        let upload;
-        try {
-          upload = await parseUpload(request);
-        } catch (error) {
-          sendJson(response, error.statusCode ?? 400, {
-            error: error instanceof Error ? error.message : String(error)
-          });
           return;
         }
-        try {
-          const job = await createJob({ dataDir, jobs, generationEnv, upload, generationOptions });
-          sendJson(response, 202, publicJob(job));
-        } catch (error) {
-          sendJson(response, error.statusCode ?? 500, {
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-        return;
-      }
-      const projectExportMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/export\/project\.json$/);
-      if (request.method === "GET" && projectExportMatch) {
-        const job = await resolveJob(jobs, dataDir, projectExportMatch[1]);
-        if (!job || job.status !== "succeeded") {
-          sendJson(response, 404, { error: "project export not found" });
+        const assemblyPlanMatch = url.pathname.match(/^\/api\/projects\/([0-9a-f-]{36})\/assembly$/);
+        if (request.method === "PUT" && assemblyPlanMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "assembly plan",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            const project = await updateAssemblyPlan(legacyStore, jobs, assemblyPlanMatch[1], input);
+            if (!project) {
+              sendJson(response, 404, { error: "多部件项目不存在。" });
+              return;
+            }
+            sendJson(response, 200, project);
+          } catch (error) {
+            sendLegacyError(response, error);
+          }
           return;
         }
-        sendJson(response, 200, await projectExport(job));
-        return;
-      }
-      const validationMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/validation$/);
-      if (request.method === "GET" && validationMatch) {
-        const job = await resolveJob(jobs, dataDir, validationMatch[1]);
-        if (!job || job.status !== "succeeded") {
-          sendJson(response, 404, { error: "validation report not found" });
+        if (request.method === "POST" && url.pathname === "/api/jobs") {
+          // 在读上传体之前就占：拒绝之后还去解析并落盘一个 25 MB 模型，
+          // 正是上限要省下的那笔开销。但要把请求体排掉——不排的话连接会被直接掐断，
+          // 客户端看到的是一个网络错误，而不是我们刚写好的那句「今天用完了」。
+          //
+          // 一次上传就是一次生成，占一笔。
+          let uploadDecision;
+          try {
+            uploadDecision = await reserveQuota(response, requestId, {
+              kind: "pattern-job",
+              count: 1
+            });
+          } catch (error) {
+            request.resume();
+            sendLegacyError(response, error);
+            return;
+          }
+          if (!uploadDecision) {
+            request.resume();
+            return;
+          }
+          let upload;
+          try {
+            upload = await parseUpload(request);
+          } catch (error) {
+            // 上传解析失败的默认答案是 400（客户端发错了），不是 500。
+            // 一次生成都没发生，占位当场还回去，不占到超时。
+            await closeQuotaAfterFailure(uploadDecision, error, requestId);
+            sendLegacyError(response, error, 400);
+            return;
+          }
+          try {
+            const job = await createJob({
+              legacyStore,
+              jobs,
+              generationEnv: generationChildEnv,
+              upload,
+              generationOptions
+            });
+            await settleQuota(uploadDecision, { calls: [{ requestId, usage: null }] });
+            sendJson(response, 202, publicJob(job));
+          } catch (error) {
+            await closeQuotaAfterFailure(uploadDecision, error, requestId);
+            sendLegacyError(response, error);
+          }
           return;
         }
-        sendJson(response, 200, await validationReport(job));
-        return;
-      }
-      const diagnosticMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/diagnostic\.json$/);
-      if (request.method === "GET" && diagnosticMatch) {
-        const job = await resolveJob(jobs, dataDir, diagnosticMatch[1]);
-        if (!job || job.status !== "failed") {
-          sendJson(response, 404, { error: "diagnostic report not found" });
+        const projectExportMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/export\/project\.json$/);
+        if (request.method === "GET" && projectExportMatch) {
+          const job = await resolveJob(jobs, legacyStore, projectExportMatch[1]);
+          if (!job || job.status !== "succeeded") {
+            sendJson(response, 404, { error: "项目导出文件不存在。" });
+            return;
+          }
+          sendJson(response, 200, await projectExport(job));
           return;
         }
-        try {
+        const validationMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/validation$/);
+        if (request.method === "GET" && validationMatch) {
+          const job = await resolveJob(jobs, legacyStore, validationMatch[1]);
+          if (!job || job.status !== "succeeded") {
+            sendJson(response, 404, { error: "校验报告不存在。" });
+            return;
+          }
+          sendJson(response, 200, await validationReport(job));
+          return;
+        }
+        const diagnosticMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/diagnostic\.json$/);
+        if (request.method === "GET" && diagnosticMatch) {
+          const job = await resolveJob(jobs, legacyStore, diagnosticMatch[1]);
+          if (!job || job.status !== "failed") {
+            sendJson(response, 404, { error: "诊断报告不存在。" });
+            return;
+          }
+          try {
+            send(
+              response,
+              200,
+              await readFile(path.join(job.jobDir, "crochetgen-diagnostic.json")),
+              "application/json"
+            );
+          } catch (error) {
+            if (error?.code === "ENOENT") {
+              sendJson(response, 404, { error: "诊断报告不存在。" });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
+        const feedbackMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/feedback$/);
+        if ((request.method === "GET" || request.method === "PUT") && feedbackMatch) {
+          const job = await resolveJob(jobs, legacyStore, feedbackMatch[1]);
+          if (!job) {
+            sendJson(response, 404, { error: "生成任务不存在。" });
+            return;
+          }
+          if (request.method === "GET") {
+            const feedback = await readFeedback(job);
+            if (!feedback) {
+              send(response, 204, "", "application/json");
+              return;
+            }
+            sendJson(response, 200, feedback);
+            return;
+          }
+          try {
+            const feedback = await saveFeedback(legacyStore, job, await parseJsonBody(request));
+            sendJson(response, feedback.revision === 1 ? 201 : 200, feedback);
+          } catch (error) {
+            sendLegacyError(response, error);
+          }
+          return;
+        }
+        const previewMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/preview$/);
+        if (request.method === "GET" && previewMatch) {
+          const job = await resolveJob(jobs, legacyStore, previewMatch[1]);
+          if (!job || job.status !== "succeeded") {
+            sendJson(response, 404, { error: "预览不存在。" });
+            return;
+          }
+          sendJson(response, 200, await previewDescriptor(job));
+          return;
+        }
+        const previewAssetMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/preview\/([^/]+)$/);
+        if (request.method === "GET" && previewAssetMatch) {
+          const job = await resolveJob(jobs, legacyStore, previewAssetMatch[1]);
+          const asset = PREVIEW_ASSETS.get(previewAssetMatch[2]);
+          if (!job || job.status !== "succeeded" || !asset) {
+            sendJson(response, 404, { error: "预览资源不存在。" });
+            return;
+          }
+          try {
+            send(response, 200, await readFile(asset.location(job)), asset.contentType);
+          } catch (error) {
+            if (error?.code === "ENOENT") {
+              sendJson(response, 404, { error: "预览资源不存在。" });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
+        const jobMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
+        if (request.method === "GET" && jobMatch) {
+          const job = await resolveJob(jobs, legacyStore, jobMatch[1]);
+          if (!job) {
+            sendJson(response, 404, { error: "生成任务不存在。" });
+            return;
+          }
+          sendJson(response, 200, publicJob(job));
+          return;
+        }
+        const fileMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/files\/([^/]+)$/);
+        if (request.method === "GET" && fileMatch) {
+          const job = await resolveJob(jobs, legacyStore, fileMatch[1]);
+          const fileName = fileMatch[2];
+          if (!job || job.status !== "succeeded" || !DOWNLOADS.has(fileName)) {
+            sendJson(response, 404, { error: "结果文件不存在。" });
+            return;
+          }
           send(
             response,
             200,
-            await readFile(path.join(job.jobDir, "crochetgen-diagnostic.json")),
-            "application/json"
+            await readFile(path.join(job.resultPath, fileName)),
+            DOWNLOADS.get(fileName)
           );
-        } catch (error) {
-          if (error?.code === "ENOENT") {
-            sendJson(response, 404, { error: "diagnostic report not found" });
-            return;
-          }
-          throw error;
-        }
-        return;
-      }
-      const feedbackMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/feedback$/);
-      if ((request.method === "GET" || request.method === "PUT") && feedbackMatch) {
-        const job = await resolveJob(jobs, dataDir, feedbackMatch[1]);
-        if (!job) {
-          sendJson(response, 404, { error: "generation job not found" });
           return;
         }
-        if (request.method === "GET") {
-          const feedback = await readFeedback(job);
-          if (!feedback) {
-            send(response, 204, "", "application/json");
-            return;
-          }
-          sendJson(response, 200, feedback);
-          return;
-        }
-        try {
-          const feedback = await saveFeedback(job, await parseJsonBody(request));
-          sendJson(response, feedback.revision === 1 ? 201 : 200, feedback);
-        } catch (error) {
-          sendJson(response, error.statusCode ?? 500, {
-            error: error instanceof Error ? error.message : String(error)
-          });
-        }
-        return;
-      }
-      const previewMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/preview$/);
-      if (request.method === "GET" && previewMatch) {
-        const job = await resolveJob(jobs, dataDir, previewMatch[1]);
-        if (!job || job.status !== "succeeded") {
-          sendJson(response, 404, { error: "preview not found" });
-          return;
-        }
-        sendJson(response, 200, await previewDescriptor(job));
-        return;
-      }
-      const previewAssetMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/preview\/([^/]+)$/);
-      if (request.method === "GET" && previewAssetMatch) {
-        const job = await resolveJob(jobs, dataDir, previewAssetMatch[1]);
-        const asset = PREVIEW_ASSETS.get(previewAssetMatch[2]);
-        if (!job || job.status !== "succeeded" || !asset) {
-          sendJson(response, 404, { error: "preview asset not found" });
-          return;
-        }
-        try {
-          send(response, 200, await readFile(asset.location(job)), asset.contentType);
-        } catch (error) {
-          if (error?.code === "ENOENT") {
-            sendJson(response, 404, { error: "preview asset not found" });
-            return;
-          }
-          throw error;
-        }
-        return;
-      }
-      const jobMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})$/);
-      if (request.method === "GET" && jobMatch) {
-        const job = await resolveJob(jobs, dataDir, jobMatch[1]);
-        if (!job) {
-          sendJson(response, 404, { error: "generation job not found" });
-          return;
-        }
-        sendJson(response, 200, publicJob(job));
-        return;
-      }
-      const fileMatch = url.pathname.match(/^\/api\/jobs\/([0-9a-f-]{36})\/files\/([^/]+)$/);
-      if (request.method === "GET" && fileMatch) {
-        const job = await resolveJob(jobs, dataDir, fileMatch[1]);
-        const fileName = fileMatch[2];
-        if (!job || job.status !== "succeeded" || !DOWNLOADS.has(fileName)) {
-          sendJson(response, 404, { error: "result file not found" });
-          return;
-        }
-        send(
-          response,
-          200,
-          await readFile(path.join(job.resultPath, fileName)),
-          DOWNLOADS.get(fileName)
-        );
-        return;
-      }
-      send(response, 404, "Not found\n", "text/plain");
+        send(response, 404, "Not found\n", "text/plain");
+      });
     } catch (error) {
-      send(response, 500, `${error instanceof Error ? error.message : String(error)}\n`, "text/plain");
+      // 原始异常消息会带上 dataDir 的绝对路径、别人的 id（路径里就是 id），
+      // 将来还会带上模型厂商的错误原文。对外只给一个固定文案加 requestId，
+      // 真正的原因写进服务端日志——出事时靠 requestId 对起来。
+      process.emitWarning(`[${requestId}] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+      // 白名单里那几个 code 是我们自己抛的、确认不含路径，落到这里也照原样说：
+      // 见 SELF_OWNED_FAILURE_CODES。其余一律固定文案。
+      if (isSelfOwnedFailure(error)) {
+        sendJson(response, error.statusCode ?? 500, {
+          code: error.code,
+          message: describeErrorMessage(error) ?? "服务器暂时无法处理此请求。",
+          fieldErrors: [],
+          requestId
+        });
+        return;
+      }
+      sendJson(response, 500, {
+        code: "INTERNAL_ERROR",
+        message: "服务器暂时无法处理此请求。",
+        fieldErrors: [],
+        requestId
+      });
     }
   });
 }
@@ -2989,14 +3801,84 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const host = process.env.CROCHETGEN_HOST ?? "127.0.0.1";
   const dataDir = path.resolve(process.env.CROCHETGEN_DATA_DIR ?? ".tmp/web-data");
   // 真 provider 的装配是异步的（要读提示词文件），且**必须在 listen 之前完成**：
+/**
+ * 启动时把「等人工指派」的创意项目指名清点一次。
+ *
+ * listUnattributedProjects() 不收 ownerId：它回答的是「哪些记录卡住了要人处理」，
+ * 跟谁在问无关。正因为不收，它绝不能挂到普通会话的路由上——只走服务端日志。
+ */
+async function reportUnattributedAtStartup(dataDir) {
+  const store = createCreativeProjectStore({
+    dataDir,
+    mode: "multi",
+    // 这个调用不属于任何一次请求，也不问「是谁」；真有人在这条路径上问了，
+    // currentOwnerId 会照常抛，而不是替他猜一个出来。
+    currentOwnerId
+  });
+  const { ownerMissing, unreadable } = await store.listUnattributedProjects();
+  for (const projectId of ownerMissing) {
+    process.stderr.write(
+      `[ownership] creative-projects 记录 ${projectId} 未列出：OWNER_MISSING 早于多租户的项目，需要人工指派归属。\n`
+    );
+  }
+  for (const { projectId, code } of unreadable) {
+    process.stderr.write(`[ownership] creative-projects 记录 ${projectId} 未列出：${code}\n`);
+  }
+  // 只说「需要人工指派」而不说去哪儿指派，等于给了一句无法行动的通知。
+  if (ownerMissing.length > 0 || unreadable.length > 0) {
+    process.stderr.write(`[ownership] ${OWNERSHIP_ASSIGN_HINT}\n`);
+  }
+}
+
   // 一个跑起来了、要到用户点下按钮才发现没配好的服务，比起不来更糟。
   const llmProvider = await creativeProviderFromEnv({ env: process.env });
+  // 环境变量到模式的翻译只发生在这一处。认不出的值在这里就抛，
+  // 服务起不来好过起来了却没有隔离。
+  const tenancyMode = resolveOwnershipMode(process.env);
+  // 上限配置读不出来也在这里抛：一个「以为限了其实没限」的服务比拒绝启动贵得多。
+  const quotaConfig = await loadQuotaConfig({ env: process.env });
+  // 口令读完就从环境里抹掉，**两种模式都抹**。以前这行只在多租户分支里跑，
+  // 于是单用户模式下有人设了它，它就一直躺在 process.env 里，被每一个
+  // 子进程原样继承。单用户模式用不到它，那更没有理由留着它。
+  const seedUser = process.env.CROCHETGEN_SEED_USER;
+  const seedPassword = process.env.CROCHETGEN_SEED_PASSWORD;
+  delete process.env.CROCHETGEN_SEED_PASSWORD;
+  if (tenancyMode === "multi") {
+    // 邀请制：没有注册路由，第一位用户只能从这里播种。
+    if (seedUser && seedPassword) {
+      try {
+        await createAuth({ dataDir }).createUser({ username: seedUser, password: seedPassword });
+        process.stdout.write(`已创建用户 ${seedUser}。\n`);
+      } catch (error) {
+        // 已经存在不是错误：重启一次不该失败。其它情况要说出来，但**不带口令**。
+        if (error?.code !== "USER_EXISTS") throw error;
+      }
+    }
+  }
   const server = createCrochetGenServer({
     dataDir,
+    tenancyMode,
+    // 一个 CROCHETGEN_USAGE_* 都没设时**不装**用量模块：默认的本机单用户部署
+    // 不会因为这次改造多写出一个 usage 目录来（门槛 7 要求那时行为不变）。
+    ...(quotaConfig.source === "none" ? {} : { quotaConfig }),
     ...(llmProvider ? { creativeProvider: llmProvider } : {})
   });
   server.listen(port, host, () => {
     process.stdout.write(`CrochetGen local web app: http://${host}:${port}\n`);
+    // 现在是不是多租户、有没有上限，都必须说出口：
+    // 静默的「没限」和静默的「限了」一样危险，出事时没人知道当时是哪种。
+    process.stdout.write(tenancyMode === "multi"
+      ? "租户隔离：已启用（CROCHETGEN_TENANCY=multi），未登录的 /api/* 一律 401。\n"
+      : "租户隔离：未启用（单用户本机模式），不要求登录。\n");
+    process.stdout.write(`${describeQuotaConfig(quotaConfig)}\n`);
+    // 多租户模式下把「哪些老记录等人工指派」在启动时指名说一次。
+    // 这份清单跟谁在问无关，所以它只能从这里（服务端日志）出去，
+    // 不能挂到任何一条按会话过滤的路由上。
+    if (tenancyMode === "multi") {
+      void reportUnattributedAtStartup(dataDir).catch((error) => {
+        process.stderr.write(`[ownership] 待指派记录清点失败：${describeErrorMessage(error) ?? "原因不明"}\n`);
+      });
+    }
     // 明确说出现在在跟谁说话。看起来接通了其实没有，是这一层最贵的错误。
     if (llmProvider) {
       const { vendor, model, promptVersion } = llmProvider.describe();

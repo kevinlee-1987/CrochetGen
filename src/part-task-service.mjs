@@ -46,6 +46,27 @@ export function createPartTaskService({
     return project;
   };
 
+  // 仓储层的错误只说「哪一类」，不带 HTTP 语义，message 里还带着数据目录的绝对路径。
+  // 服务对外抛的每一条错误都自带 statusCode，这两条不能例外：
+  // 漏出去就会在 web 层落到 500，把一次正常的「找不到」说成服务器故障，
+  // 还让「别人项目里的任务 id」和「随手编的 id」得到同一个错误码之外的额外线索。
+  // 只翻译这两条已知含义的：PART_TASK_CORRUPT 那类确实是服务器的问题，原样上抛。
+  const readTask = async (projectId, taskId) => {
+    try {
+      return await store.readPartTask(projectId, taskId);
+    } catch (error) {
+      if (error?.code === "PART_TASK_NOT_FOUND") {
+        throw new PartTaskServiceError("PART_TASK_NOT_FOUND", "找不到这个部件任务。", { statusCode: 404 });
+      }
+      if (error?.code === "INVALID_PART_TASK_ID") {
+        throw new PartTaskServiceError("INVALID_PART_TASK_ID", "部件任务 ID 不是合法的 ID。", {
+          statusCode: 400
+        });
+      }
+      throw error;
+    }
+  };
+
   const requireConfirmedPlan = async (projectId) => {
     const plan = await partPlanService.getLatest(projectId);
     if (plan.status !== "confirmed") {
@@ -170,7 +191,7 @@ export function createPartTaskService({
 
     async getTask(projectId, taskId) {
       await store.readProject(projectId);
-      const task = await store.readPartTask(projectId, taskId);
+      const task = await readTask(projectId, taskId);
       const [annotated] = await annotateTasks(projectId, [task]);
       return annotated;
     },
@@ -240,7 +261,7 @@ export function createPartTaskService({
             fieldErrors: [{ path: "modelJobId", message: "modelJobId 必须是合法的结果 ID。" }]
           });
         }
-        const current = await store.readPartTask(projectId, taskId);
+        const current = await readTask(projectId, taskId);
         // 两条来源互斥。校验器最后也会拦住，但那时报的是"字段无效"，
         // 用户读不出真正的原因，所以在这里就说清楚。
         if (current.modelAssetId) {
@@ -296,7 +317,7 @@ export function createPartTaskService({
             statusCode: 503
           });
         }
-        const current = await store.readPartTask(projectId, taskId);
+        const current = await readTask(projectId, taskId);
 
         // 已经提交过就重放，不排第二个任务：一次重复点击不该多跑一遍引擎。
         if (current.patternJobId) {
@@ -499,7 +520,7 @@ export function createPartTaskService({
     async syncPattern(projectId, taskId) {
       return withProjectWriteLock(projectId, async () => {
         await requireWritableProject(projectId);
-        const current = await store.readPartTask(projectId, taskId);
+        const current = await readTask(projectId, taskId);
         if (!current.patternJobId) {
           throw new PartTaskServiceError("PATTERN_NOT_SUBMITTED", "这个部件任务还没有提交图解。", {
             statusCode: 409
@@ -542,7 +563,7 @@ export function createPartTaskService({
     async transition(projectId, taskId, { status, error = null, modelJobId }) {
       return withProjectWriteLock(projectId, async () => {
         await requireWritableProject(projectId);
-        const current = await store.readPartTask(projectId, taskId);
+        const current = await readTask(projectId, taskId);
         if (!canTransition(current.status, status)) {
           throw new PartTaskServiceError(
             "INVALID_TASK_TRANSITION",
