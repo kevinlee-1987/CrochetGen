@@ -27,6 +27,7 @@ import {
   parseUnclearRegions
 } from "./concept-asset-service.mjs";
 import { createFakeConceptProvider } from "./concept-provider.mjs";
+import { conceptProviderFromEnv } from "./google-image-provider.mjs";
 import { createPartPlanService } from "./part-plan-service.mjs";
 import { createPartTaskService } from "./part-task-service.mjs";
 import { createModelAssetStore } from "./model-asset-store.mjs";
@@ -2438,10 +2439,35 @@ export function createCrochetGenServer({
       storedProblem = { code: error.code, message: error.message };
     }
 
+    // 概念图那条链路单独说一句。它的假实现**比创意对话的更容易被误认成「接通了」**：
+    // 出来的是一张真的图片文件（一块配色色块），看起来像功能在跑，只是画得不好。
+    const conceptDescribed = typeof conceptProvider?.describe === "function"
+      ? conceptProvider.describe()
+      : null;
+    const conceptConnected = conceptDescribed === null
+      ? null
+      : conceptDescribed.vendor !== "fake";
+
     return {
       connected,
       message,
       provider,
+      concept: {
+        connected: conceptConnected,
+        message: conceptConnected === true
+          ? null
+          : conceptConnected === false
+            ? "概念图使用内置占位图：出来的只是配色色块，不是真的概念图。"
+              + "设置 CROCHETGEN_IMAGE_MODEL 与 GOOGLE_API_KEY 后重启即可接入。"
+            : "概念图接了一个自定义 provider，它说不出自己是谁——这里也就说不出。",
+        provider: conceptConnected === true
+          ? {
+            vendor: conceptDescribed.vendor,
+            model: conceptDescribed.model,
+            promptVersion: conceptDescribed.promptVersion ?? null
+          }
+          : null
+      },
       quota,
       // 谁能改：多租户下只有管理员；单用户模式下这台机器只有一个人。
       canEdit: currentIsAdmin(),
@@ -4251,6 +4277,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   // 两个来源：管理员在界面上保存的那份（优先），以及环境变量（兜底）。
   // 保存下来的那份如果不优先，管理员改完一重启就丢了，而界面上还显示着他改的值。
   const llmProvider = await startupCreativeProvider({ dataDir, env: process.env });
+  // 概念图同样必须在 listen 之前装好：配了型号却缺凭证时，
+  // 服务起不来好过起来了、要到用户点「生成概念图」才发现。
+  const imageProvider = await conceptProviderFromEnv({ env: process.env });
   // 环境变量到模式的翻译只发生在这一处。认不出的值在这里就抛，
   // 服务起不来好过起来了却没有隔离。
   const tenancyMode = resolveOwnershipMode(process.env);
@@ -4289,7 +4318,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     // 一个 CROCHETGEN_USAGE_* 都没设时**不装**用量模块：默认的本机单用户部署
     // 不会因为这次改造多写出一个 usage 目录来（门槛 7 要求那时行为不变）。
     ...(quotaConfig.source === "none" ? {} : { quotaConfig }),
-    ...(llmProvider ? { creativeProvider: llmProvider } : {})
+    ...(llmProvider ? { creativeProvider: llmProvider } : {}),
+    ...(imageProvider ? { conceptProvider: imageProvider } : {})
   });
   server.listen(port, host, () => {
     process.stdout.write(`CrochetGen local web app: http://${host}:${port}\n`);
@@ -4313,6 +4343,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       process.stdout.write(`创意对话已接入 ${vendor} / ${model}（提示词 ${promptVersion}）\n`);
     } else {
       process.stdout.write("创意对话使用内置假数据：未设置 CROCHETGEN_LLM_VENDOR，不会调用任何模型。\n");
+    }
+    if (imageProvider) {
+      const image = imageProvider.describe();
+      process.stdout.write(`概念图已接入 ${image.vendor} / ${image.model}（提示词 ${image.promptVersion}）\n`);
+    } else {
+      // 这一句要说出**后果**：假图是一块配色色块，不是「画得不像」而是根本没画。
+      process.stdout.write(
+        "概念图使用内置占位图：未设置 CROCHETGEN_IMAGE_MODEL，出来的只是配色色块，不是真的概念图。\n"
+      );
     }
   });
 }

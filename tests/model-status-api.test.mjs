@@ -293,3 +293,34 @@ test("保存下来的配置在重启之后仍然生效——改完一重启就�
     assert.equal(provider.describe().model, "some-model");
   });
 });
+
+// ---- 概念图那条链路也要说得出接没接 ----
+
+test("概念图没接真的时**明说出来的是配色色块**，不是「画得不好」", async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const result = await status(baseUrl);
+    assert.equal(result.body.concept.connected, false, result.text);
+    // 它产出的是一张真的图片文件，看起来像功能在跑——所以更要说清后果。
+    assert.match(result.body.concept.message, /配色色块/, result.text);
+    assert.match(result.body.concept.message, /CROCHETGEN_IMAGE_MODEL/, result.text);
+    assert.equal(result.body.concept.provider, null);
+  });
+});
+
+test("概念图接了真的就说得出是哪一家、哪个型号", async () => {
+  const { createGoogleImageProvider } = await import("../src/google-image-provider.mjs");
+  const conceptProvider = createGoogleImageProvider({
+    apiKey: () => "AIza-not-real",
+    model: "gemini-3.1-flash-image",
+    prompt: { promptVersion: "concept-v1", systemPrompt: "画图" },
+    fetch: async () => { throw new Error("状态页不该调用厂商"); }
+  });
+  await withServer({ conceptProvider }, async ({ baseUrl }) => {
+    const result = await status(baseUrl);
+    assert.equal(result.body.concept.connected, true, result.text);
+    assert.equal(result.body.concept.provider.vendor, "google");
+    assert.equal(result.body.concept.provider.model, "gemini-3.1-flash-image");
+    // 凭证一个字符都不能出现。
+    assert.equal(result.text.includes("AIza-not-real"), false);
+  });
+});

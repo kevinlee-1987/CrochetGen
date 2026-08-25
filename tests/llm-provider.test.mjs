@@ -239,7 +239,12 @@ test("门槛：src/ 里不出现任何字面凭证，外部地址只许出现在
   const { readFile, readdir } = await import("node:fs/promises");
   const nodePath = await import("node:path");
   const srcDir = nodePath.join(process.cwd(), "src");
-  const allowExternalHost = new Set(["llm-providers.mjs"]);
+  // 白名单里每加一个文件，都该是一次有意识的决定——这条测试的用意就是
+  // 让新文件**默认**落在管辖内，而不是默认放行。
+  // - llm-providers.mjs：四家厂商的兼容端点，那正是它的职责。
+  // - google-image-provider.mjs：概念图只接谷歌一家（图像生成没有统一标准），
+  //   端点写在适配器里而不是注册表里，因为没有第二家可以共用注册表。
+  const allowExternalHost = new Set(["llm-providers.mjs", "google-image-provider.mjs"]);
 
   for (const name of (await readdir(srcDir)).filter((entry) => entry.endsWith(".mjs"))) {
     const source = await readFile(nodePath.join(srcDir, name), "utf8");

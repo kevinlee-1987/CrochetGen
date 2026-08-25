@@ -127,8 +127,14 @@ export function validateConceptProviderResult(input) {
       if (!Buffer.isBuffer(image.binary) || image.binary.byteLength < 1) {
         addError(`images[${index}].binary`, "INVALID_PROVIDER_IMAGE_BINARY", "概念图必须包含非空的二进制内容。");
       }
-      if (!Number.isInteger(image.seed)) {
-        addError(`images[${index}].seed`, "INVALID_PROVIDER_SEED", "概念图必须记录整数 seed 以便复现。");
+      // null＝这家厂商不支持复现（谷歌的图像接口就没有 seed 参数）。
+      // 编一个整数上去等于声称这张图能复现，而再点一次会得到完全不同的东西。
+      if (image.seed !== null && !Number.isInteger(image.seed)) {
+        addError(
+          `images[${index}].seed`,
+          "INVALID_PROVIDER_SEED",
+          "seed 必须是整数（可复现），或为 null（这家厂商不支持复现）。"
+        );
       }
       if (!Array.isArray(image.unclearRegions)) {
         addError(`images[${index}].unclearRegions`, "INVALID_UNCLEAR_REGIONS", "待确认区域必须是文本列表。");
@@ -228,6 +234,14 @@ function delay(durationMs, signal) {
 export function createFakeConceptProvider({ delayMs = 0, size = 64 } = {}) {
   if (!Number.isFinite(delayMs) || delayMs < 0) throw new TypeError("delayMs must be a non-negative number");
   return {
+    /**
+     * 自报「我是假的」。
+     *
+     * 概念图的假实现比创意对话那个更容易骗人：它产出的是一张**真的图片文件**，
+     * 看起来像功能在跑、只是画得不好。让它自己说出来，比让上层靠猜要准。
+     */
+    describe: () => ({ vendor: "fake", model: "fixture-v1", promptVersion: "concept-v1" }),
+
     async generateConcepts({ design, roles = ["primary"], seed = 0, signal } = {}) {
       await delay(delayMs, signal);
       const palette = (design?.palette ?? []).map((color) => parseHex(color.hex));

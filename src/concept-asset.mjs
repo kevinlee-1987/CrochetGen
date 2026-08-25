@@ -140,8 +140,18 @@ export function validateConceptAsset(input) {
           addError(`provider.${field}`, "INVALID_PROVIDER_FIELD", `提供商 ${field} 必须是 1 至 120 个字符。`);
         }
       }
-      if (!Number.isInteger(value.provider.seed)) {
-        addError("provider.seed", "INVALID_PROVIDER_SEED", "随机种子必须是整数，便于复现同一张概念图。");
+      // seed 允许为 null，含义是**这家厂商不支持复现**，不是「忘了记」。
+      //
+      // 谷歌的图像接口没有 seed 参数（2026-08 核实），而这条契约当初是照着
+      // 「厂商都给 seed」写的。硬记一个整数上去，等于对着用户声称这张图能复现，
+      // 而实际上再点一次会得到完全不同的东西——那比不记更糟。
+      // 整数＝这个种子能复现这一张；null＝这条链路上复现这件事**不适用**。
+      if (value.provider.seed !== null && !Number.isInteger(value.provider.seed)) {
+        addError(
+          "provider.seed",
+          "INVALID_PROVIDER_SEED",
+          "随机种子必须是整数（便于复现同一张概念图），或为 null 表示这家厂商不支持复现。"
+        );
       }
     }
   }

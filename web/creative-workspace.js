@@ -1086,7 +1086,12 @@ export function describeConceptStatus(status) {
 
 export function describeConceptSource(asset) {
   if (asset?.source !== "provider" || !asset.provider) return "你上传的";
-  return `${describeProviderLabel(asset.provider)} · seed ${asset.provider.seed}`;
+  // seed 为 null 时**不要印出「seed null」**：那读起来像个 bug，
+  // 而它其实是一条确定的信息——这家厂商不支持复现。说出来比印一个 null 有用。
+  const seed = asset.provider.seed === null
+    ? "该厂商不支持复现"
+    : `seed ${asset.provider.seed}`;
+  return `${describeProviderLabel(asset.provider)} · ${seed}`;
 }
 
 export function buildConceptGalleryView({ status, items = [], error = null, confirmedRevision = null } = {}) {

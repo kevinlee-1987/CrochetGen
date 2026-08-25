@@ -53,6 +53,11 @@ function render(status) {
     notice.textContent = status.message;
     notice.classList.add("is-unknown");
   }
+  // 概念图单独一句：它的假实现产出的是一张真的图片文件，
+  // 看起来像功能在跑、只是画得不好——不说清楚，用户会以为这个功能就这水平。
+  if (status.concept && status.concept.connected !== true && status.concept.message) {
+    notice.textContent = `${notice.textContent} ${status.concept.message}`;
+  }
   notice.hidden = false;
 }
 

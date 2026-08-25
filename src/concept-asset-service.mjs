@@ -148,6 +148,37 @@ export function createConceptAssetService({
     })
   });
 
+  /**
+   * 参考图哈希 → 真正的字节。
+   *
+   * 资产是按 id 存的，哈希只在元数据里，所以要列一遍再对。
+   * 数量上限本来就很小（PRD 说最多 6 张），这一遍不值得再建一张索引。
+   *
+   * 对不上的哈希**抛**而不是跳过：用户明确选了这几张参考图，
+   * 少发一张而照常出图，等于给了他一个基于错误输入的结果，而他不会知道。
+   */
+  const resolveReferenceBinaries = async (projectId, referenceHashes) => {
+    if (referenceHashes.length === 0) return [];
+    const listed = await store.listAssets(projectId);
+    const byHash = new Map((listed.items ?? []).map((asset) => [asset.sha256, asset]));
+    const binaries = [];
+    for (const hash of referenceHashes) {
+      const asset = byHash.get(hash);
+      if (asset === undefined) {
+        throw new ConceptAssetServiceError(
+          "REFERENCE_IMAGE_NOT_FOUND",
+          `找不到参考图 ${hash.slice(0, 12)}…，它可能已经被删除。请重新选择参考图。`,
+          { statusCode: 422 }
+        );
+      }
+      binaries.push({
+        mediaType: asset.mediaType,
+        binary: await store.readAssetBinary(projectId, asset.id)
+      });
+    }
+    return binaries;
+  };
+
   return {
     // 返回项目下全部概念图，包括属于更早设计修订的。改设计不应让历史概念图消失，
     // 每一张都带上推导出来的 invalidation，界面据此区分"当前"和"已过期"。
@@ -264,6 +295,10 @@ export function createConceptAssetService({
             design,
             roles,
             referenceImages: referenceHashes,
+            // 参考图**要真的发给厂商**。只传哈希的话，厂商那边什么都收不到，
+            // 而用户以为自己上传的图起了作用——「收下了却不发」是一种沉默的谎。
+            // 哈希解不出字节的那几张会被指名报出来，不静默丢掉。
+            referenceBinaries: await resolveReferenceBinaries(projectId, referenceHashes),
             locale: "zh-CN",
             requestId,
             ...(seed === undefined ? {} : { seed })

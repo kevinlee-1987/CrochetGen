@@ -52,10 +52,16 @@ export function validatePrompt(input) {
   if (typeof input.systemPrompt !== "string" || input.systemPrompt.trim() === "") {
     addError("systemPrompt", "INVALID_SYSTEM_PROMPT", "提示词正文不能为空。");
   }
-  if (!isPlainObject(input.jsonSchema)) {
-    addError("jsonSchema", "INVALID_PROMPT_SCHEMA", "jsonSchema 必须是 JSON 对象。");
-  } else if (input.jsonSchema.type !== "object") {
-    addError("jsonSchema.type", "INVALID_PROMPT_SCHEMA", "结构化输出的顶层必须是 object。");
+  // jsonSchema **可以没有**，含义是「这份提示词不约束结构化输出」——
+  // 图像提示词就是这样：它要的产出是图片字节，没有 JSON 结构可约束。
+  // 硬塞一个占位 schema 会让人以为那里真的有约束在起作用。
+  // 字段缺失＝不适用；写了就必须是合法的。
+  if (input.jsonSchema !== undefined && input.jsonSchema !== null) {
+    if (!isPlainObject(input.jsonSchema)) {
+      addError("jsonSchema", "INVALID_PROMPT_SCHEMA", "jsonSchema 必须是 JSON 对象。");
+    } else if (input.jsonSchema.type !== "object") {
+      addError("jsonSchema.type", "INVALID_PROMPT_SCHEMA", "结构化输出的顶层必须是 object。");
+    }
   }
 
   return { ok: errors.length === 0, value: input, errors };
