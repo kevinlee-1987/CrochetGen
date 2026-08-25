@@ -38,10 +38,19 @@ test("门槛：package.json 仍然是零 runtime 依赖", async () => {
   assert.deepEqual(manifest.peerDependencies ?? {}, {});
 });
 
-test("门槛：六个烟测都注册了，且脚本文件真的存在", async () => {
+test("门槛：Phase E 那六个烟测一个都没少，且每个烟测的脚本文件真的存在", async () => {
+  // 原来这里断言的是「烟测正好有六个」。数量写死会在**加**烟测时变红，
+  // 而加烟测是好事——它把一次合理增长报成了门槛不达标。
+  // 门槛真正要守的是「Phase E 验收时那六条通路一条都没被删掉」，
+  // 所以改成按名字点名，新增的不受影响、少了一个仍然立刻变红。
   const manifest = JSON.parse(await readFile(path.join(projectRoot, "package.json"), "utf8"));
   const smokes = Object.entries(manifest.scripts).filter(([name]) => name.startsWith("smoke:"));
-  assert.equal(smokes.length, 6, "web / creative / concept / model / bom / calibration");
+  for (const name of ["web", "creative", "concept", "model", "bom", "calibration"]) {
+    assert.ok(
+      Object.hasOwn(manifest.scripts, `smoke:${name}`),
+      `Phase E 验收依赖的 smoke:${name} 不见了`
+    );
+  }
   assert.equal(manifest.scripts["smoke:calibration"], "node scripts/smoke-calibration-workflow.mjs");
   const scripts = await readdir(path.join(projectRoot, "scripts"));
   for (const [, command] of smokes) {

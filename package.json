@@ -14,6 +14,7 @@
     "smoke:model": "node scripts/smoke-model-workflow.mjs",
     "smoke:bom": "node scripts/smoke-bom-workflow.mjs",
     "smoke:calibration": "node scripts/smoke-calibration-workflow.mjs",
+    "smoke:generated-model": "node scripts/smoke-generated-model-workflow.mjs",
     "test": "node --test",
     "owner": "node scripts/assign-owner.mjs",
     "owner:list": "node scripts/assign-owner.mjs list",
