@@ -24,6 +24,7 @@ import path from "node:path";
 
 import { createCrochetGenServer } from "../src/web-server.mjs";
 import { PLACEHOLDER_TABLE_PATH } from "../src/bom-coefficients.mjs";
+import { buildProjectPackagePdfDocumentModel } from "../web/pdf-export.js";
 import { buildGlb, sphereMesh } from "./glb-fixtures.mjs";
 
 let server;
@@ -142,6 +143,29 @@ async function settlePatterns(baseUrl, projectPath) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error("pattern batch did not settle in time");
+}
+
+/** 只够本脚本用的 store 模式 ZIP 读取器。 */
+function readZip(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const eocd = bytes.length - 22;
+  assert.equal(view.getUint32(eocd, true), 0x06054b50, "结尾必须是中央目录结束记录");
+  const count = view.getUint16(eocd + 10, true);
+  let offset = view.getUint32(eocd + 16, true);
+  const decoder = new TextDecoder();
+  const files = new Map();
+  for (let index = 0; index < count; index += 1) {
+    const size = view.getUint32(offset + 24, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    const localExtraLength = view.getUint16(localOffset + 28, true);
+    const start = localOffset + 30 + localNameLength + localExtraLength;
+    files.set(name, decoder.decode(bytes.subarray(start, start + size)));
+    offset += 46 + nameLength;
+  }
+  return files;
 }
 
 const fileSha = async (filePath) => createHash("sha256")
@@ -396,7 +420,55 @@ try {
     "产出建议绝不能改动全局系数表——采纳只能是人工动作"
   );
 
-  // ---- 12. 改一次图解：记录标为过期，但原文不变、也照样进汇总 ----
+  // ---- 12. 项目包 / ZIP / PDF 三处的试钩数字是同一组 ----
+  const packageJson = await call(baseUrl, `${projectPath}/package.json`);
+  assert.equal(packageJson.status, 200, packageJson.text);
+  assert.ok(packageJson.body.trial, "项目包里必须带上试钩摘要（V2-FR-11）");
+  // 只收对照这一版 BOM 的：别的版本的误差属于另一次估算。
+  for (const entry of packageJson.body.trial.weighings) {
+    assert.ok(entry.total, `第 ${entry.revision} 版称重缺三列`);
+  }
+  assert.equal(packageJson.body.trial.bomRevision, bomRevision);
+  // 当场再读一次清单：脚本前面那个 listed 是更早的快照，之后又采信了几条。
+  const listedNow = await call(baseUrl, `${projectPath}/trial-weighings`);
+  assert.equal(
+    packageJson.body.trial.acceptedCount,
+    listedNow.body.acceptedCount,
+    "包里的已采信条数要和清单对得上"
+  );
+  assert.deepEqual(
+    packageJson.body.trial.suggestion.cannotSeparate.keys,
+    ["mr", "sc", "inc", "dec"],
+    "「推不出四个针法系数」必须跟着包走"
+  );
+
+  const zipResponse = await fetch(`${baseUrl}${projectPath}/package.zip`, { cache: "no-store" });
+  const zipFiles = readZip(new Uint8Array(await zipResponse.arrayBuffer()));
+  assert.ok(zipFiles.has("trial-feedback.json"), "ZIP 里要有 trial-feedback.json");
+  const inZip = JSON.parse(zipFiles.get("trial-feedback.json"));
+  assert.deepEqual(inZip, packageJson.body.trial, "ZIP 里那份和 package.json 必须一模一样");
+
+  // PDF 的文档模型也从同一份包出发——三处读的是同一组数。
+  const pdfModel = buildProjectPackagePdfDocumentModel(packageJson.body);
+  assert.ok(pdfModel.trial, "PDF 上必须有试钩那一页");
+  assert.equal(pdfModel.trial.acceptedCount, packageJson.body.trial.acceptedCount);
+  assert.equal(
+    pdfModel.trial.meanAbsoluteErrorPercent,
+    packageJson.body.trial.meanAbsoluteErrorPercent
+  );
+  for (const [index, weighing] of pdfModel.trial.weighings.entries()) {
+    const source = packageJson.body.trial.weighings[index];
+    assert.equal(weighing.revision, source.revision);
+    // 误差在 PDF 上是文字（可能被打印成黑白），但它描述的是同一个数。
+    const expected = source.total.errorPercent === null
+      ? "无法比较"
+      : `${source.total.errorPercent > 0 ? "+" : "−"}`
+        + `${Math.abs(source.total.errorPercent).toFixed(2)}%`
+        + `${source.total.errorPercent > 0 ? " 实际偏高" : " 实际偏低"}`;
+    assert.equal(weighing.total.error, expected, "PDF 与 JSON 的误差必须是同一个数");
+  }
+
+  // ---- 13. 改一次图解：记录标为过期，但原文不变、也照样进汇总 ----
   const beforeStale = await call(baseUrl, `${projectPath}/trial-weighings/${first.body.weighing.revision}`);
   assert.equal(beforeStale.body.invalidation.stale, false);
 
@@ -431,7 +503,13 @@ try {
     "过期不等于无效——样本数不因下游改版而减少"
   );
 
-  // ---- 13. 重启后逐字节恢复 ----
+  // 项目包这边相反：过期的图解不放进包里，并如实说是过期而不是没有。
+  const stalePackage = await call(baseUrl, `${projectPath}/package.json`);
+  assert.equal(stalePackage.body.completeness.complete, false);
+  const patternGap = stalePackage.body.completeness.missing.find((gap) => gap.area === "patterns");
+  assert.match(patternGap.reason, /过期/);
+
+  // ---- 14. 重启后逐字节恢复 ----
   await close(server);
   server = createCrochetGenServer({ dataDir });
   baseUrl = await listen(server);
@@ -458,6 +536,9 @@ try {
     coefficientTableUnchanged: true,
     staleAfterPlanEdit: afterStale.body.invalidation.stale,
     staleSampleStillCounted: true,
+    packageTrialWeighings: packageJson.body.trial.weighings.length,
+    zipHasTrialFeedback: true,
+    pdfTrialMatchesJson: true,
     restoredAfterRestart: true
   }));
 } catch (error) {

@@ -90,3 +90,16 @@ A package can always be exported once at least one pattern exists. `completeness
 `completeness.complete` is false whenever any `blocking` gap exists. The README lists blocking gaps **before** the contents, and the PDF prints them on the **cover**, because a printed PDF is read as something you can start working from.
 
 The download name is `crochetgen-<first 8 project-id characters>-d<design revision>-p<part-plan revision>.zip` (`.pdf` for the PDF). The project name is deliberately not copied into it: names can be edited, and two identically named files would then be different versions.
+
+### Trial-feedback summary (Phase E)
+
+Once a project has weighings marked `accepted`, the package gains a `trial` section and the ZIP a `trial-feedback.json`. It is also printed as the last page of the PDF.
+
+The section carries, per weighing: who weighed it, the scale precision, the outcome, and the estimated/actual/error columns **verbatim** from the service-layer comparison. Nothing is recomputed at any of the three exits — page, PDF and JSON read the same numbers, which is the point of V2-FR-11's consistency requirement.
+
+Two rules are worth stating because their opposites look reasonable:
+
+- **Only weighings measured against the BOM revision in this package are included.** An error percentage computed against a different estimate does not belong in a document that contains only one estimate. Weighings against other revisions are counted and reported as an advisory gap, not silently dropped.
+- **An empty calibration suggestion does not count as trial data.** A zero-sample suggestion in the package would make the reader expect something to look at, so the file is omitted entirely — the same rule the package already applies to assembly and BOM.
+
+The suggestion travels with the package including its `cannotSeparate` block: whoever receives the package is entitled to know what this data can and cannot support. A whole-piece weighing yields one equation while `mr`/`sc`/`inc`/`dec` are four unknowns, so those four coefficients are never derived. `adoptedAt` stays null — adopting a suggestion means a person copies it into the coefficient table and writes a source.

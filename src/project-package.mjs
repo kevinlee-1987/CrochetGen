@@ -43,6 +43,9 @@ export function buildProjectPackage({
   bomCoefficientsNotice = null,
   bomMissingSummary = [],
   bomNotes = [],
+  // 实物试钩摘要（E-10，V2-FR-11）。传进来的是**已采信**的称重加它们各自的比较结果。
+  trialWeighings = [],
+  calibrationSuggestion = null,
   generatedAt
 }) {
   if (!project?.id) throw new TypeError("项目包必须知道它属于哪个项目。");
@@ -125,6 +128,19 @@ export function buildProjectPackage({
   // 但拿到包的人有权知道现在重算一次可能得到不同的结果。
   if (bom && bomCoefficientsNotice) {
     gaps.push(missing("bom", "advisory", bomCoefficientsNotice));
+  }
+
+  // 有称重、但称的是别的版本时要说出来。把对照另一版估算的误差放进这份包，
+  // 等于让两份不同的估算在同一份文档里并排——那正是「只有一份真相」要防的事。
+  const otherVersionCount = bom
+    ? trialWeighings.filter((entry) => entry.weighing?.lockedInputs?.bomRevision !== bom.revision).length
+    : trialWeighings.length;
+  if (otherVersionCount > 0) {
+    gaps.push(missing(
+      "trial",
+      "advisory",
+      `有 ${otherVersionCount} 次已采信的称重对照的是别的版本的估算，没有放进这份包的误差里。`
+    ));
   }
 
   for (const note of bomNotes) {
@@ -220,11 +236,77 @@ export function buildProjectPackage({
         stale: bomStale
       }
       : null,
+    // 实物试钩摘要（V2-FR-11）。**只放对照这一版 BOM 的那些**——
+    // 别的版本的误差属于另一次估算，混进来会让两份估算在同一份文档里并排。
+    trial: buildTrialSummary({ bom, trialWeighings, calibrationSuggestion }),
     completeness: {
       // 有任何一条 blocking 就不是一份可以直接开工的包。
       complete: !gaps.some((gap) => gap.level === "blocking"),
       missing: gaps
     }
+  };
+}
+
+/**
+ * 把已采信的称重摆成一份摘要。
+ *
+ * 三条纪律：
+ * 1. **只收对照这一版 BOM 的**。别的版本的误差属于另一次估算。
+ * 2. 一个数都不重算：误差百分比直接来自服务层给的 comparison。
+ * 3. 校准建议原样带上，包括「推不出四个针法系数」那一条——
+ *    拿到包的人有权知道这份数据支撑得起什么、支撑不起什么。
+ */
+function buildTrialSummary({ bom, trialWeighings, calibrationSuggestion }) {
+  const usable = bom
+    ? trialWeighings.filter((entry) => entry.weighing?.lockedInputs?.bomRevision === bom.revision)
+    : [];
+
+  const comparable = usable.filter((entry) => (
+    entry.comparison?.comparable === true
+    && Number.isFinite(entry.comparison?.total?.errorPercent)
+  ));
+  const meanAbsoluteErrorPercent = comparable.length
+    ? Math.round((comparable.reduce(
+      (sum, entry) => sum + Math.abs(entry.comparison.total.errorPercent),
+      0
+    ) / comparable.length) * 100) / 100
+    : null;
+
+  // 空的建议不算「有试钩数据」：一份 0 样本的建议摆进包里，
+  // 打开的人会以为有东西可看。和别处一样，没有就不放这份文件。
+  const suggestionHasSamples = (calibrationSuggestion?.basedOn?.sampleCount ?? 0) > 0;
+  if (usable.length === 0 && !suggestionHasSamples) return null;
+
+  return {
+    bomRevision: bom?.revision ?? null,
+    acceptedCount: usable.length,
+    comparableCount: comparable.length,
+    meanAbsoluteErrorPercent,
+    weighings: usable
+      .map((entry) => ({
+        id: entry.weighing.id,
+        revision: entry.weighing.revision,
+        testerName: entry.weighing.testerName,
+        weighedAt: entry.weighing.weighedAt,
+        outcome: entry.weighing.outcome,
+        scale: entry.weighing.scale,
+        // 三列原样带过来，一个数都不重算。
+        colors: entry.comparison?.colors ?? [],
+        stuffing: entry.comparison?.stuffing ?? null,
+        total: entry.comparison?.total ?? null,
+        comparable: Boolean(entry.comparison?.comparable)
+      }))
+      .sort((left, right) => left.revision - right.revision),
+    // 建议原样带上，包括「推不出什么」。
+    suggestion: calibrationSuggestion
+      ? {
+        basedOn: calibrationSuggestion.basedOn,
+        groups: calibrationSuggestion.groups,
+        cannotSeparate: calibrationSuggestion.cannotSeparate,
+        appliesTo: calibrationSuggestion.appliesTo,
+        adoptedAt: calibrationSuggestion.adoptedAt
+      }
+      : null
   };
 }
 
@@ -255,6 +337,9 @@ export function packageEntries(pkg) {
   }
   if (pkg.bom) {
     entries.push({ name: "bom.json", data: jsonEntry(pkg.bom) });
+  }
+  if (pkg.trial) {
+    entries.push({ name: "trial-feedback.json", data: jsonEntry(pkg.trial) });
   }
   return entries;
 }
@@ -298,6 +383,14 @@ export function renderReadme(pkg) {
   if (pkg.assembly) lines.push(`  assembly.json　装配说明第 ${pkg.assembly.revision} 版`);
   if (pkg.bom) {
     lines.push(`  bom.json　线材包 BOM 第 ${pkg.bom.revision} 版（置信等级 ${pkg.bom.confidence}）`);
+  }
+  if (pkg.trial) {
+    lines.push(
+      `  trial-feedback.json　实物试钩摘要（${pkg.trial.acceptedCount} 次已采信`
+      + `${pkg.trial.meanAbsoluteErrorPercent === null
+        ? "，尚无可比误差"
+        : `，平均绝对误差 ${pkg.trial.meanAbsoluteErrorPercent}%`}）`
+    );
   }
   lines.push("", pkg.disclaimer, "");
   return lines.join("\n");

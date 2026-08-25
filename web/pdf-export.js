@@ -304,6 +304,17 @@ const CONFIDENCE_LABELS = {
 const BOM_KIND_LABELS = { yarn: "线材", stuffing: "填充棉", notion: "辅料" };
 
 /**
+ * 有符号百分比的文字表达。PDF 是要打印的，可能是黑白的——
+ * 方向必须在文字里，不能靠颜色。
+ */
+function formatSignedPercent(value) {
+  if (value === null || value === undefined) return "无法比较";
+  const sign = value > 0 ? "+" : value < 0 ? "−" : "±";
+  const direction = value > 0 ? " 实际偏高" : value < 0 ? " 实际偏低" : " 持平";
+  return `${sign}${Math.abs(value).toFixed(2)}%${direction}`;
+}
+
+/**
  * 从 `/package.json` 那一份项目包构建整套 PDF 的文档模型（D-11）。
  *
  * **不做任何计算**。所有数字都来自包里落盘的 BomRevision 与 AssemblyVersion，
@@ -404,6 +415,62 @@ export function buildProjectPackagePdfDocumentModel(pkg) {
     assembly: pkg.assembly
       ? { steps, finishingNotes: pkg.assembly.finishingNotes || "无额外收尾说明。" }
       : null,
+    // 实物试钩摘要（E-10）。**一个数都不重算**：误差百分比直接来自包里那一份，
+    // 而包里那一份来自服务层。页面、PDF、JSON 因此读的是同一组数。
+    trial: pkg.trial
+      ? {
+        bomRevision: pkg.trial.bomRevision,
+        acceptedCount: pkg.trial.acceptedCount,
+        comparableCount: pkg.trial.comparableCount,
+        meanAbsoluteErrorPercent: pkg.trial.meanAbsoluteErrorPercent,
+        weighings: pkg.trial.weighings.map((entry) => ({
+          revision: entry.revision,
+          testerName: entry.testerName,
+          weighedAt: entry.weighedAt,
+          outcomeLabel: entry.outcome === "completed" ? "已钩完" : "中途停下",
+          scale: entry.scale?.precisionGrams ? `精度 ${entry.scale.precisionGrams} g` : "精度未记录",
+          rows: entry.colors.map((color) => ({
+            label: color.colorCode ?? color.paletteId,
+            estimated: color.estimatedGrams === null || color.estimatedGrams === undefined
+              ? "尚无估算"
+              : `${color.estimatedGrams} g`,
+            actual: color.actualGrams === null || color.actualGrams === undefined
+              ? "未称"
+              : `${color.actualGrams} g`,
+            // 符号和方向都在文字里，打印成黑白也读得出来。
+            error: formatSignedPercent(color.errorPercent)
+          })),
+          total: entry.total
+            ? {
+              estimated: entry.total.estimatedGrams === null || entry.total.estimatedGrams === undefined
+                ? "尚无估算"
+                : `${entry.total.estimatedGrams} g`,
+              actual: entry.total.actualGrams === null || entry.total.actualGrams === undefined
+                ? "未称"
+                : `${entry.total.actualGrams} g`,
+              error: formatSignedPercent(entry.total.errorPercent)
+            }
+            : null
+        })),
+        suggestion: pkg.trial.suggestion
+          ? {
+            sampleCount: pkg.trial.suggestion.basedOn?.sampleCount ?? 0,
+            groups: pkg.trial.suggestion.groups.map((group) => ({
+              scope: group.includesSeaming ? "含缝合用线" : "不含缝合用线",
+              sampleCount: group.sampleCount,
+              blended: group.blendedGramsPerStitch
+                ? `${group.blendedGramsPerStitch.value} 克/针`
+                : "样本不足，暂不给出",
+              missing: group.missing ?? []
+            })),
+            cannotSeparate: pkg.trial.suggestion.cannotSeparate
+              ? `${pkg.trial.suggestion.cannotSeparate.keys.join("、")}：`
+                + pkg.trial.suggestion.cannotSeparate.reason
+              : null
+          }
+          : null
+      }
+      : null,
     bom: pkg.bom
       ? {
         revision: pkg.bom.revision,
@@ -469,6 +536,17 @@ export function buildProjectPackagePdfPagePlan(model) {
         items: model.bom.items.slice(index, index + 8),
         first: index === 0,
         last: index + 8 >= model.bom.items.length
+      });
+    }
+  }
+  // 试钩摘要排在最后：它是对前面那些数的**回访**，先有估算才谈得上误差。
+  if (model.trial) {
+    for (let index = 0; index < Math.max(model.trial.weighings.length, 1); index += 2) {
+      pages.push({
+        kind: "trial",
+        weighings: model.trial.weighings.slice(index, index + 2),
+        first: index === 0,
+        last: index + 2 >= model.trial.weighings.length
       });
     }
   }
@@ -1047,6 +1125,102 @@ function drawBomPage(model, page, pageNumber, pageCount) {
   return canvas;
 }
 
+/**
+ * 实物试钩页。误差的符号与方向都在文字里——这份 PDF 可能被打印成黑白。
+ * 「推不出四个针法系数」和数值放在同一页：拿到包的人有权知道
+ * 这份数据支撑得起什么、支撑不起什么。
+ */
+function drawTrialPage(model, page, pageNumber, pageCount) {
+  const { canvas, context } = createPageCanvas();
+  context.fillStyle = "#252824";
+  setFont(context, 38, 700);
+  context.fillText("实物试钩与校准", PAGE_MARGIN, 72);
+  context.fillStyle = "#74786f";
+  setFont(context, 20);
+  context.fillText(
+    `对照 BOM 第 ${model.trial.bomRevision} 版 · ${model.trial.acceptedCount} 次已采信`
+    + `${model.trial.meanAbsoluteErrorPercent === null
+      ? " · 尚无可比误差"
+      : ` · 平均绝对误差 ${model.trial.meanAbsoluteErrorPercent}%`}`,
+    PAGE_MARGIN,
+    125
+  );
+  drawRule(context, 170);
+
+  let y = 205;
+  for (const weighing of page.weighings) {
+    context.fillStyle = "rgba(255,255,255,0.55)";
+    context.fillRect(PAGE_MARGIN, y, PAGE_WIDTH - (PAGE_MARGIN * 2), 90 + (weighing.rows.length * 44));
+    context.fillStyle = "#d7654c";
+    setFont(context, 25, 700);
+    context.fillText(`第 ${weighing.revision} 版 · ${weighing.outcomeLabel}`, PAGE_MARGIN + 22, y + 18);
+    context.fillStyle = "#74786f";
+    setFont(context, 18);
+    context.fillText(`${weighing.testerName} · ${weighing.scale}`, PAGE_MARGIN + 22, y + 56);
+
+    let rowY = y + 96;
+    context.fillStyle = "#252824";
+    setFont(context, 20, 600);
+    for (const row of weighing.rows) {
+      context.fillText(row.label, PAGE_MARGIN + 22, rowY);
+      context.fillText(row.estimated, 520, rowY);
+      context.fillText(row.actual, 700, rowY);
+      context.fillText(row.error, 880, rowY);
+      rowY += 44;
+    }
+    if (weighing.total) {
+      context.fillStyle = "#42463f";
+      setFont(context, 20, 700);
+      context.fillText("合计", PAGE_MARGIN + 22, rowY);
+      context.fillText(weighing.total.estimated, 520, rowY);
+      context.fillText(weighing.total.actual, 700, rowY);
+      context.fillText(weighing.total.error, 880, rowY);
+      rowY += 44;
+    }
+    y = rowY + 26;
+  }
+
+  if (page.last && model.trial.suggestion) {
+    context.fillStyle = "#252824";
+    setFont(context, 25, 700);
+    context.fillText("校准建议", PAGE_MARGIN, y);
+    y += 46;
+    context.fillStyle = "#4f554d";
+    setFont(context, 20);
+    for (const group of model.trial.suggestion.groups) {
+      y = drawWrapped(
+        context,
+        `· ${group.scope}（${group.sampleCount} 个样本）：一针平均 ${group.blended}`,
+        PAGE_MARGIN,
+        y,
+        PAGE_WIDTH - (PAGE_MARGIN * 2),
+        28,
+        2
+      ) + 6;
+    }
+    if (model.trial.suggestion.cannotSeparate) {
+      y += 12;
+      context.fillStyle = "#a54635";
+      setFont(context, 20, 700);
+      context.fillText("推不出的部分", PAGE_MARGIN, y);
+      y += 40;
+      context.fillStyle = "#4f554d";
+      setFont(context, 19);
+      drawWrapped(
+        context,
+        model.trial.suggestion.cannotSeparate,
+        PAGE_MARGIN,
+        y,
+        PAGE_WIDTH - (PAGE_MARGIN * 2),
+        27,
+        4
+      );
+    }
+  }
+  drawFooter(context, pageNumber, pageCount, model.metadata.projectId);
+  return canvas;
+}
+
 function canvasJpeg(canvas) {
   return new Promise((resolve, reject) => {
     canvas.toBlob(async (blob) => {
@@ -1147,6 +1321,7 @@ export async function createProjectPackagePdf(pkg) {
       return drawProjectRoundsPage(model, page, pageNumber, pagePlan.length);
     }
     if (page.kind === "bom") return drawBomPage(model, page, pageNumber, pagePlan.length);
+    if (page.kind === "trial") return drawTrialPage(model, page, pageNumber, pagePlan.length);
     return drawAssemblyPage(model, page, pageNumber, pagePlan.length);
   });
   const imagePages = await Promise.all(canvases.map(canvasJpeg));

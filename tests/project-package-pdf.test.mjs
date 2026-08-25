@@ -260,3 +260,109 @@ test("装配步骤带上部件名与件数，照着做的人不用回去查 id",
   assert.equal(step.targetRound, 18);
   assert.equal(model.metadata.basePartName, "身体 ×1");
 });
+
+// ---- E-10：PDF 里的实物试钩摘要 ----
+
+const TRIAL = {
+  bomRevision: 1,
+  acceptedCount: 2,
+  comparableCount: 2,
+  meanAbsoluteErrorPercent: 14.8,
+  weighings: [
+    {
+      id: "aaaaaaaa-0000-4000-8000-000000000000",
+      revision: 2,
+      testerName: "王老师",
+      weighedAt: "2026-08-25T10:00:00.000Z",
+      outcome: "completed",
+      scale: { precisionGrams: 0.1, model: "某电子秤" },
+      colors: [{ paletteId: "orange", colorCode: "橙 402", estimatedGrams: 50, actualGrams: 57.4, errorPercent: 14.8, notes: [] }],
+      stuffing: null,
+      total: { estimatedGrams: 50, actualGrams: 57.4, errorPercent: 14.8, partial: false },
+      comparable: true
+    },
+    {
+      id: "bbbbbbbb-0000-4000-8000-000000000000",
+      revision: 4,
+      testerName: "李老师",
+      weighedAt: "2026-08-25T11:00:00.000Z",
+      outcome: "blocked",
+      scale: { precisionGrams: 1, model: "厨房秤" },
+      colors: [{ paletteId: "orange", colorCode: "橙 402", estimatedGrams: null, actualGrams: 40, errorPercent: null, notes: [] }],
+      stuffing: null,
+      total: { estimatedGrams: null, actualGrams: 40, errorPercent: null, partial: true },
+      comparable: false
+    }
+  ],
+  suggestion: {
+    basedOn: { weighings: [], sampleCount: 2 },
+    groups: [{
+      materialProfileId: "x",
+      includesSeaming: true,
+      sampleCount: 2,
+      blendedGramsPerStitch: { value: 0.0478, unit: "gram-per-stitch", sampleCount: 2 },
+      correctionFactor: null,
+      missing: ["这一组没有一个样本有估算值（BOM 是 D 级），算不出修正系数。"]
+    }],
+    cannotSeparate: { keys: ["mr", "sc", "inc", "dec"], reason: "一个方程解不出四个未知数。" },
+    appliesTo: { gauge: {} },
+    adoptedAt: null
+  }
+};
+
+test("PDF 上的误差逐字来自包里那一份，不重算", () => {
+  const model = buildProjectPackagePdfDocumentModel(withPackage({ trial: TRIAL }));
+  assert.equal(model.trial.meanAbsoluteErrorPercent, 14.8);
+  assert.equal(model.trial.weighings[0].rows[0].estimated, "50 g");
+  assert.equal(model.trial.weighings[0].rows[0].actual, "57.4 g");
+});
+
+test("PDF 可能被打印成黑白——方向必须在文字里", () => {
+  const model = buildProjectPackagePdfDocumentModel(withPackage({ trial: TRIAL }));
+  assert.equal(model.trial.weighings[0].rows[0].error, "+14.80% 实际偏高");
+  assert.equal(model.trial.weighings[0].total.error, "+14.80% 实际偏高");
+  // 估算为空时说「无法比较」，不印一个 0%。
+  assert.equal(model.trial.weighings[1].rows[0].error, "无法比较");
+  assert.equal(model.trial.weighings[1].rows[0].estimated, "尚无估算");
+});
+
+test("称重记下是谁用什么精度的秤称的", () => {
+  const model = buildProjectPackagePdfDocumentModel(withPackage({ trial: TRIAL }));
+  assert.equal(model.trial.weighings[0].testerName, "王老师");
+  assert.equal(model.trial.weighings[0].scale, "精度 0.1 g");
+  assert.equal(model.trial.weighings[1].outcomeLabel, "中途停下");
+});
+
+test("「推不出四个针法系数」印在同一页上", () => {
+  const model = buildProjectPackagePdfDocumentModel(withPackage({ trial: TRIAL }));
+  assert.match(model.trial.suggestion.cannotSeparate, /mr、sc、inc、dec/);
+  assert.match(model.trial.suggestion.cannotSeparate, /解不出四个未知数/);
+  assert.equal(model.trial.suggestion.groups[0].blended, "0.0478 克/针");
+});
+
+test("试钩页排在最后——它是对前面那些数的回访", () => {
+  const model = buildProjectPackagePdfDocumentModel(withPackage({ trial: TRIAL }));
+  const kinds = buildProjectPackagePdfPagePlan(model).map((page) => page.kind);
+  assert.ok(kinds.includes("trial"));
+  assert.ok(kinds.lastIndexOf("bom") < kinds.lastIndexOf("trial"), "先有估算才谈得上误差");
+  assert.equal(kinds[kinds.length - 1], "trial");
+});
+
+test("没有试钩数据时不出这一页，不放空白页", () => {
+  const model = buildProjectPackagePdfDocumentModel(PACKAGE);
+  assert.equal(model.trial, null);
+  assert.ok(!buildProjectPackagePdfPagePlan(model).some((page) => page.kind === "trial"));
+});
+
+test("称重多时分页，最后一页才印建议", () => {
+  const many = {
+    ...TRIAL,
+    weighings: [TRIAL.weighings[0], TRIAL.weighings[1], { ...TRIAL.weighings[0], revision: 6 }]
+  };
+  const model = buildProjectPackagePdfDocumentModel(withPackage({ trial: many }));
+  const pages = buildProjectPackagePdfPagePlan(model).filter((page) => page.kind === "trial");
+  assert.equal(pages.length, 2, "每页至多两次称重");
+  assert.equal(pages[0].first, true);
+  assert.equal(pages[0].last, false);
+  assert.equal(pages[1].last, true);
+});

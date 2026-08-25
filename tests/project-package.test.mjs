@@ -316,3 +316,153 @@ test("没有 BOM 时不挂这条说明——没有数就谈不上按旧系数算
   const pkg = build({ bom: null, bomCoefficientsNotice: "系数改过了。" });
   assert.ok(!pkg.completeness.missing.some((entry) => /系数改过了/.test(entry.reason)));
 });
+
+// ---- E-10：项目包里的实物试钩摘要 ----
+
+const weighingEntry = (revision, { bomRevision = 1, errorPercent = 14.8, comparable = true } = {}) => ({
+  weighing: {
+    id: `${String(revision).padStart(8, "0")}-0000-4000-8000-000000000000`,
+    revision,
+    testerName: "王老师",
+    weighedAt: "2026-08-25T10:00:00.000Z",
+    outcome: "completed",
+    scale: { precisionGrams: 0.1, model: "某电子秤" },
+    lockedInputs: { bomRevision }
+  },
+  comparison: {
+    comparable,
+    colors: [{
+      paletteId: "orange",
+      colorCode: "橙 402",
+      estimatedGrams: 50,
+      actualGrams: 57.4,
+      errorPercent,
+      notes: []
+    }],
+    stuffing: null,
+    total: { estimatedGrams: 50, actualGrams: 57.4, errorPercent, partial: false }
+  }
+});
+
+const SUGGESTION = {
+  basedOn: { weighings: ["x"], sampleCount: 2 },
+  groups: [{
+    materialProfileId: "33333333-3333-4333-8333-333333333333",
+    includesSeaming: true,
+    sampleCount: 2,
+    blendedGramsPerStitch: { value: 0.0478, unit: "gram-per-stitch", sampleCount: 2 },
+    correctionFactor: null,
+    missing: []
+  }],
+  cannotSeparate: { keys: ["mr", "sc", "inc", "dec"], reason: "一个方程解不出四个未知数。" },
+  appliesTo: { gauge: { stitchesPer10cm: 20, roundsPer10cm: 22, hookSizeMm: 3 } },
+  adoptedAt: null
+};
+
+test("没有称重也没有建议时，试钩那一节就是空的，不是一堆零", () => {
+  assert.equal(build().trial, null);
+});
+
+test("已采信的称重进摘要，误差原样带过来不重算", () => {
+  const pkg = build({ trialWeighings: [weighingEntry(2)] });
+  assert.equal(pkg.trial.acceptedCount, 1);
+  assert.equal(pkg.trial.comparableCount, 1);
+  assert.equal(pkg.trial.meanAbsoluteErrorPercent, 14.8);
+  assert.equal(pkg.trial.weighings[0].total.errorPercent, 14.8);
+  assert.equal(pkg.trial.weighings[0].colors[0].colorCode, "橙 402");
+});
+
+test("**只收对照这一版 BOM 的称重**——别的版本的误差属于另一次估算", () => {
+  const pkg = build({
+    trialWeighings: [weighingEntry(2), weighingEntry(3, { bomRevision: 9, errorPercent: 80 })]
+  });
+  assert.equal(pkg.trial.acceptedCount, 1, "第 9 版那次不进这份包");
+  assert.equal(pkg.trial.meanAbsoluteErrorPercent, 14.8, "80% 那次不该拉高平均");
+  // 但要说出来，否则用户会以为那次称重丢了。
+  const gap = pkg.completeness.missing.find((entry) => entry.area === "trial");
+  assert.equal(gap.level, "advisory");
+  assert.match(gap.reason, /1 次/);
+});
+
+test("多次称重取绝对值平均，一高一低不相互抵消", () => {
+  const pkg = build({
+    trialWeighings: [weighingEntry(2, { errorPercent: 20 }), weighingEntry(3, { errorPercent: -20 })]
+  });
+  assert.equal(pkg.trial.meanAbsoluteErrorPercent, 20);
+});
+
+test("不可比的称重照样列出来，但不进平均", () => {
+  const pkg = build({
+    trialWeighings: [weighingEntry(2), weighingEntry(3, { comparable: false, errorPercent: null })]
+  });
+  assert.equal(pkg.trial.acceptedCount, 2, "两次都列出来");
+  assert.equal(pkg.trial.comparableCount, 1);
+  assert.equal(pkg.trial.meanAbsoluteErrorPercent, 14.8);
+  assert.equal(pkg.trial.weighings[1].comparable, false);
+});
+
+test("一次可比的都没有时如实说没有，不给一个 0%", () => {
+  const pkg = build({
+    trialWeighings: [weighingEntry(2, { comparable: false, errorPercent: null })]
+  });
+  assert.equal(pkg.trial.comparableCount, 0);
+  assert.equal(pkg.trial.meanAbsoluteErrorPercent, null);
+});
+
+test("校准建议原样带上，包括「推不出四个针法系数」那一条", () => {
+  const pkg = build({ trialWeighings: [weighingEntry(2)], calibrationSuggestion: SUGGESTION });
+  assert.deepEqual(pkg.trial.suggestion.cannotSeparate.keys, ["mr", "sc", "inc", "dec"]);
+  assert.equal(pkg.trial.suggestion.adoptedAt, null, "采纳是人的动作");
+  assert.equal(pkg.trial.suggestion.groups[0].blendedGramsPerStitch.value, 0.0478);
+});
+
+test("称重记的是谁用什么秤称的——少了它这份数据没法复核", () => {
+  const pkg = build({ trialWeighings: [weighingEntry(2)] });
+  assert.equal(pkg.trial.weighings[0].testerName, "王老师");
+  assert.equal(pkg.trial.weighings[0].scale.precisionGrams, 0.1);
+});
+
+test("摘要按修订号排序，同一组输入产出逐字段相同的包", () => {
+  const a = build({ trialWeighings: [weighingEntry(3), weighingEntry(2)] });
+  const b = build({ trialWeighings: [weighingEntry(2), weighingEntry(3)] });
+  assert.deepEqual(a.trial, b.trial);
+  assert.deepEqual(a.trial.weighings.map((entry) => entry.revision), [2, 3]);
+});
+
+test("ZIP 里多一份 trial-feedback.json，内容就是模型里那一段", () => {
+  const pkg = build({ trialWeighings: [weighingEntry(2)], calibrationSuggestion: SUGGESTION });
+  const entries = packageEntries(pkg);
+  const names = entries.map((entry) => entry.name);
+  assert.ok(names.includes("trial-feedback.json"));
+  const file = entries.find((entry) => entry.name === "trial-feedback.json");
+  assert.deepEqual(JSON.parse(file.data), pkg.trial);
+});
+
+test("没有试钩数据时不放空文件", () => {
+  const names = packageEntries(build()).map((entry) => entry.name);
+  assert.ok(!names.includes("trial-feedback.json"));
+});
+
+test("README 列出试钩摘要与平均绝对误差", () => {
+  const text = renderReadme(build({ trialWeighings: [weighingEntry(2)] }));
+  assert.match(text, /trial-feedback\.json/);
+  assert.match(text, /14\.8%/);
+
+  const withoutError = renderReadme(build({
+    trialWeighings: [weighingEntry(2, { comparable: false, errorPercent: null })]
+  }));
+  assert.match(withoutError, /尚无可比误差/);
+});
+
+test("空的校准建议不算「有试钩数据」——0 样本的建议摆进包里会让人以为有东西可看", () => {
+  const empty = {
+    basedOn: { weighings: [], sampleCount: 0 },
+    groups: [],
+    cannotSeparate: { keys: ["mr", "sc", "inc", "dec"], reason: "…" },
+    appliesTo: { gauge: null },
+    adoptedAt: null
+  };
+  const pkg = build({ calibrationSuggestion: empty });
+  assert.equal(pkg.trial, null);
+  assert.ok(!packageEntries(pkg).some((entry) => entry.name === "trial-feedback.json"));
+});

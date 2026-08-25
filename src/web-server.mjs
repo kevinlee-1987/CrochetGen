@@ -1710,6 +1710,23 @@ export function createCrochetGenServer({
     paletteService: projectPaletteService,
     assemblyService,
     bomService,
+    // 只收已采信的：保存不等于采信（V2-FR-10）。比较直接拿原始 BOM 修订算，
+    // 不走会去推导置信 A 的那条路——那条路会绕回来读称重，两边互相调用。
+    listTrialWeighings: async (projectId) => {
+      const revisions = await creativeProjectStore.listTrialWeighings(projectId).catch(() => []);
+      const entries = [];
+      for (const revision of revisions) {
+        const weighing = await creativeProjectStore.readTrialWeighing(projectId, revision)
+          .catch(() => null);
+        if (weighing?.status !== "accepted") continue;
+        const comparedBom = await creativeProjectStore
+          .readBomRevision(projectId, weighing.lockedInputs?.bomRevision)
+          .catch(() => null);
+        entries.push({ weighing, comparison: compareWeighing({ weighing, bom: comparedBom }) });
+      }
+      return entries;
+    },
+    readCalibrationSuggestion: (projectId) => trialWeighingService.getSuggestion(projectId),
     readPatternJob
   });
   const projectOverviewService = createProjectOverviewService({

@@ -27,6 +27,10 @@ export function createProjectPackageService({
   paletteService,
   assemblyService,
   bomService,
+  // 已采信的称重及其比较结果，加一份校准建议（E-10，V2-FR-11）。
+  // 从外面给：项目包不该知道称重是怎么存的。
+  listTrialWeighings = async () => [],
+  readCalibrationSuggestion = async () => null,
   readPatternJob,
   now = () => new Date().toISOString()
 }) {
@@ -115,6 +119,8 @@ export function createProjectPackageService({
       bomCoefficientsNotice: bomReport?.invalidation?.coefficientsNotice ?? null,
       bomMissingSummary: bomReport?.missingSummary ?? [],
       bomNotes: bomReport?.notes ?? [],
+      trialWeighings: await listTrialWeighings(projectId).catch(() => []),
+      calibrationSuggestion: await readCalibrationSuggestion(projectId).catch(() => null),
       generatedAt: now()
     });
   };
