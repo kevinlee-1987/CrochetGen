@@ -1328,11 +1328,22 @@ async function persistDiagnostic(job, failure) {
   );
 }
 
-function runGeneration(job, generationEnv) {
+// 生成器没有自己的超时（Phase 0 既有行为）。某些参数组合会长时间不返回，
+// 于是任务永远停在 running：轮询的人永远等不到结果，子进程一直占着 CPU。
+//
+// 这是**资源上限**，不是领域阈值——它回答的是「等多久算卡住了」，
+// 不是「多少误差算对上了」。所以给一个代码默认值是合适的，同时留环境变量可调。
+// 默认取 10 分钟：比已知最慢的合法生成宽出一大截，又不至于让人等一整天。
+const DEFAULT_GENERATION_TIMEOUT_MS = 600_000;
+
+function runGeneration(job, generationEnv, {
+  timeoutMs = DEFAULT_GENERATION_TIMEOUT_MS,
+  spawnGeneration = spawn
+} = {}) {
   job.status = "running";
   job.updatedAt = new Date().toISOString();
   void persistJob(job);
-  const child = spawn(
+  const child = spawnGeneration(
     process.execPath,
     [
       cliPath,
@@ -1349,6 +1360,27 @@ function runGeneration(job, generationEnv) {
   );
   const stderr = [];
   let completionStarted = false;
+  let timedOut = false;
+
+  // 卡住时把子进程杀掉并把任务判失败。不杀的话它会一直占着 CPU，
+  // 而任务永远停在 running——比失败更糟：失败至少是个结论。
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+      if (completionStarted) return;
+      timedOut = true;
+      try {
+        child.kill();
+      } catch {
+        // 子进程可能已经自己退了，这里没有别的可做。
+      }
+    }, timeoutMs)
+    : null;
+  const clearTimer = () => {
+    if (timer) clearTimeout(timer);
+  };
+  // 别让这个定时器把进程吊着不退。
+  timer?.unref?.();
+
   child.stdout.resume();
   child.stderr.on("data", (chunk) => {
     stderr.push(chunk);
@@ -1357,6 +1389,7 @@ function runGeneration(job, generationEnv) {
   child.once("error", async (error) => {
     if (completionStarted) return;
     completionStarted = true;
+    clearTimer();
     const failure = {
       code: "GENERATOR_START_FAILED",
       stage: "generation-start",
@@ -1376,6 +1409,7 @@ function runGeneration(job, generationEnv) {
   child.once("exit", async (code) => {
     if (completionStarted) return;
     completionStarted = true;
+    clearTimer();
     const rawError = Buffer.concat(stderr).toString("utf8").trim();
     if (rawError) {
       await writeFile(path.join(job.jobDir, "generation.stderr.log"), `${rawError}\n`, "utf8");
@@ -1397,7 +1431,17 @@ function runGeneration(job, generationEnv) {
     }
     const failure = code === 0
       ? null
-      : generationFailure(rawError || `生成器退出码 ${code}`);
+      : timedOut
+        // 超时和「生成器报错」是两回事：报错时用户能照着诊断改模型，
+        // 超时说明这组参数根本没跑完，改模型不一定有用。说清楚区别。
+        ? {
+          code: "GENERATOR_TIMEOUT",
+          stage: "generation",
+          message: `生成超过 ${Math.round(timeoutMs / 1000)} 秒仍未完成，已经停止。`,
+          nextAction: "这组参数下生成器没有收敛。请换一个目标尺寸或主轴再试；"
+            + "如果同一组参数反复超时，请记录下来——那是引擎需要修的地方。"
+        }
+        : generationFailure(rawError || `生成器退出码 ${code}`);
     const completed = {
       ...job,
       status: code === 0 ? "succeeded" : "failed",
@@ -1412,7 +1456,7 @@ function runGeneration(job, generationEnv) {
   });
 }
 
-async function createJob({ dataDir, jobs, generationEnv, upload }) {
+async function createJob({ dataDir, jobs, generationEnv, upload, generationOptions = {} }) {
   let trialProfile = null;
   if (upload.trialProfileId) {
     const selected = await readTrialProfile(dataDir, upload.trialProfileId);
@@ -1514,7 +1558,7 @@ async function createJob({ dataDir, jobs, generationEnv, upload }) {
   };
   jobs.set(id, job);
   await persistJob(job);
-  setImmediate(() => runGeneration(job, generationEnv));
+  setImmediate(() => runGeneration(job, generationEnv, generationOptions));
   return job;
 }
 
@@ -1583,12 +1627,19 @@ export function createCrochetGenServer({
   creativeProvider = createFakeCreativeProvider(),
   creativeProviderTimeoutMs = 10_000,
   conceptProvider = createFakeConceptProvider(),
-  conceptProviderTimeoutMs = 20_000
+  conceptProviderTimeoutMs = 20_000,
+  // 生成超时：环境变量优先，其次代码默认值。测试用它注入一个很短的值。
+  generationTimeoutMs = Number.parseInt(
+    generationEnv?.CROCHETGEN_GENERATION_TIMEOUT_MS ?? "",
+    10
+  ) || DEFAULT_GENERATION_TIMEOUT_MS,
+  spawnGeneration = spawn
 }) {
   if (typeof dataDir !== "string" || dataDir.length === 0) {
     throw new Error("dataDir is required");
   }
   const jobs = new Map();
+  const generationOptions = { timeoutMs: generationTimeoutMs, spawnGeneration };
   const creativeProjectStore = createCreativeProjectStore({ dataDir });
   const creativeProjectService = createCreativeProjectService({
     store: creativeProjectStore,
@@ -1616,7 +1667,8 @@ export function createCrochetGenServer({
         format: "stl",
         trialProfileId: null,
         parameters
-      }
+      },
+      generationOptions
     })
   });
   const modelAssetService = createModelAssetService({
@@ -2723,7 +2775,7 @@ export function createCrochetGenServer({
           return;
         }
         try {
-          const job = await createJob({ dataDir, jobs, generationEnv, upload });
+          const job = await createJob({ dataDir, jobs, generationEnv, upload, generationOptions });
           sendJson(response, 202, publicJob(job));
         } catch (error) {
           sendJson(response, error.statusCode ?? 500, {

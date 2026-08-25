@@ -136,7 +136,9 @@ Phase C 新增元素的可访问性要点：
   这不是漏判：主轴切片与最小周长检查需要实测 gauge，而 gauge 在提交图解时才有。
   两个阶段各说各能确定的事，比让门禁猜要诚实。
 - **生成引擎在某些参数组合下会长时间不返回。** 这是 Phase 0 既有行为，
-  Phase C 没有改动它，但值得单独处理——`runGeneration` 目前没有超时保护。
+  Phase C 没有改动它，但值得单独处理——`runGeneration` 当时没有超时保护。
+  **已于 2026-08-25 修复**：超时后杀掉子进程并判 `GENERATOR_TIMEOUT`，
+  默认 10 分钟、可用 `CROCHETGEN_GENERATION_TIMEOUT_MS` 调整。
 - `MAX_ASPECT_DEVIATION`（0.25）是研究基线，不是经过实物验证的阈值。
 
 ## 9. 相关文档
