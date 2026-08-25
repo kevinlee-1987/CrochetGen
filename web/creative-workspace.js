@@ -1735,6 +1735,14 @@ export function mountCreativeWorkspace(root = document) {
       archive.addEventListener("click", () => void archiveProject(item.id));
       actions.append(archive);
     }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "creative-project-delete";
+    remove.textContent = "删除";
+    // 归档过的也能删——**归档不是删除**，数据一个字节都没少。
+    remove.setAttribute("aria-label", `删除项目：${item.name}`);
+    remove.addEventListener("click", () => void deleteProject(item));
+    actions.append(remove);
 
     card.append(name, badge, revision, updated, actions);
     return card;
@@ -3902,6 +3910,76 @@ export function mountCreativeWorkspace(root = document) {
       await refreshProjects();
     } catch (error) {
       setProjectStatus(`归档失败：${messageOf(error)}`, true);
+    }
+  }
+
+  /**
+   * 删除一个项目。
+   *
+   * **要求把项目名原样打一遍**，不是一个「确定吗」。删除不可撤销，
+   * 而一个只需要点一下的按钮迟早会被误点——打名字这件事逼人真的看一眼
+   * 自己删的是哪个项目。
+   *
+   * 删之前先问一次「会删掉什么」，把数目摆给人看：
+   * 「里面有 3 份图解和 1 份 BOM」是一个人会犹豫一下的提示，
+   * 而「确定要删除吗」不是。
+   */
+  async function deleteProject(item) {
+    let preview = null;
+    try {
+      preview = await creativeJson(await fetch(
+        `/api/creative-projects/${item.id}/deletion-preview`,
+        { cache: "no-store" }
+      ));
+    } catch (error) {
+      setProjectStatus(`看不出这个项目里有什么，暂时不能删：${messageOf(error)}`, true);
+      return;
+    }
+    const kinds = Object.entries(preview.counts ?? {});
+    const summary = kinds.length === 0
+      ? "这个项目里还没有任何内容。"
+      : `会一并删掉：${kinds.map(([kind, count]) => `${kind} ${count} 份`).join("、")}。`;
+    const jobNote = preview.jobs?.deletable?.length
+      ? `另有 ${preview.jobs.deletable.length} 次本机生成的产物会被删掉。`
+      : "";
+    const keptNote = preview.jobs?.keptForOthers?.length
+      ? `有 ${preview.jobs.keptForOthers.length} 次生成因为别的项目还在用，会保留。`
+      : "";
+
+    const typed = globalThis.prompt(
+      `删除「${item.name}」**不可撤销**。
+${summary}${jobNote}${keptNote}
+
+`
+      + `确认请把项目名原样输入一遍：`
+    );
+    // 取消（null）和输入空字符串是两回事，但结果一样：什么都不做。
+    if (typed === null) return;
+
+    setProjectStatus("正在删除项目…");
+    try {
+      const result = await creativeJson(await fetch(`/api/creative-projects/${item.id}`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ confirmName: typed })
+      }));
+      setProjectStatus(
+        `项目已删除，数据不可恢复。`
+        + (result.keptJobs > 0 ? `（有 ${result.keptJobs} 次生成因为别的项目还在用而保留。）` : "")
+      );
+      if (activeProject?.id === item.id) {
+        activeProject = null;
+        messages = [];
+        renderMessageList();
+        renderDesignEditor();
+        writeStoredProjectId(null);
+        renderStatusBar();
+        setSaveState("—");
+      }
+      await refreshProjects();
+    } catch (error) {
+      setProjectStatus(`删除失败：${messageOf(error)}`, true);
     }
   }
 

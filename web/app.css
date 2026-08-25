@@ -1002,3 +1002,17 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .proportion-empty { margin: 0; color: var(--muted-on-deep); font-size: 13px; }
 .proportion-excluded { margin: 10px 0 0; color: var(--coral-dark); font-size: 12px; line-height: 1.6; }
 .proportion-excluded:empty { display: none; }
+
+/* 删除按钮：不做成红色大按钮——那会让人觉得「危险操作都长这样」而习惯它。
+   真正的护栏是要打项目名那一步，不是颜色。 */
+.creative-project-delete {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--coral-dark);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--coral-dark);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}

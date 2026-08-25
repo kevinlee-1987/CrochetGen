@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { link, lstat, mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { deleteProjectData, inventoryProject } from "./project-deletion.mjs";
 import path from "node:path";
 
 import { validateAssemblyVersion } from "./assembly.mjs";
@@ -341,6 +342,42 @@ export function createCreativeProjectStore({
      * 门槛第 1 条：ownerId 是必填的位置参数，缺了就抛。
      * 这里没有「列全部」这种调用方式——不是靠调用方记得过滤，是根本调不通。
      */
+    /**
+     * 删除一个项目及其全部数据（PRD §18.3 的删除权）。
+     *
+     * **归属检查与软链接检查都在 assertSafeProjectDirectory 里**——
+     * 这是全仓唯一一次递归删除用户数据，路径必须是检查过的那一个，
+     * 而不是调用方拼出来的。
+     *
+     * 盘点在删之前做：删掉之后就再也数不出来了，而删除留痕要说得出删了什么。
+     */
+    async deleteProject(projectId) {
+      return withWriteLock(projectPath(projectId), async () => {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const inventory = await inventoryProject({
+          dataDir: path.resolve(dataDir),
+          projectId,
+          projectDirectory: directory
+        });
+        return deleteProjectData({
+          dataDir: path.resolve(dataDir),
+          projectId,
+          projectDirectory: directory,
+          inventory
+        });
+      });
+    },
+
+    /** 只盘点不删——给「确认删除」那一步看的。 */
+    async inventoryForDeletion(projectId) {
+      const directory = await assertSafeProjectDirectory(projectId);
+      return inventoryProject({
+        dataDir: path.resolve(dataDir),
+        projectId,
+        projectDirectory: directory
+      });
+    },
+
     async listProjects({ ownerId } = {}) {
       assertOwnerId(ownerId);
       const scanned = await scanProjects();

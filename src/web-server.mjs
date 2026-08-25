@@ -1935,7 +1935,8 @@ export function createCrochetGenServer({
   const creativeProjectService = createCreativeProjectService({
     store: creativeProjectStore,
     provider: creativeProviderProxy,
-    providerTimeoutMs: creativeProviderTimeoutMs
+    providerTimeoutMs: creativeProviderTimeoutMs,
+    log
   });
   const modelConfigStore = createModelConfigStore({ dataDir });
   const conceptAssetStore = createConceptAssetStore({ dataDir });
@@ -2944,6 +2945,32 @@ export function createCrochetGenServer({
           }
           return;
         }
+        const creativeDeletionMatch = url.pathname.match(
+          /^\/api\/creative-projects\/([0-9a-f-]{36})\/deletion-preview$/
+        );
+        if (request.method === "GET" && creativeDeletionMatch) {
+          try {
+            sendJson(response, 200, await creativeProjectService.previewDeletion(creativeDeletionMatch[1]));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
+        const creativeDeleteMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})$/);
+        if (request.method === "DELETE" && creativeDeleteMatch) {
+          try {
+            const input = await parseJsonBody(request, {
+              label: "project deletion",
+              maximumBytes: MAX_PROJECT_BYTES
+            });
+            sendJson(response, 200, await creativeProjectService.deleteProject(creativeDeleteMatch[1], input));
+          } catch (error) {
+            sendCreativeProjectError(response, error, requestId);
+          }
+          return;
+        }
+
         const creativeArchiveMatch = url.pathname.match(/^\/api\/creative-projects\/([0-9a-f-]{36})\/archive$/);
         if (request.method === "POST" && creativeArchiveMatch) {
           try {

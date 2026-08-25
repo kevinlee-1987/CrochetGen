@@ -106,6 +106,9 @@ export function createCreativeProjectService({
   provider,
   providerTimeoutMs = 10_000,
   now = () => new Date().toISOString(),
+  // 删除留痕要有地方去。默认写 stderr；测试注入一个数组来断言它真的写了。
+  log = (line) => process.stderr.write(`${line}
+`),
   idFactory = randomUUID
 }) {
   if (!store) throw new TypeError("store is required");
@@ -237,6 +240,41 @@ export function createCreativeProjectService({
         const project = await store.readProject(projectId);
         if (project.status === "archived") return project;
         return store.updateProject({ ...project, status: "archived", updatedAt: now() });
+      });
+    },
+
+    /** 删之前先看会删掉什么。不改任何东西。 */
+    async previewDeletion(projectId) {
+      const project = await store.readProject(projectId);
+      const inventory = await store.inventoryForDeletion(projectId);
+      return { project: { id: project.id, name: project.name }, ...inventory };
+    },
+
+    /**
+     * 删除项目及其全部数据。
+     *
+     * **要求把项目名原样打一遍**，不是一个「确定吗」的弹窗。
+     * 删除不可撤销，而一个只需要点一下的按钮迟早会被误点——
+     * 打名字这件事逼人真的看一眼自己删的是哪个项目。
+     */
+    async deleteProject(projectId, rawInput) {
+      return withProjectWriteLock(projectId, async () => {
+        const project = await store.readProject(projectId);
+        const input = requireObject(rawInput);
+        if (input.confirmName !== project.name) {
+          throw new CreativeProjectServiceError(
+            "DELETE_CONFIRMATION_MISMATCH",
+            `删除不可撤销。请把项目名「${project.name}」原样输入一遍来确认。`,
+            { statusCode: 400, fieldErrors: [{ path: "confirmName", message: "项目名不一致。" }] }
+          );
+        }
+        const result = await store.deleteProject(projectId);
+        // 删除留痕：删了什么、什么时候。**不含被删的内容**——
+        // 留痕是为了出事时答得出发生过什么，不是为了把数据换个地方存着。
+        log(`[deletion] ${now()} 删除项目 ${projectId}：`
+          + `${Object.entries(result.deletedKinds).map(([kind, count]) => `${kind} ${count}`).join("、") || "没有子数据"}`
+          + `；生成任务删除 ${result.deletedJobs} 个、因被别处引用保留 ${result.keptJobs} 个`);
+        return result;
       });
     },
 
