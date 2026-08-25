@@ -18,6 +18,8 @@ export class ConceptAssetServiceError extends Error {
 const STORE_STATUS_CODES = {
   UNSUPPORTED_IMAGE_TYPE: 415,
   CONCEPT_ASSET_TOO_LARGE: 413,
+  CONCEPT_ASSET_TOO_MANY_PIXELS: 413,
+  CONCEPT_ASSET_DIMENSIONS_UNREADABLE: 415,
   TOO_MANY_CONCEPT_ASSETS: 409,
   CONCEPT_ASSET_NOT_FOUND: 404,
   CONCEPT_ASSET_ALREADY_EXISTS: 409,
@@ -46,6 +48,10 @@ const STORE_STATUS_CODES = {
 export const CONCEPT_ASSET_PUBLIC_MESSAGES = {
   UNSUPPORTED_IMAGE_TYPE: "概念图必须是 PNG、JPEG 或 WebP 图片。",
   CONCEPT_ASSET_TOO_LARGE: "概念图超过允许的大小。",
+  // 说清是**像素**超了而不是文件超了：一张几百 KB 的图照样可能是几亿像素，
+  // 只说「太大了」会让人去压缩文件大小，而那一点用都没有。
+  CONCEPT_ASSET_TOO_MANY_PIXELS: "概念图的像素太多（宽高超出上限）。请缩小图片尺寸后再上传，压缩文件体积没有用。",
+  CONCEPT_ASSET_DIMENSIONS_UNREADABLE: "读不出这张图片的宽高，它可能不是一张完整的图片。",
   TOO_MANY_CONCEPT_ASSETS: "该设计修订下的概念图数量已达上限。",
   CONCEPT_ASSET_NOT_FOUND: "概念图不存在。",
   CONCEPT_ASSET_ALREADY_EXISTS: "概念图已存在。",

@@ -19,13 +19,26 @@ const PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082",
   "hex"
 );
-const JPEG = Buffer.concat([Buffer.from("ffd8ffe000104a46494600010100000100010000", "hex"), Buffer.from("ffd9", "hex")]);
-const WEBP = Buffer.concat([
-  Buffer.from("RIFF", "ascii"),
-  Buffer.from([0x1a, 0x00, 0x00, 0x00]),
-  Buffer.from("WEBPVP8 ", "ascii"),
-  Buffer.alloc(14)
+const JPEG = Buffer.concat([
+  Buffer.from("ffd8ffe000104a46494600010100000100010000", "hex"),
+  // SOF0：8 位精度、8×8、一个分量。没有这一段的 JPEG 任何浏览器也显示不出来，
+  // 而像素预算要真的从这里读出宽高——夹具当初只是为了让魔数认得出是 JPEG。
+  Buffer.from("ffc0000b0800080008011100", "hex"),
+  Buffer.from("ffd9", "hex")
 ]);
+// 8×8 的有损 WebP 头。尺寸位在 26 / 28（小端 uint16，低 14 位）——
+// 原来这里是 14 个零字节，读出来就是 0×0，而 0×0 不是一张图。
+const WEBP = (() => {
+  const tail = Buffer.alloc(14);
+  tail.writeUInt16LE(8, 10); // 整体偏移 26：宽
+  tail.writeUInt16LE(8, 12); // 整体偏移 28：高
+  return Buffer.concat([
+    Buffer.from("RIFF", "ascii"),
+    Buffer.from([0x1a, 0x00, 0x00, 0x00]),
+    Buffer.from("WEBPVP8 ", "ascii"),
+    tail
+  ]);
+})();
 const GIF = Buffer.concat([Buffer.from("GIF89a", "ascii"), Buffer.alloc(10)]);
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
 
@@ -256,4 +269,34 @@ test("no temporary files are left behind after a successful write", async () => 
   const directory = path.join(dataDir, "creative-projects", PROJECT_ID, "concept-assets");
   const files = await readdir(directory);
   assert.deepEqual(files.filter((name) => name.startsWith(".") || name.endsWith(".tmp")), []);
+});
+
+test("**解压炸弹被拒**：字节没超、像素超了——字节上限一个字都拦不住它", async () => {
+  const { store } = await makeStore();
+  // 24 字节的头，声明 30000×30000＝九亿像素。解开就是几个 GB。
+  const bomb = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bomb, 0);
+  bomb.writeUInt32BE(13, 8);
+  bomb.write("IHDR", 12, "ascii");
+  bomb.writeUInt32BE(30000, 16);
+  bomb.writeUInt32BE(30000, 20);
+  assert.ok(bomb.byteLength < 8 * 1024 * 1024, "字节数远在上限之内");
+
+  await assert.rejects(
+    () => store.writeAsset(assetInput(), bomb),
+    (error) => error.code === "CONCEPT_ASSET_TOO_MANY_PIXELS"
+  );
+});
+
+test("**宽高读不出来时拒绝，不是放行**——放行等于把「不知道」当成「没问题」", async () => {
+  const { store } = await makeStore();
+  // 魔数是 PNG，但第一个块不是 IHDR：这不是一张能显示的图，
+  // 也可能是有人在头部做了手脚。读不出来就说不知道，然后拒。
+  const broken = Buffer.alloc(24);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(broken, 0);
+  broken.write("IDAT", 12, "ascii");
+  await assert.rejects(
+    () => store.writeAsset(assetInput(), broken),
+    (error) => error.code === "CONCEPT_ASSET_DIMENSIONS_UNREADABLE"
+  );
 });

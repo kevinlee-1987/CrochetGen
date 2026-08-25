@@ -11,7 +11,13 @@ const PNG = Buffer.from(
   "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6360000002000100ffff03000006000557bfabd40000000049454e44ae426082",
   "hex"
 );
-const JPEG = Buffer.concat([Buffer.from("ffd8ffe000104a46494600010100000100010000", "hex"), Buffer.from("ffd9", "hex")]);
+const JPEG = Buffer.concat([
+  Buffer.from("ffd8ffe000104a46494600010100000100010000", "hex"),
+  // SOF0：8 位精度、8×8、一个分量。没有这一段的 JPEG 任何浏览器也显示不出来，
+  // 而像素预算要真的从这里读出宽高——夹具当初只是为了让魔数认得出是 JPEG。
+  Buffer.from("ffc0000b0800080008011100", "hex"),
+  Buffer.from("ffd9", "hex")
+]);
 const GIF = Buffer.concat([Buffer.from("GIF89a", "ascii"), Buffer.alloc(10)]);
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
 

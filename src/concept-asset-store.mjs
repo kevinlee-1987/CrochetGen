@@ -6,9 +6,20 @@ import { link, lstat, mkdir, readFile, readdir, realpath, unlink, writeFile } fr
 import path from "node:path";
 
 import { validateConceptAsset } from "./concept-asset.mjs";
+import { readImageDimensions } from "./image-dimensions.mjs";
 
 export const MAX_CONCEPT_ASSET_BYTES = 8 * 1024 * 1024;
 export const MAX_CONCEPT_ASSETS_PER_DESIGN = 24;
+/**
+ * 像素上限。**字节上限拦不住解压炸弹**：一张 8MB 的 PNG 可以声明 30000×30000，
+ * 解开就是九亿像素。所以还要按声明的宽高判一次，且在任何解码之前判。
+ *
+ * 5000 万像素约等于 8000×6000，比任何相机直出都宽松，
+ * 而离「打爆内存」还差两个数量级。
+ */
+export const MAX_CONCEPT_ASSET_PIXELS = 50_000_000;
+/** 单边上限：总像素之外还要拦「1×2亿」这种极端长条。 */
+export const MAX_CONCEPT_ASSET_EDGE = 20_000;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
@@ -38,6 +49,41 @@ export function sniffImageMediaType(buffer) {
     return "image/webp";
   }
   return null;
+}
+
+/**
+ * 按**声明的**宽高判像素预算，在任何解码之前。
+ *
+ * 读不出宽高时**拒绝**，不是放行：读不出来是「不知道这张图有多大」，
+ * 而放行等于把「不知道」当成「没问题」——那正是解压炸弹要的那一步。
+ * 真图片的头部一定读得出宽高；读不出的要么不是图片，要么头部被做过手脚。
+ */
+function assertPixelBudget(binary, mediaType) {
+  const size = readImageDimensions(binary, mediaType);
+  if (size === null) {
+    throw new ConceptAssetStoreError(
+      "CONCEPT_ASSET_DIMENSIONS_UNREADABLE",
+      "concept asset dimensions could not be read from the file header"
+    );
+  }
+  if (size.width < 1 || size.height < 1) {
+    throw new ConceptAssetStoreError(
+      "CONCEPT_ASSET_DIMENSIONS_UNREADABLE",
+      "concept asset declares a zero dimension"
+    );
+  }
+  if (size.width > MAX_CONCEPT_ASSET_EDGE || size.height > MAX_CONCEPT_ASSET_EDGE) {
+    throw new ConceptAssetStoreError(
+      "CONCEPT_ASSET_TOO_MANY_PIXELS",
+      `concept asset edge exceeds ${MAX_CONCEPT_ASSET_EDGE} pixels`
+    );
+  }
+  if (size.width * size.height > MAX_CONCEPT_ASSET_PIXELS) {
+    throw new ConceptAssetStoreError(
+      "CONCEPT_ASSET_TOO_MANY_PIXELS",
+      `concept asset exceeds ${MAX_CONCEPT_ASSET_PIXELS} pixels`
+    );
+  }
 }
 
 function assertProjectId(id) {
@@ -297,6 +343,7 @@ export function createConceptAssetStore({ dataDir }) {
       if (!mediaType) {
         throw new ConceptAssetStoreError("UNSUPPORTED_IMAGE_TYPE", "concept asset must be a PNG, JPEG or WebP image");
       }
+      assertPixelBudget(binary, mediaType);
 
       const existing = await store.listAssets(projectId, { designRevision: input.designRevision });
       if (existing.total >= MAX_CONCEPT_ASSETS_PER_DESIGN) {
