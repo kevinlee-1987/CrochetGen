@@ -27,6 +27,7 @@ import {
   parseUnclearRegions
 } from "./concept-asset-service.mjs";
 import { createFakeConceptProvider } from "./concept-provider.mjs";
+import { ProductFeedbackError, createProductFeedbackService } from "./product-feedback.mjs";
 import { conceptProviderFromEnv } from "./google-image-provider.mjs";
 import { createPartPlanService } from "./part-plan-service.mjs";
 import { createPartTaskService } from "./part-task-service.mjs";
@@ -75,6 +76,7 @@ const creativeWorkspaceScriptPath = path.join(projectRoot, "web", "creative-work
 const sessionPanelScriptPath = path.join(projectRoot, "web", "session-panel.js");
 const modelStatusScriptPath = path.join(projectRoot, "web", "model-status.js");
 const proportionPreviewScriptPath = path.join(projectRoot, "web", "proportion-preview.js");
+const feedbackScriptPath = path.join(projectRoot, "web", "feedback.js");
 // 布局是纯函数，浏览器与 Node 测试共用**同一份**：
 // 各写一份的话，测试守住的就不是页面上真正在跑的那个算法。
 const proportionCoreScriptPath = path.join(projectRoot, "src", "proportion-preview.mjs");
@@ -1939,6 +1941,7 @@ export function createCrochetGenServer({
     log
   });
   const modelConfigStore = createModelConfigStore({ dataDir });
+  const productFeedbackService = createProductFeedbackService({ store: creativeProjectStore });
   const conceptAssetStore = createConceptAssetStore({ dataDir });
   const partPlanService = createPartPlanService({
     store: creativeProjectStore,
@@ -2191,6 +2194,7 @@ export function createCrochetGenServer({
     ["/session-panel.js", { file: sessionPanelScriptPath, contentType: "text/javascript" }],
     ["/model-status.js", { file: modelStatusScriptPath, contentType: "text/javascript" }],
     ["/proportion-preview.js", { file: proportionPreviewScriptPath, contentType: "text/javascript" }],
+    ["/feedback.js", { file: feedbackScriptPath, contentType: "text/javascript" }],
     ["/proportion-preview-core.js", { file: proportionCoreScriptPath, contentType: "text/javascript" }],
     // 登录页只在多租户模式下存在：单用户本机应用没有登录这件事。
     ...(multiTenant
@@ -2896,6 +2900,56 @@ export function createCrochetGenServer({
             }
             throw error;
           }
+          return;
+        }
+
+        if (url.pathname === "/api/feedback") {
+          if (request.method === "POST") {
+            try {
+              const input = await parseJsonBody(request, {
+                label: "product feedback",
+                maximumBytes: MAX_PROJECT_BYTES
+              });
+              const saved = await productFeedbackService.submit(input, {
+                // 单用户模式下没有「谁」这个维度，记 null 而不是编一个 id。
+                ownerId: currentOwnershipMode() === "multi" ? currentOwnerId() : null
+              });
+              sendJson(response, 201, { ...saved, requestId });
+            } catch (error) {
+              if (error instanceof ProductFeedbackError) {
+                sendJson(response, error.statusCode, {
+                  code: error.code,
+                  message: error.message,
+                  fieldErrors: error.fieldErrors ?? [],
+                  requestId
+                });
+                return;
+              }
+              throw error;
+            }
+            return;
+          }
+          if (request.method === "GET") {
+            // 意见里有别人写的话，还可能有联系方式——**只给管理员**。
+            // 这不是按登录者过滤的列表：意见是提给产品的，不是提给某个租户的。
+            if (!currentIsAdmin()) {
+              sendJson(response, 403, {
+                code: "ADMIN_REQUIRED",
+                message: "只有管理员能看全部反馈。",
+                fieldErrors: [],
+                requestId
+              });
+              return;
+            }
+            sendJson(response, 200, await productFeedbackService.list());
+            return;
+          }
+          sendJson(response, 405, {
+            code: "METHOD_NOT_ALLOWED",
+            message: "反馈只支持 POST（提交）与 GET（管理员查看）。",
+            fieldErrors: [],
+            requestId
+          });
           return;
         }
 

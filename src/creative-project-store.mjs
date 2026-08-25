@@ -378,6 +378,41 @@ export function createCreativeProjectStore({
       });
     },
 
+    /**
+     * 产品意见。**不放在项目目录里**——它是提给这个产品的，不是提给某个项目的；
+     * 而且项目会被删掉，意见不该跟着一起没了。
+     */
+    async writeFeedback(record) {
+      const directory = path.join(path.resolve(dataDir), "feedback");
+      await mkdir(directory, { recursive: true });
+      await atomicWriteJson(path.join(directory, `${record.id}.json`), record);
+      return record;
+    },
+
+    async listFeedback() {
+      const directory = path.join(path.resolve(dataDir), "feedback");
+      let entries;
+      try {
+        entries = await readdir(directory);
+      } catch (error) {
+        if (error?.code === "ENOENT") return { items: [], total: 0, diagnostics: [] };
+        throw error;
+      }
+      const items = [];
+      const diagnostics = [];
+      for (const entry of entries) {
+        if (!entry.endsWith(".json")) continue;
+        try {
+          items.push(await readJson(path.join(directory, entry)));
+        } catch (error) {
+          // 读不出来的意见**要报出来**：它从名单里消失，不代表没人提过。
+          diagnostics.push({ id: entry.replace(/\.json$/, ""), code: error?.code ?? "FEEDBACK_UNREADABLE" });
+        }
+      }
+      items.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+      return { items, total: items.length, diagnostics };
+    },
+
     async listProjects({ ownerId } = {}) {
       assertOwnerId(ownerId);
       const scanned = await scanProjects();

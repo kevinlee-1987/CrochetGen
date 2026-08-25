@@ -4,6 +4,7 @@ import { estimateRegeneratedPattern, formatDirection } from "/parameters.js";
 import { mountSessionPanel, reportOwnershipDiagnostics } from "/session-panel.js";
 import { mountModelStatus } from "/model-status.js";
 import "/proportion-preview.js";
+import "/feedback.js";
 
 const form = document.querySelector("#generation-form");
 const modelInput = document.querySelector("#model-input");

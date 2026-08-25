@@ -1007,6 +1007,26 @@
          正事前面；而且它是拉完接口才出现的，摆在上面会把整个首屏顶下去
          （实测桌面端 CLS 从通过变成 0.207）。上面那条状态提示留在顶部——
          那是警告，本来就该显眼。 -->
+    <!-- 意见收集。放页脚、常驻、不做成弹窗：
+         弹窗要挑时机弹，而挑不准的时机比不弹更烦人；常驻的表单等人想说的时候自己找过来。 -->
+    <form id="feedback-form" class="feedback-form">
+      <h2 class="feedback-title">说说哪里不好用</h2>
+      <p class="feedback-hint">
+        一句话就行。<strong>不会自动附带你的项目内容</strong>——想让我看哪一段，自己贴进来。
+      </p>
+      <div class="feedback-row">
+        <label for="feedback-message">你的意见</label>
+        <textarea id="feedback-message" name="message" rows="3" maxlength="4000" required
+                  aria-describedby="feedback-status"></textarea>
+      </div>
+      <div class="feedback-row">
+        <label for="feedback-contact">联系方式（可不填）</label>
+        <input id="feedback-contact" name="contact" type="text" maxlength="200" autocomplete="off">
+      </div>
+      <button type="submit" class="feedback-submit">发送</button>
+      <p id="feedback-status" class="feedback-status" role="status" aria-live="polite"></p>
+    </form>
+
     <form id="model-config" class="model-config" hidden>
       <h2 class="model-config-title">模型配置</h2>
       <p class="model-config-hint" id="model-config-hint"></p>
