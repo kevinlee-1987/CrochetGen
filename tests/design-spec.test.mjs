@@ -288,3 +288,46 @@ test("all declared enum values remain accepted", () => {
   };
   assert.equal(validateDesignSpec(confirmedFox({ parts: [nonCrochetPart] }), { level: "confirmation" }).ok, true);
 });
+
+test("辅料可以声明按什么买、每件用多长；不声明也合法——老的规格没有这两项", () => {
+  const base = minimalDraft();
+  const accessory = { id: "wire", name: "定型铁丝", quantity: 2, specification: "1.2mm 包胶" };
+
+  // 不声明：老的设计修订就是这样，强制必填会让一份早就确认过的规格突然非法。
+  assert.equal(validateDesignSpec({ ...base, accessories: [accessory] }, { level: "draft" }).ok, true);
+
+  assert.equal(
+    validateDesignSpec({
+      ...base,
+      accessories: [{ ...accessory, purchasedBy: "length", lengthMm: 300 }]
+    }, { level: "draft" }).ok,
+    true
+  );
+  assert.equal(
+    validateDesignSpec({ ...base, accessories: [{ ...accessory, purchasedBy: "piece" }] }, { level: "draft" }).ok,
+    true
+  );
+});
+
+test("购买方式与长度填错时拒绝，并指到具体那一条辅料", () => {
+  const base = minimalDraft();
+  const accessory = { id: "wire", name: "定型铁丝", quantity: 2, specification: "" };
+
+  const badUnit = validateDesignSpec({
+    ...base,
+    accessories: [{ ...accessory, purchasedBy: "meter" }]
+  }, { level: "draft" });
+  assert.equal(badUnit.ok, false);
+  assert.ok(badUnit.errors.some((error) => (
+    error.path === "accessories[0].purchasedBy" && error.code === "INVALID_ACCESSORY_PURCHASE_UNIT"
+  )), JSON.stringify(badUnit.errors));
+
+  for (const lengthMm of [0, -5, "300"]) {
+    const badLength = validateDesignSpec({
+      ...base,
+      accessories: [{ ...accessory, purchasedBy: "length", lengthMm }]
+    }, { level: "draft" });
+    assert.equal(badLength.ok, false, `lengthMm=${lengthMm} 本该被拒绝`);
+    assert.ok(badLength.errors.some((error) => error.path === "accessories[0].lengthMm"));
+  }
+});

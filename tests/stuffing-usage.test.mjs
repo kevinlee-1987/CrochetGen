@@ -4,8 +4,9 @@
 // 密度系数没来源就不给克数。多出来的一条是 PRD 13.3 的硬规定——
 // P0 的填充估算始终不高于中置信，哪怕系数是实测的。
 //
-// 辅料那半边几乎不涉及计算：从已确认设计里数个数。但设计契约只记数量不记长度，
-// 所以按长度买的辅料（铁丝、丝带）算不出来，这一点必须说出来而不是靠猜文本。
+// 辅料那半边几乎不涉及计算：从已确认设计里数个数。设计规格现在能记「按什么买」
+// 和「每件用多长」，所以按长度买的辅料也算得出来了——但仍然**不去解读规格文本**：
+// 把「12mm 黑色」里的 mm 当成长度，会把一副安全眼算成一段 12 毫米的铁丝。
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -169,14 +170,80 @@ test("辅料数量不经过任何系数，所以占位系数表下照样算得�
   }
 });
 
-test("设计契约只记数量不记长度，按长度买的辅料必须由人确认单位", () => {
+test("没声明按什么买时点名提醒，不再是一句笼统的说明", () => {
   const result = computeNotionItems({ accessories: ACCESSORIES, withNotes: true });
-  assert.ok(
-    result.notes.some((note) => note.includes("长度") && note.includes("确认")),
-    "这是契约缺口，要说出来而不是靠正则猜规格文本"
-  );
-  // 不去猜「12mm 黑色」里的 mm 是不是长度单位——猜错会把一副眼睛算成 12 毫米铁丝。
+  // 以前这里是一句「设计规格只记录数量」的通用话；现在规格能记长度了，
+  // 所以提示变成点名：到底是哪几条还没说清。
+  assert.equal(result.notes.length, 1);
+  assert.match(result.notes[0], /安全眼/);
+  assert.match(result.notes[0], /响铃/);
+  // 仍然不去猜「12mm 黑色」里的 mm 是不是长度单位。
   assert.equal(result.items.length, 2);
+  for (const item of result.items) {
+    assert.equal(item.totalLengthMm, null);
+    assert.equal(item.purchasedBy, null);
+  }
+});
+
+test("按个数买的辅料没有提醒——它本来就没有长度可言", () => {
+  const result = computeNotionItems({
+    accessories: ACCESSORIES.map((entry) => ({ ...entry, purchasedBy: "piece" })),
+    withNotes: true
+  });
+  assert.deepEqual(result.notes, [], "已经说清楚的事不该再提醒一遍");
+  for (const item of result.items) {
+    assert.equal(item.purchasedBy, "piece");
+    // 不适用，不是不知道：所以是 null 且不算缺依据。
+    assert.equal(item.totalLengthMm, null);
+    assert.deepEqual(item.missing, []);
+  }
+});
+
+test("按长度买且量过长度时算得出总长度", () => {
+  const [wire] = computeNotionItems({
+    accessories: [{
+      id: "wire",
+      name: "定型铁丝",
+      quantity: 2,
+      specification: "1.2mm 包胶",
+      purchasedBy: "length",
+      lengthMm: 300
+    }]
+  });
+  assert.equal(wire.totalLengthMm, 600, "2 段 × 300 毫米");
+  assert.equal(wire.purchasedBy, "length");
+  assert.equal(wire.confidence, "C");
+  assert.deepEqual(wire.missing, []);
+});
+
+test("**按长度买却没量长度时不给个数充数**——买 2 段和买 2 米不是一回事", () => {
+  const [wire] = computeNotionItems({
+    accessories: [{
+      id: "wire",
+      name: "定型铁丝",
+      quantity: 2,
+      specification: "1.2mm 包胶",
+      purchasedBy: "length",
+      lengthMm: null
+    }]
+  });
+  assert.equal(wire.totalLengthMm, null);
+  assert.equal(wire.confidence, "D");
+  assert.match(wire.missing[0], /没有记录每件用多长/);
+  // 个数照样留着——它是设计里数出来的事实，只是不足以回答「买多少」。
+  assert.equal(wire.quantity, 2);
+});
+
+test("混着来时各归各的：按长度的那条降 D，按个数的不受影响", () => {
+  const items = computeNotionItems({
+    accessories: [
+      { id: "safety-eyes", name: "安全眼", quantity: 2, specification: "", purchasedBy: "piece" },
+      { id: "wire", name: "铁丝", quantity: 1, specification: "", purchasedBy: "length" }
+    ]
+  });
+  assert.equal(items[0].confidence, "C");
+  assert.equal(items[1].confidence, "D");
+  assert.deepEqual(items[0].missing, [], "降级的粒度是条目，不是整类");
 });
 
 test("数量必须是正整数，设计里出问题时报错而不是当成零", () => {

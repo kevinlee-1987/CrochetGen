@@ -371,13 +371,15 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "kind",
             "accessoryId",
+            "confidence",
+            "kind",
+            "missing",
             "name",
+            "purchasedBy",
             "quantity",
             "specification",
-            "confidence",
-            "missing"
+            "totalLengthMm"
           ],
           "properties": {
             "kind": {
@@ -415,8 +417,53 @@
                 "minLength": 1
               },
               "description": "Why this item has no figures. Must be non-empty whenever a quantity is null, and empty whenever one is not."
+            },
+            "purchasedBy": {
+              "enum": [
+                "piece",
+                "length",
+                null
+              ],
+              "description": "How this notion is bought. It is what distinguishes the two kinds of null length: not applicable (piece / undeclared) versus not yet measured (length)."
+            },
+            "totalLengthMm": {
+              "oneOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Total length in millimetres. Null when the notion is not bought by length, and also when it is but nobody has measured it yet — in that case `missing` must say so."
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "purchasedBy": {
+                    "const": "length"
+                  }
+                },
+                "required": [
+                  "purchasedBy"
+                ]
+              },
+              "then": {
+                "description": "Bought by length: a null totalLengthMm means nobody measured it, so missing must explain."
+              },
+              "else": {
+                "properties": {
+                  "totalLengthMm": {
+                    "type": "null"
+                  }
+                },
+                "description": "Not bought by length: length does not apply, and claiming one would claim a measurement nobody made."
+              }
+            }
+          ]
         }
       ]
     },

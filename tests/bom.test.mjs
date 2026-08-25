@@ -414,3 +414,79 @@ test("锁定输入必须带系数表指纹——少了它「这份 BOM 是拿哪
   });
   assert.equal(short.ok, false);
 });
+
+// ---- 辅料：两种 null 必须分得开 ----
+
+const notionItem = (overrides = {}) => ({
+  kind: "notion",
+  accessoryId: "safety-eyes",
+  name: "安全眼",
+  quantity: 2,
+  specification: "12mm 黑色",
+  purchasedBy: "piece",
+  totalLengthMm: null,
+  confidence: "C",
+  missing: [],
+  ...overrides
+});
+
+const withNotion = (item) => bomRevision({ items: [item], confidence: "C", status: "uncalibrated" });
+
+test("按个数买的辅料没有长度可言——null 不算缺依据", () => {
+  const result = validateBomRevision(withNotion(notionItem()));
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+});
+
+test("按长度买却没量长度时必须说明缺什么，否则那个 null 谁也看不懂", () => {
+  const silent = validateBomRevision(withNotion(notionItem({
+    purchasedBy: "length",
+    totalLengthMm: null,
+    confidence: "D"
+  })));
+  assert.equal(silent.ok, false);
+  assert.ok(silent.errors.some((error) => (
+    error.path === "items[0].totalLengthMm" && error.code === "MISSING_WITHOUT_REASON"
+  )), JSON.stringify(silent.errors));
+
+  const explained = validateBomRevision(bomRevision({
+    items: [notionItem({
+      purchasedBy: "length",
+      totalLengthMm: null,
+      confidence: "D",
+      missing: ["按长度购买，但没有记录每件用多长。"]
+    })],
+    confidence: "D",
+    status: "spec-incomplete"
+  }));
+  assert.equal(explained.ok, true, JSON.stringify(explained.errors));
+});
+
+test("不是按长度买的却带着长度——那等于声称量过，而根本没人量过", () => {
+  const result = validateBomRevision(withNotion(notionItem({ totalLengthMm: 600 })));
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.code === "LENGTH_WITHOUT_PURCHASE_UNIT"));
+
+  // 还没声明购买方式的同样不许带长度。
+  const undeclared = validateBomRevision(withNotion(notionItem({
+    purchasedBy: null,
+    totalLengthMm: 600
+  })));
+  assert.equal(undeclared.ok, false);
+});
+
+test("按长度买且量过时通过，但长度必须是正数", () => {
+  assert.equal(
+    validateBomRevision(withNotion(notionItem({ purchasedBy: "length", totalLengthMm: 600 }))).ok,
+    true
+  );
+  assert.equal(
+    validateBomRevision(withNotion(notionItem({ purchasedBy: "length", totalLengthMm: 0 }))).ok,
+    false
+  );
+});
+
+test("购买方式只认 piece / length / null", () => {
+  const result = validateBomRevision(withNotion(notionItem({ purchasedBy: "meter" })));
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.some((error) => error.code === "INVALID_PURCHASE_UNIT"));
+});

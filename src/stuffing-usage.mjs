@@ -120,8 +120,18 @@ export function computeStuffingItem({ parts = [], table, stuffingLevel }) {
   };
 }
 
-const LENGTH_UNIT_NOTE = "设计规格只记录数量，不记录长度。按长度购买的辅料（铁丝、丝带等）"
-  + "需要人工确认单位与用量——系统不去解读规格文本，猜错会把一副安全眼算成一段铁丝。";
+/**
+ * 还没声明按什么买的辅料。
+ *
+ * 这条提示以前是一句笼统的「设计规格只记录数量」；现在规格能记长度了，
+ * 所以它变成**点名**：只列出那些既没说按个数买、也没说按长度买的。
+ * 系统仍然不去解读规格文本——把「12mm 黑色」里的 mm 当成长度，
+ * 会把一副安全眼算成一段 12 毫米的铁丝。
+ */
+function unspecifiedPurchaseNote(names) {
+  return `这些辅料还没有声明是按个数还是按长度购买：${names.join("、")}。`
+    + "按长度买的（铁丝、丝带等）需要在设计规格里补上每件长度，否则算不出用量。";
+}
 
 /**
  * 从已确认设计汇总离散辅料。不经过任何系数，所以占位系数表下照样算得出。
@@ -130,21 +140,54 @@ const LENGTH_UNIT_NOTE = "设计规格只记录数量，不记录长度。按长
  * 但也不值得给每一条辅料都挂一句一模一样的话。
  */
 export function computeNotionItems({ accessories = [], withNotes = false } = {}) {
+  const unspecified = [];
   const items = accessories.map((accessory) => {
     if (!Number.isInteger(accessory?.quantity) || accessory.quantity < 1) {
       throw new Error(`辅料「${accessory?.id ?? "未知"}」的数量必须是正整数。`);
     }
-    return {
+    const base = {
       kind: "notion",
       accessoryId: accessory.id,
       name: accessory.name,
       quantity: accessory.quantity,
       // 规格原样带过去，一个字都不解读。
       specification: accessory.specification ?? "",
-      // 数出来的个数是确定的，但它没有经过任何实物核对，所以停在中档。
+      // 购买方式落进条目：按个数买的没有长度可言（不适用），
+      // 按长度买却没量的是不知道——两者不能混成同一个 null。
+      purchasedBy: accessory.purchasedBy ?? null,
+      totalLengthMm: null
+    };
+
+    if (accessory.purchasedBy === "length") {
+      if (!(accessory.lengthMm > 0)) {
+        // 按长度买却没量长度：算不出用量。这时只给个数是误导——
+        // 买 2 段铁丝和买 2 米铁丝不是一回事。
+        return {
+          ...base,
+          confidence: "D",
+          missing: [`辅料「${accessory.name}」按长度购买，但没有记录每件用多长，算不出用量。`]
+        };
+      }
+      return {
+        ...base,
+        totalLengthMm: accessory.quantity * accessory.lengthMm,
+        // 长度是从设计规格里读出来的，没有经过实物核对，和个数一样停在中档。
+        confidence: "C",
+        missing: []
+      };
+    }
+
+    // 既没说按个数也没说按长度：数得出个数，但要点名提醒补声明。
+    if (accessory.purchasedBy !== "piece") unspecified.push(accessory.name);
+
+    return {
+      ...base,
+      // 数出来的个数是确定的，但它没有经过实物核对，所以停在中档。
       confidence: "C",
       missing: []
     };
   });
-  return withNotes ? { items, notes: [LENGTH_UNIT_NOTE] } : items;
+
+  if (!withNotes) return items;
+  return { items, notes: unspecified.length ? [unspecifiedPurchaseNote(unspecified)] : [] };
 }

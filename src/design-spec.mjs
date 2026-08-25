@@ -36,7 +36,18 @@ const PART_FIELDS = new Set([
   "paletteId",
   "construction"
 ]);
-const ACCESSORY_FIELDS = new Set(["id", "name", "quantity", "specification"]);
+// purchasedBy / lengthMm 是后加的可选字段：老的设计修订没有它们，
+// 强制必填会让一份早就确认过的规格突然变成非法的。没声明就是「没说」，
+// 下游据此提示人工确认，而不是替用户猜一个。
+const ACCESSORY_FIELDS = new Set([
+  "id",
+  "name",
+  "quantity",
+  "specification",
+  "purchasedBy",
+  "lengthMm"
+]);
+export const ACCESSORY_PURCHASE_UNITS = Object.freeze(["piece", "length"]);
 const DIMENSION_FIELDS = new Set(["height", "width", "depth"]);
 const PART_DIMENSION_FIELDS = new Set(["x", "y", "z"]);
 
@@ -244,6 +255,25 @@ export function validateDesignSpec(input, { level = "draft" } = {}) {
       }
       if (!Number.isInteger(accessory.quantity) || accessory.quantity < 1 || accessory.quantity > 100) {
         addError(`accessories[${index}].quantity`, "INVALID_ACCESSORY_QUANTITY", "辅料数量必须为 1 至 100 的整数。");
+      }
+      if (accessory.purchasedBy !== undefined && accessory.purchasedBy !== null
+        && !ACCESSORY_PURCHASE_UNITS.includes(accessory.purchasedBy)) {
+        addError(
+          `accessories[${index}].purchasedBy`,
+          "INVALID_ACCESSORY_PURCHASE_UNIT",
+          "购买方式必须是 piece（按个数）或 length（按长度），或者留空表示还没确认。"
+        );
+      }
+      // 每件用多长。按长度买的辅料没有它就算不出用量——但这里只校验合法性，
+      // 「缺了怎么办」是 BOM 那一层的事（它会把那一条标成缺依据，而不是猜一个）。
+      if (accessory.lengthMm !== undefined && accessory.lengthMm !== null
+        && (!Number.isFinite(accessory.lengthMm) || accessory.lengthMm <= 0
+          || accessory.lengthMm > 100_000)) {
+        addError(
+          `accessories[${index}].lengthMm`,
+          "INVALID_ACCESSORY_LENGTH",
+          "每件长度必须是 0 至 100000 毫米之间的正数，或者留空表示还没量。"
+        );
       }
       if (typeof accessory.specification !== "string" || accessory.specification.length > 200) {
         addError(`accessories[${index}].specification`, "INVALID_ACCESSORY_SPECIFICATION", "辅料规格必须是不超过 200 个字符的文本。");

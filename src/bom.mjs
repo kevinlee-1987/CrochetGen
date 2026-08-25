@@ -118,7 +118,18 @@ const BOM_ITEM_FIELDS_BY_KIND = {
     "purchaseUnits"
   ]),
   stuffing: new Set([...BOM_ITEM_BASE_FIELDS, "partIds", "volumeCm3", "estimatedGrams"]),
-  notion: new Set([...BOM_ITEM_BASE_FIELDS, "accessoryId", "name", "quantity", "specification"])
+  notion: new Set([
+    ...BOM_ITEM_BASE_FIELDS,
+    "accessoryId",
+    "name",
+    "quantity",
+    "specification",
+    // 购买方式必须落进条目里，契约才分得清两种 null：
+    // 按个数买的辅料没有长度可言（**不适用**），按长度买却没量的是**不知道**。
+    // 两者对用户意味着完全不同的下一步，混成同一个 null 就都说不清了。
+    "purchasedBy",
+    "totalLengthMm"
+  ])
 };
 
 // 「算出来的量」：任何一项为空都必须有缺失说明，任何一项有值都不许再声称缺东西。
@@ -133,6 +144,9 @@ const ITEM_QUANTITY_FIELDS_BY_KIND = {
     "purchaseUnits"
   ],
   stuffing: ["volumeCm3", "estimatedGrams"],
+  // quantity 是数出来的事实不是估算量，所以不在这里。
+  // totalLengthMm 也不在这里：它只对按长度买的辅料适用，
+  // 那一条单独在 validateNotionPurchaseInto 里判。
   notion: []
 };
 
@@ -615,6 +629,47 @@ function validateLockedInputsInto(lockedInputs, addError) {
   }
 }
 
+/**
+ * 辅料的购买方式与长度。
+ *
+ * 这里要分清两种 null：
+ * - 按个数买的辅料**没有长度可言**——`totalLengthMm` 必须是 null，且这不算缺依据。
+ * - 按长度买却没量的是**不知道**——这时必须给出理由，否则就是一个没人知道
+ *   是「不适用」还是「漏了」的空值。
+ */
+function validateNotionPurchaseInto(item, at, addError) {
+  if (item.kind !== "notion") return;
+
+  const declared = item.purchasedBy;
+  if (declared !== null && declared !== undefined
+    && !["piece", "length"].includes(declared)) {
+    addError(`${at}.purchasedBy`, "INVALID_PURCHASE_UNIT", "购买方式必须是 piece、length 或 null。");
+    return;
+  }
+
+  const hasLength = Number.isFinite(item.totalLengthMm);
+  if (declared === "length") {
+    if (!Object.hasOwn(item, "totalLengthMm")) {
+      addError(`${at}.totalLengthMm`, "MISSING_QUANTITY_FIELD", "totalLengthMm 必须存在，未知时显式写成 null。");
+    } else if (!hasLength && (item.missing?.length ?? 0) === 0) {
+      addError(`${at}.totalLengthMm`, "MISSING_WITHOUT_REASON", "按长度购买却没有长度，必须说明缺的是什么。");
+    } else if (hasLength && !(item.totalLengthMm > 0)) {
+      addError(`${at}.totalLengthMm`, "INVALID_LENGTH", "总长度必须是正数。");
+    }
+    return;
+  }
+
+  // 按个数买或还没声明：长度不适用，必须是 null。
+  // 给它一个数就等于声称量过——而根本没有人量过。
+  if (hasLength) {
+    addError(
+      `${at}.totalLengthMm`,
+      "LENGTH_WITHOUT_PURCHASE_UNIT",
+      "这条辅料不是按长度购买的，不该带总长度。"
+    );
+  }
+}
+
 function validateBomItemInto(item, addError, at) {
   if (!isPlainObject(item)) {
     addError(at, "INVALID_BOM_ITEM", "BOM 条目必须是结构化对象。");
@@ -815,6 +870,7 @@ export function validateBomRevision(input) {
     }
     value.items.forEach((item, index) => {
       const level = validateBomItemInto(item, addError, `items[${index}]`);
+      validateNotionPurchaseInto(item, `items[${index}]`, addError);
       if (level !== null) itemLevels.push(level);
     });
   }
