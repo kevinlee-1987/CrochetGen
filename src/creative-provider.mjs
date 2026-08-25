@@ -195,7 +195,9 @@ export function validateCreativeProviderResult(input) {
     addError("$", "INVALID_PROVIDER_RESULT", "Provider 返回值必须是 JSON 对象。");
     return { ok: false, value, errors };
   }
-  const resultFields = new Set(["provider", "model", "promptVersion", "suggestion", "missingInformation", "usage"]);
+  const resultFields = new Set([
+    "provider", "model", "promptVersion", "promptSha256", "suggestion", "missingInformation", "usage"
+  ]);
   for (const field of Object.keys(value)) {
     if (!resultFields.has(field)) {
       addError(field, "UNKNOWN_PROVIDER_RESULT_FIELD", "Provider 返回值包含不支持的字段。");
@@ -239,6 +241,13 @@ export function validateCreativeProviderResult(input) {
   }
   if (value.usage !== null && !isPlainObject(value.usage)) {
     addError("usage", "INVALID_PROVIDER_USAGE", "usage 必须为空或 JSON 对象。");
+  }
+  // 提示词的内容指纹（F-04/F-05）。**允许为空**——假 provider 没有提示词，
+  // 让它编一个指纹出来，等于让「这份规格是哪一版提示词出来的」这个问题
+  // 得到一个假答案。空表示「没有提示词」，不是「不知道」。
+  if (value.promptSha256 !== null && value.promptSha256 !== undefined
+    && !/^[0-9a-f]{64}$/.test(value.promptSha256)) {
+    addError("promptSha256", "INVALID_PROMPT_SHA256", "提示词指纹必须是 64 位十六进制或为空。");
   }
   return { ok: errors.length === 0, value, errors };
 }
@@ -303,6 +312,7 @@ export function createFakeCreativeProvider({ delayMs = 0 } = {}) {
         provider: "fake",
         model: "fixture-v1",
         promptVersion: "creative-v1",
+        promptSha256: null,
         suggestion,
         missingInformation,
         usage: null
@@ -356,7 +366,7 @@ export async function requestCreativeSuggestion({ provider, input, timeoutMs = 1
         fieldErrors: validation.errors
       });
     }
-    return validation.value;
+    return { promptSha256: null, ...validation.value };
   } catch (error) {
     if (error instanceof CreativeProviderError) throw error;
     if (timedOut) {

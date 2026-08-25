@@ -259,3 +259,61 @@ test("门槛：src/ 里不出现任何字面凭证，外部地址只许出现在
     }
   }
 });
+
+// ---- F-05：从环境变量装配，接进创意对话 ----
+
+test("没配厂商时返回 null——由调用方决定用假 provider，而不是这里偷偷替换", async () => {
+  const { creativeProviderFromEnv } = await import("../src/llm-provider.mjs");
+  assert.equal(await creativeProviderFromEnv({ env: {} }), null);
+});
+
+test("配了厂商但缺凭证时**启动就报错**，不是等到第一次对话才发现", async () => {
+  const { creativeProviderFromEnv } = await import("../src/llm-provider.mjs");
+  const error = await creativeProviderFromEnv({
+    env: { CROCHETGEN_LLM_VENDOR: "deepseek", CROCHETGEN_LLM_MODEL: "m" }
+  }).then(() => null, (caught) => caught);
+  assert.ok(error, "缺凭证必须抛");
+  assert.equal(error.code, "LLM_CREDENTIAL_MISSING");
+});
+
+test("配齐了就装配出真 provider，并带上提示词版本与内容指纹", async () => {
+  const { creativeProviderFromEnv } = await import("../src/llm-provider.mjs");
+  const provider = await creativeProviderFromEnv({
+    env: {
+      CROCHETGEN_LLM_VENDOR: "deepseek",
+      CROCHETGEN_LLM_MODEL: "some-model",
+      DEEPSEEK_API_KEY: KEY
+    },
+    fetch: async () => okBody()
+  });
+  assert.ok(provider);
+  assert.equal(provider.describe().vendor, "deepseek");
+  // describe() 是要打印到启动日志和诊断里的，绝不能带出凭证。
+  assert.ok(!JSON.stringify(provider.describe()).includes(KEY));
+
+  const result = await requestCreativeSuggestion({ provider, input: REQUEST });
+  assert.equal(result.promptVersion, "creative-v1");
+  assert.match(result.promptSha256, /^[0-9a-f]{64}$/);
+});
+
+test("**指纹进谱系**：改了提示词但忘了改版本号，指纹照样变得出来", async () => {
+  const { createLlmCreativeProvider } = await import("../src/llm-provider.mjs");
+  const { promptSha256 } = await import("../src/prompt-library.mjs");
+  const edited = { ...PROMPT, systemPrompt: "改过的提示词，但版本号没动。" };
+  const provider = createLlmCreativeProvider(config(), {
+    prompt: { ...edited, promptSha256: promptSha256(edited) },
+    fetch: async () => okBody()
+  });
+  const result = await requestCreativeSuggestion({ provider, input: REQUEST });
+  assert.equal(result.promptVersion, "creative-v1", "版本号确实没动");
+  assert.equal(result.promptSha256, promptSha256(edited), "但指纹变了——失效判定看得见");
+});
+
+test("假 provider 的指纹为空——它没有提示词，不能假装有一个", async () => {
+  const { createFakeCreativeProvider } = await import("../src/creative-provider.mjs");
+  const result = await requestCreativeSuggestion({
+    provider: createFakeCreativeProvider(),
+    input: REQUEST
+  });
+  assert.equal(result.promptSha256, null);
+});

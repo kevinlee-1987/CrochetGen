@@ -7,6 +7,9 @@
 //
 // 零 runtime 依赖：用 fetch 手写，不引任何厂商 SDK。
 
+import { loadPrompt } from "./prompt-library.mjs";
+import { resolveLlmConfig } from "./llm-providers.mjs";
+
 /**
  * 建议里带来源的字段。适配器**自己盖章**，不采信模型自报的 `fieldSources`。
  *
@@ -136,6 +139,7 @@ export function createLlmCreativeProvider(config, { prompt, fetch: fetchImpl = g
             provider: config.vendor,
             model: config.model,
             promptVersion: prompt.promptVersion,
+            promptSha256: prompt.promptSha256 ?? null,
             suggestion: stampSources(parsed?.suggestion ?? null),
             missingInformation: Array.isArray(parsed?.missingInformation) ? parsed.missingInformation : [],
             usage
@@ -148,5 +152,50 @@ export function createLlmCreativeProvider(config, { prompt, fetch: fetchImpl = g
       }
       throw lastError;
     }
+  };
+}
+
+
+/**
+ * 从环境变量装配真 provider（F-05）。
+ *
+ * 三种状态要分得清，混在一起就会出现「以为接通了其实没有」：
+ *
+ * - **没配厂商** → 返回 `null`。这是一个明确的状态：本机开发不接模型。
+ *   由调用方决定退回假 provider，而不是这里偷偷替换掉——
+ *   替换发生在这里，调用方就不知道自己在跟谁说话。
+ * - **配了厂商但缺凭证或缺型号** → **抛，且是在启动时抛**，不等到第一次对话。
+ *   一个跑起来了、要到用户点下按钮才失败的服务，比起不来更糟。
+ * - **配齐了** → 真 provider。
+ */
+export async function creativeProviderFromEnv({ env = {}, fetch: fetchImpl, promptPath } = {}) {
+  const vendor = env.CROCHETGEN_LLM_VENDOR?.trim();
+  if (!vendor) return null;
+
+  const config = resolveLlmConfig({
+    vendor,
+    model: env.CROCHETGEN_LLM_MODEL,
+    baseUrl: env.CROCHETGEN_LLM_BASE_URL,
+    apiKeyEnv: env.CROCHETGEN_LLM_API_KEY_ENV,
+    structuredOutput: env.CROCHETGEN_LLM_STRUCTURED_OUTPUT,
+    maxRetries: env.CROCHETGEN_LLM_MAX_RETRIES === undefined
+      ? undefined
+      : Number.parseInt(env.CROCHETGEN_LLM_MAX_RETRIES, 10)
+  }, env);
+
+  const prompt = await loadPrompt(promptPath);
+  const provider = createLlmCreativeProvider(config, { prompt, fetch: fetchImpl });
+  return {
+    ...provider,
+    /** 给启动日志与诊断用。凭证不在这里，因为它根本不在配置对象上。 */
+    describe: () => ({
+      vendor: config.vendor,
+      model: config.model,
+      baseUrl: config.baseUrl,
+      apiKeyEnv: config.apiKeyEnv,
+      structuredOutput: config.structuredOutput,
+      promptVersion: prompt.promptVersion,
+      promptSha256: prompt.promptSha256
+    })
   };
 }

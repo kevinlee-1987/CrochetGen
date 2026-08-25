@@ -556,7 +556,10 @@ export function createCreativeProjectService({
           provider: {
             name: providerResult.provider,
             model: providerResult.model,
-            promptVersion: providerResult.promptVersion
+            promptVersion: providerResult.promptVersion,
+            // 版本号是给人看的，指纹是给失效判定用的：改了提示词却忘了改版本号
+            // 是一定会发生的，而那时下游完全看不见——系数表已经踩过这个洞（D-02）。
+            promptSha256: providerResult.promptSha256 ?? null
           },
           diagnostic: { providerResponse: providerResult },
           createdAt: timestampAfter(now(), designRevision.createdAt)

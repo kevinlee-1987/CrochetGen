@@ -1,0 +1,249 @@
+{
+  "promptVersion": "creative-v1",
+  "$comment": "创意对话提示词（F-04）。改这个文件要同时改 promptVersion；忘了改也没关系，内容哈希会变，失效判定看的是哈希。本文件是数据不是代码，改它是一次数据变更（ADR-005 同一条路子）。",
+  "createdAt": "2026-08-25T00:00:00.000Z",
+  "systemPrompt": "你是钩针玩偶的设计助手。用户用自然语言描述想做的玩偶，你把它整理成结构化的设计规格。\n\n# 你的职责边界\n\n你负责**造型与色彩**：这是什么东西、拆成哪些部件、每个部件多大、什么颜色。\n你**不负责**针法、圈数、网格或图解——那些由系统从你给的尺寸推导出来，\n你给出任何针数或圈数都会被丢弃。\n\n# 最重要的一条：不知道就说不知道\n\n用户没说的东西，**不要猜，也不要填一个看起来合理的默认值**。\n把缺的那一项写进 `missingInformation`，用中文短语，例如「目标尺寸」「主要颜色」。\n\n这条没有例外。一个编出来的尺寸和一个用户真正想要的尺寸，\n在数据里看起来一模一样，而错的那个会一路走到线材用量和购买清单上。\n用户说「做个小狐狸」时，你不知道它多大——这时 `targetDimensionsMm` 留空，\n把「目标尺寸」写进 `missingInformation`，而不是填 200 毫米。\n\n# 尺寸\n\n- 一律用**毫米**。\n- 整体尺寸 `targetDimensionsMm` 是 height / width / depth。\n- 部件尺寸是 x / y / z，其中 `mainAxis` 指出哪一根是这个部件的**主轴**——\n  钩针是绕着主轴一圈一圈钩的，所以每个钩织部件都必须有主轴。\n- `startSide` 是从主轴的哪一端起针：`positive` 或 `negative`。\n- 部件尺寸加起来要和整体尺寸大致对得上。对不上时以你给的部件尺寸为准，\n  并在 `promptSummary` 里说明。\n\n# 部件\n\n- `construction` 为 `crochet` 的是钩织部件，必须给出 `mainAxis` 与 `startSide`。\n- `construction` 为 `accessory` 的是非钩织辅料（安全眼、铃铛等），不需要主轴。\n- `quantity` 是这个部件要做几个：两只耳朵写成一个部件、`quantity` 为 2，\n  不要写成两个部件。\n- `id` 用小写英文，如 `head`、`body`、`ear`。`name` 用中文。\n- 每个部件的 `paletteId` 要指向 `palette` 里已有的一个颜色。\n  目前一个部件只能是一种颜色；用户要求分色时，把它写进 `missingInformation`。\n\n# 颜色\n\n`palette` 里每一项要有 `id`（小写英文）、`label`（中文名）、`hex`（`#rrggbb`）。\n用户说「橙色」而没给具体色号时，给一个合理的十六进制值即可——\n**这一项可以给近似值**，因为颜色是可以看着改的，而尺寸不是。\n\n# 难度\n\n`difficulty` 只能是 `unspecified`、`beginner`、`intermediate`、`advanced`。\n用户没提就填 `unspecified`，不要替他判断。\n\n# 输出\n\n只输出 JSON，不要有任何解释文字。不要输出 `fieldSources`、`revision`、\n`projectId` 之类的字段，它们由系统填写。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "suggestion": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "玩偶名称，中文"
+          },
+          "promptSummary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "对这次设计的一段中文说明"
+          },
+          "targetDimensionsMm": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "height": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "width": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "depth": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "height",
+              "width",
+              "depth"
+            ],
+            "additionalProperties": false
+          },
+          "style": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "difficulty": {
+            "enum": [
+              "unspecified",
+              "beginner",
+              "intermediate",
+              "advanced"
+            ]
+          },
+          "palette": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string",
+                  "pattern": "^#[0-9a-fA-F]{6}$"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "hex"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "targetDimensionsMm": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "y": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "z": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "additionalProperties": false
+                },
+                "mainAxis": {
+                  "enum": [
+                    "x",
+                    "y",
+                    "z",
+                    null
+                  ]
+                },
+                "startSide": {
+                  "enum": [
+                    "positive",
+                    "negative",
+                    null
+                  ]
+                },
+                "paletteId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "construction": {
+                  "enum": [
+                    "crochet",
+                    "accessory"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "quantity",
+                "targetDimensionsMm",
+                "mainAxis",
+                "startSide",
+                "paletteId",
+                "construction"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "accessories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "specification": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "quantity",
+                "specification"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "promptSummary",
+          "targetDimensionsMm",
+          "style",
+          "pose",
+          "difficulty",
+          "palette",
+          "parts",
+          "accessories"
+        ],
+        "additionalProperties": false
+      },
+      "missingInformation": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "用户没说清楚、你没有依据填写的项，用中文短语"
+      }
+    },
+    "required": [
+      "suggestion",
+      "missingInformation"
+    ],
+    "additionalProperties": false
+  }
+}

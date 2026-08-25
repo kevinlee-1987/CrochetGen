@@ -12,6 +12,7 @@ import { normalizeObjBuffer } from "./obj-import.mjs";
 import { createCreativeProjectStore } from "./creative-project-store.mjs";
 import { createCreativeProjectService } from "./creative-project-service.mjs";
 import { createFakeCreativeProvider } from "./creative-provider.mjs";
+import { creativeProviderFromEnv } from "./llm-provider.mjs";
 import { createConceptAssetStore } from "./concept-asset-store.mjs";
 import { createConceptAssetService, parseUnclearRegions } from "./concept-asset-service.mjs";
 import { createFakeConceptProvider } from "./concept-provider.mjs";
@@ -2987,8 +2988,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const port = Number.parseInt(process.env.CROCHETGEN_PORT ?? "4173", 10);
   const host = process.env.CROCHETGEN_HOST ?? "127.0.0.1";
   const dataDir = path.resolve(process.env.CROCHETGEN_DATA_DIR ?? ".tmp/web-data");
-  const server = createCrochetGenServer({ dataDir });
+  // 真 provider 的装配是异步的（要读提示词文件），且**必须在 listen 之前完成**：
+  // 一个跑起来了、要到用户点下按钮才发现没配好的服务，比起不来更糟。
+  const llmProvider = await creativeProviderFromEnv({ env: process.env });
+  const server = createCrochetGenServer({
+    dataDir,
+    ...(llmProvider ? { creativeProvider: llmProvider } : {})
+  });
   server.listen(port, host, () => {
     process.stdout.write(`CrochetGen local web app: http://${host}:${port}\n`);
+    // 明确说出现在在跟谁说话。看起来接通了其实没有，是这一层最贵的错误。
+    if (llmProvider) {
+      const { vendor, model, promptVersion } = llmProvider.describe();
+      process.stdout.write(`创意对话已接入 ${vendor} / ${model}（提示词 ${promptVersion}）\n`);
+    } else {
+      process.stdout.write("创意对话使用内置假数据：未设置 CROCHETGEN_LLM_VENDOR，不会调用任何模型。\n");
+    }
   });
 }
