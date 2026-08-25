@@ -230,6 +230,28 @@ export async function loadQuotaConfig({ env = {} } = {}) {
 }
 
 /** 启动日志用的一行字。没设上限这件事必须说出口，所以它不返回空串。 */
+/**
+ * 多租户部署**必须**配成本上限，没配就拒绝启动。
+ *
+ * 理由和「配了厂商但缺凭证就拒绝启动」完全一样：
+ * 一个跑起来了、要到账单来了才发现没设上限的服务，**比起不来更糟**。
+ * 免费给别人用就是你付账单，而用户输入能直接触发付费调用——
+ * 概念图那条链路一次请求就可能是好几笔。
+ *
+ * **单用户本机模式不强制**：那台机器上花的是你自己的钱，你知道自己在做什么；
+ * 而且门槛 7 要求不设租户环境变量时行为与改造前一致，这里多抛一个错就违反了它。
+ */
+export function assertQuotaConfigured(config, tenancyMode) {
+  if (tenancyMode !== "multi") return config;
+  if (config?.configured) return config;
+  throw new UsageQuotaError(
+    "USAGE_LIMITS_REQUIRED",
+    "多租户部署必须设置成本上限，否则用户的输入能直接把你的账单打上去。"
+    + "请设置 CROCHETGEN_USAGE_MAX_CALLS_PER_DAY（或 CROCHETGEN_USAGE_MAX_TOKENS_PER_DAY、"
+    + "CROCHETGEN_USAGE_LIMITS_PATH）之后再启动。"
+  );
+}
+
 export function describeQuotaConfig(config) {
   if (!config?.configured) {
     return "成本上限：**未设上限**（没有 CROCHETGEN_USAGE_LIMITS_PATH，也没有 CROCHETGEN_USAGE_MAX_* 环境变量），LLM 调用不受限。";

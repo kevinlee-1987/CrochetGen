@@ -39,10 +39,14 @@ function render(status) {
   notice.classList.remove("is-live", "is-fake", "is-unknown");
 
   if (status.connected === true) {
-    const provider = status.provider ?? {};
-    const version = provider.promptVersion ? `，提示词 ${provider.promptVersion}` : "";
-    notice.textContent = `创意对话已接入 ${provider.vendor} / ${provider.model}${version}。`
-      + ` ${describeQuota(status.quota)}`.trimEnd();
+    // 普通用户拿不到 provider 细节（那是部署的成本结构）。
+    // 这时**不要印出「已接入 undefined / undefined」**——
+    // 他要知道的只有「接通了」，那句话本身就够。
+    const provider = status.provider;
+    const who = provider
+      ? `${provider.vendor} / ${provider.model}${provider.promptVersion ? `，提示词 ${provider.promptVersion}` : ""}`
+      : "已配置的模型";
+    notice.textContent = `创意对话已接入 ${who}。${describeQuota(status.quota) ? ` ${describeQuota(status.quota)}` : ""}`.trimEnd();
     notice.classList.add("is-live");
   } else if (status.connected === false) {
     notice.textContent = `${status.message} ${SETUP_HINT}`;

@@ -60,7 +60,8 @@ import {
   USAGE_NOT_APPLICABLE,
   createUsageQuota,
   describeQuotaConfig,
-  loadQuotaConfig
+  loadQuotaConfig,
+  assertQuotaConfigured
 } from "./usage-quota.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -2451,7 +2452,13 @@ export function createCrochetGenServer({
     return {
       connected,
       message,
-      provider,
+      // **厂商、型号、端点只给管理员。**
+      //
+      // 它们不是秘密（apiKeyEnv 是变量名，baseUrl 是公开端点），
+      // 但那是这个部署的成本结构，内测用户没有理由知道。
+      // 「接没接通」他要知道——那句提示就是给他看的，免得他照着假数据白做一遍；
+      // 「接的是哪一家」跟他无关。
+      provider: currentIsAdmin() ? provider : null,
       concept: {
         connected: conceptConnected,
         message: conceptConnected === true
@@ -2460,7 +2467,8 @@ export function createCrochetGenServer({
             ? "概念图使用内置占位图：出来的只是配色色块，不是真的概念图。"
               + "设置 CROCHETGEN_IMAGE_MODEL 与 GOOGLE_API_KEY 后重启即可接入。"
             : "概念图接了一个自定义 provider，它说不出自己是谁——这里也就说不出。",
-        provider: conceptConnected === true
+        // 同一条规矩：概念图接的是哪一家，也只给管理员。
+        provider: conceptConnected === true && currentIsAdmin()
           ? {
             vendor: conceptDescribed.vendor,
             model: conceptDescribed.model,
@@ -2471,7 +2479,8 @@ export function createCrochetGenServer({
       quota,
       // 谁能改：多租户下只有管理员；单用户模式下这台机器只有一个人。
       canEdit: currentIsAdmin(),
-      config: {
+      // 配置来源、可选厂商清单、谁改的——都是管理视图，普通用户不给。
+      config: currentIsAdmin() ? {
         source: stored === null ? "env" : "stored",
         storedProblem,
         updatedAt: stored?.updatedAt ?? null,
@@ -2480,7 +2489,7 @@ export function createCrochetGenServer({
         vendors: Object.entries(LLM_VENDORS).map(([id, entry]) => ({ id, label: entry.label })),
         // **凭证不在这里，也不能在这里改。** 说清楚它该去哪就够了。
         credentialHint: "凭证只从环境变量读，界面上填不了也改不了。"
-      }
+      } : null
     };
   };
 
@@ -4285,6 +4294,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const tenancyMode = resolveOwnershipMode(process.env);
   // 上限配置读不出来也在这里抛：一个「以为限了其实没限」的服务比拒绝启动贵得多。
   const quotaConfig = await loadQuotaConfig({ env: process.env });
+  // 多租户就是「给别人用」，那时账单是你的。没配上限直接不让启动。
+  assertQuotaConfigured(quotaConfig, tenancyMode);
   // 口令读完就从环境里抹掉，**两种模式都抹**。以前这行只在多租户分支里跑，
   // 于是单用户模式下有人设了它，它就一直躺在 process.env 里，被每一个
   // 子进程原样继承。单用户模式用不到它，那更没有理由留着它。

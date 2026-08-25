@@ -324,3 +324,75 @@ test("概念图接了真的就说得出是哪一家、哪个型号", async () =>
     assert.equal(result.text.includes("AIza-not-real"), false);
   });
 });
+
+// ---- 普通用户不该看到部署细节 ----
+
+test("**普通用户看不到厂商与型号**——那是部署的成本结构，不是他该知道的", async () => {
+  const { createAuth } = await import("../src/auth.mjs");
+  await withServer({
+    generationEnv: { ...MULTI, DEEPSEEK_API_KEY: "sk-x" }
+  }, async ({ baseUrl, dataDir }) => {
+    const auth = createAuth({ dataDir });
+    await auth.createUser({ username: "root", password: PASSWORD, role: "admin" });
+    await auth.createUser({ username: "bob", password: PASSWORD });
+    const root = await login(baseUrl, "root");
+    await put(baseUrl, { vendor: "deepseek", model: "deepseek-chat" }, { cookie: root.cookie });
+
+    const bob = await login(baseUrl, "bob");
+    const seen = await readOnce(await fetch(`${baseUrl}/api/model-status`, { headers: { cookie: bob.cookie } }));
+
+    // 「接没接通」他要知道——那句提示是给他看的（别照着假数据白做一遍）。
+    assert.equal(seen.body.connected, true, seen.text);
+    assert.equal(seen.body.canEdit, false);
+    // 但**接的是哪一家、哪个型号、端点在哪**跟他无关。
+    assert.equal(seen.body.provider, null, seen.text);
+    assert.equal(seen.text.includes("deepseek"), false, "厂商名不该出现");
+    assert.equal(seen.text.includes("api.deepseek.com"), false, "端点不该出现");
+    assert.equal(seen.text.includes("DEEPSEEK_API_KEY"), false, "连环境变量名也不必给他");
+    // 用量是**他自己的**，照常给——那是他该知道的。
+    assert.ok(Object.hasOwn(seen.body, "quota"));
+  });
+});
+
+test("管理员照常看得到全部细节——收紧的是普通用户，不是把功能砍掉", async () => {
+  const { createAuth } = await import("../src/auth.mjs");
+  await withServer({
+    generationEnv: { ...MULTI, DEEPSEEK_API_KEY: "sk-x" }
+  }, async ({ baseUrl, dataDir }) => {
+    await createAuth({ dataDir }).createUser({ username: "root", password: PASSWORD, role: "admin" });
+    const root = await login(baseUrl, "root");
+    await put(baseUrl, { vendor: "deepseek", model: "deepseek-chat" }, { cookie: root.cookie });
+    const seen = await readOnce(await fetch(`${baseUrl}/api/model-status`, { headers: { cookie: root.cookie } }));
+    assert.equal(seen.body.provider.vendor, "deepseek", seen.text);
+    assert.equal(seen.body.provider.model, "deepseek-chat");
+  });
+});
+
+// ---- 多租户下必须配成本上限 ----
+
+test("**多租户模式下没配成本上限就拒绝启动**——免费给别人用就是你付账单", async () => {
+  const { assertQuotaConfigured } = await import("../src/usage-quota.mjs");
+  const error = (() => {
+    try {
+      assertQuotaConfigured({ configured: false, source: "none" }, "multi");
+      return null;
+    } catch (caught) {
+      return caught;
+    }
+  })();
+  assert.ok(error, "没配上限必须抛");
+  assert.equal(error.code, "USAGE_LIMITS_REQUIRED");
+  // 和「配了厂商但缺凭证就拒绝启动」是同一条理由：一个跑起来了、
+  // 要到账单来了才发现没限的服务，比起不来更糟。
+  assert.match(error.message, /CROCHETGEN_USAGE_/, "要说清该配哪个环境变量");
+});
+
+test("单用户本机模式不强制——那台机器上花的是你自己的钱，你知道自己在做什么", async () => {
+  const { assertQuotaConfigured } = await import("../src/usage-quota.mjs");
+  assert.doesNotThrow(() => assertQuotaConfigured({ configured: false, source: "none" }, "single"));
+});
+
+test("配了上限就放行", async () => {
+  const { assertQuotaConfigured } = await import("../src/usage-quota.mjs");
+  assert.doesNotThrow(() => assertQuotaConfigured({ configured: true, source: "env" }, "multi"));
+});
