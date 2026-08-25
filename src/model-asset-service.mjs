@@ -41,7 +41,13 @@ const STORE_STATUS_CODES = {
   INVALID_MODEL_BINARY: 422
 };
 
-const STORE_MESSAGES = {
+/**
+ * 仓储层那几个 code 的**对外**中文文案。
+ *
+ * 仓储自己抛的是英文诊断，那一份只留在服务端。导出这张表是因为仓储的错误
+ * 并不总是经过这一层，而 HTTP 出口要说出同一句话——在那边另抄一份，两处迟早会不一样。
+ */
+export const MODEL_ASSET_PUBLIC_MESSAGES = {
   INVALID_PROJECT_ID: "项目 ID 不合法。",
   INVALID_MODEL_ASSET_ID: "模型资产 ID 不合法。",
   MODEL_ASSET_NOT_FOUND: "模型资产不存在。",
@@ -62,7 +68,7 @@ function rethrowStoreError(error) {
   const statusCode = STORE_STATUS_CODES[error?.code];
   if (!statusCode) throw error;
   // 仓储层的英文诊断只留在服务端；对外一律换成不含路径的中文说明。
-  throw new ModelAssetServiceError(error.code, STORE_MESSAGES[error.code], { statusCode });
+  throw new ModelAssetServiceError(error.code, MODEL_ASSET_PUBLIC_MESSAGES[error.code], { statusCode });
 }
 
 // 用户显式指定的单位。unknown 不在其中：它是一个可以被存储的状态，

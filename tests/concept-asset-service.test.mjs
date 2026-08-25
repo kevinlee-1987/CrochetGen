@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createConceptAssetService } from "../src/concept-asset-service.mjs";
+import { USAGE_NOT_APPLICABLE } from "../src/usage-quota.mjs";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -141,8 +142,13 @@ test("厂商没报用量时才是 null，且与「一个字都没发出去」的
     conceptProvider: providerReporting({ totalTokens: 9 })
   });
   const replayed = await generate(replayService);
-  assert.equal(replayed.providerCall.calledProvider, false, "重放没发给厂商，用量是**不适用**而不是不知道");
-  assert.equal(replayed.providerCall.usage, null);
+  assert.equal(replayed.providerCall.calledProvider, false, "重放一个字都没发给厂商");
+  assert.equal(
+    replayed.providerCall.usage,
+    USAGE_NOT_APPLICABLE,
+    "重放没有厂商这回事，用量是**不适用**——用 null 表示就和「厂商没报」混成一件事了"
+  );
+  assert.notEqual(called.providerCall.usage, replayed.providerCall.usage, "两种 null 必须分得清");
 });
 
 test("厂商根本没被调用的失败不带 providerCall——不能替用户多记一笔", async () => {

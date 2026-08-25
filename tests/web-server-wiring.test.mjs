@@ -12,10 +12,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { createCrochetGenServer, describeErrorMessage } from "../src/web-server.mjs";
+import {
+  OWNERSHIP_ASSIGN_HINT,
+  OWNERSHIP_REPAIR_HINT,
+  createCrochetGenServer,
+  describeErrorMessage,
+  isSelfOwnedFailure,
+  reportUnattributedAtStartup,
+  selfOwnedMessage
+} from "../src/web-server.mjs";
 import { createAuth } from "../src/auth.mjs";
 import { loadQuotaConfig } from "../src/usage-quota.mjs";
 import { createFakeCreativeProvider } from "../src/creative-provider.mjs";
+import { createFakeConceptProvider } from "../src/concept-provider.mjs";
 import { buildGlb, sphereMesh } from "../scripts/glb-fixtures.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -118,16 +127,24 @@ async function usageLines(dataDir) {
 }
 
 /**
- * 把账本折成「实际发生的那几笔」。
+ * 把账本折成「实际发生的那几笔」，**一份产物一项**。
  *
  * 盘上是事件流（占位 / 结算 / 释放），不是一行一笔：直接按 kind 数行数，
  * 会把一条 count=N 的占位数成一笔，也会把已经还回去的占位算进账。
+ *
+ * 结算条目同样不是一条一笔：一条 count=N 的条目＝这 N 份产物共用 usage 这一份用量。
+ * 数条目个数会把它数成一笔，而计次口径是**产物份数**（各条目 count 之和），
+ * 所以这里按 count 展开。展开而不是只回一个总数，是为了让断言还能看每一笔的 usage。
  */
 async function settledCalls(dataDir, kind) {
   const calls = [];
   for (const line of await usageLines(dataDir)) {
     if (line.type === "settle") {
-      for (const call of line.calls ?? []) if (call.kind === kind) calls.push(call);
+      for (const call of line.calls ?? []) {
+        if (call.kind !== kind) continue;
+        // 盘上没有 count 的是 1.1.0 的老行，那个格式一条就是恰好一份产物。
+        for (let index = 0; index < (call.count ?? 1); index += 1) calls.push(call);
+      }
       continue;
     }
     // 没有 type 的是 1.0.0 时代写下的行，一律当作一次已经发生的调用。
@@ -147,11 +164,11 @@ async function withServer(options, run) {
   }
 }
 
-async function seedLegacyJob(dataDir, id, ownerId) {
+async function seedLegacyJob(dataDir, id, ownerId, { status = "failed" } = {}) {
   await mkdir(path.join(dataDir, "jobs", id), { recursive: true });
   await writeFile(path.join(dataDir, "jobs", id, "job.json"), `${JSON.stringify({
     id,
-    status: "failed",
+    status,
     fileName: "old.stl",
     parameters: { targetLongestMm: 50 },
     createdAt: "2026-01-01T00:00:00.000Z",
@@ -473,32 +490,35 @@ test("门槛 5：六个计费点在超限时全部拒绝，一个都不许漏", 
 });
 
 /** 两个球体、两个部件的项目：批量图解要跑起来必须走完整条前置链路。 */
+const DESIGN_PART = (id, name) => ({
+  id,
+  name,
+  quantity: 1,
+  targetDimensionsMm: { x: 50, y: 50, z: 50 },
+  mainAxis: "z",
+  startSide: "positive",
+  paletteId: "orange",
+  construction: "crochet"
+});
+
+const DESIGN_SPEC = {
+  name: "坐姿小狐狸",
+  promptSummary: "橙色坐姿小狐狸。",
+  targetDimensionsMm: { height: 220, width: 150, depth: 135 },
+  style: ["大头"],
+  pose: "坐姿",
+  difficulty: "beginner",
+  palette: [{ id: "orange", label: "主体橙", hex: "#c96832" }],
+  parts: [DESIGN_PART("body", "身体"), DESIGN_PART("head", "头部")],
+  accessories: [],
+  fieldSources: Object.fromEntries([
+    "name", "promptSummary", "targetDimensionsMm", "style", "pose",
+    "difficulty", "palette", "parts", "accessories"
+  ].map((field) => [field, "user-entered"]))
+};
+
 async function readyTwoPartProject(baseUrl) {
-  const part = (id, name) => ({
-    id,
-    name,
-    quantity: 1,
-    targetDimensionsMm: { x: 50, y: 50, z: 50 },
-    mainAxis: "z",
-    startSide: "positive",
-    paletteId: "orange",
-    construction: "crochet"
-  });
-  const spec = {
-    name: "坐姿小狐狸",
-    promptSummary: "橙色坐姿小狐狸。",
-    targetDimensionsMm: { height: 220, width: 150, depth: 135 },
-    style: ["大头"],
-    pose: "坐姿",
-    difficulty: "beginner",
-    palette: [{ id: "orange", label: "主体橙", hex: "#c96832" }],
-    parts: [part("body", "身体"), part("head", "头部")],
-    accessories: [],
-    fieldSources: Object.fromEntries([
-      "name", "promptSummary", "targetDimensionsMm", "style", "pose",
-      "difficulty", "palette", "parts", "accessories"
-    ].map((field) => [field, "user-entered"]))
-  };
+  const spec = DESIGN_SPEC;
   const created = await json(`${baseUrl}/api/creative-projects`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1064,5 +1084,431 @@ test("W8：部件轮廓建模按该修订下的部件数占——一次请求 N 
 
   const allowed = await run(2);
   assert.equal(allowed.status, 201, allowed.text);
-  assert.equal(allowed.settled, 2, "两个部件建了两份模型，账上就该有两笔");
+  assert.equal(allowed.settled, 2, "两个部件建了两份网格（装在同一份 GLB 里），账上就该有两笔");
+});
+
+// --------------------------------------------- F 第四轮：说假话的三处、两种 null、口径与接线
+
+const SHAPE_OF = (partId) => ({
+  partId,
+  mainAxis: "z",
+  lengthMm: 50,
+  crossSection: { x: 1, y: 1 },
+  profile: [
+    { t: 0.0, radiusMm: 0.0 },
+    { t: 0.25, radiusMm: 17.68 },
+    { t: 0.5, radiusMm: 25.0 },
+    { t: 0.75, radiusMm: 17.68 },
+    { t: 1.0, radiusMm: 0.0 }
+  ],
+  caps: { start: "closed", end: "closed" },
+  source: "user-entered"
+});
+
+/** 把这一段里发出的 process warning 收下来：路由级 500 的服务端痕迹就走这条路。 */
+async function withWarnings(run) {
+  const warnings = [];
+  const collect = (warning) => warnings.push(String(warning?.message ?? warning));
+  process.on("warning", collect);
+  try {
+    await run(warnings);
+  } finally {
+    process.off("warning", collect);
+  }
+}
+
+test("W1：仓储层抛的英文诊断不许发给用户——同一个 code 对外只说那句中文", () => {
+  // 服务层与仓储层抛的是同一个 code、两句不同的话。对外那一句只能由这份名单说了算，
+  // 否则「今天恰好都经过服务层」这件事一变，用户就会收到一句英文。
+  assert.equal(
+    selfOwnedMessage({
+      code: "MODEL_ASSET_CORRUPTED",
+      message: "model asset metadata is not valid JSON"
+    }),
+    "模型资产数据已损坏。"
+  );
+  assert.equal(
+    selfOwnedMessage({
+      code: "CONCEPT_ASSET_CORRUPTED",
+      message: "concept asset metadata is not valid JSON"
+    }),
+    "概念图数据已损坏。"
+  );
+  // 名单里写 null 的那些是「说它自己那句」：那几个 code 全仓只有一处抛，写的就是中文。
+  assert.equal(
+    selfOwnedMessage({ code: "CREATIVE_PROJECT_CORRUPT", message: "创意项目的元数据不是有效的 JSON。" }),
+    "创意项目的元数据不是有效的 JSON。"
+  );
+});
+
+test("W1：「概念图已生成但保存失败」这条必须到得了调用方，否则那个修复对外等于没做", () => {
+  assert.equal(isSelfOwnedFailure({ code: "CONCEPT_ASSET_PERSIST_FAILED" }), true);
+  assert.equal(
+    selfOwnedMessage({ code: "CONCEPT_ASSET_PERSIST_FAILED", message: "概念图已生成但保存失败。" }),
+    "概念图已生成但保存失败。"
+  );
+});
+
+test("W1：存储目录被布置坏了不算「你的数据坏了」，不进名单", () => {
+  // 这三个说的是这台机器上的目录被布置坏了——那正是「服务器出问题了」本身，
+  // 用户拿着它一件事也做不了；而且同一组 code 在 auth-store 里说的是另一个子系统。
+  for (const code of ["SYMLINK_NOT_ALLOWED", "PATH_OUTSIDE_STORE", "INVALID_STORE_DIRECTORY"]) {
+    assert.equal(isSelfOwnedFailure({ code }), false, `${code} 不该被当成用户的数据问题`);
+  }
+});
+
+test("W1：模型资产坏了说的是「模型资产数据已损坏」——绕过服务层的那条路也一样", async () => {
+  await withServer({ spawnGeneration: createInstantChild }, async ({ baseUrl, dataDir }) => {
+    const { base } = await readyTwoPartProject(baseUrl);
+    const projectId = base.slice(base.lastIndexOf("/") + 1);
+    const assetsDir = path.join(dataDir, "creative-projects", projectId, "model-assets");
+    const metadata = (await readdir(assetsDir)).filter((name) => name.endsWith(".json"));
+    assert.ok(metadata.length > 0, "夹具里应该已经有一份模型资产");
+    for (const name of metadata) await writeFile(path.join(assetsDir, name), "{坏掉的 JSON", "utf8");
+
+    // 经服务层这一条：model-asset-service 把它翻成中文。
+    const viaService = await json(`${base}/model-assets`, { method: "GET" });
+    assert.equal(viaService.status, 500, viaService.text);
+    assert.equal(viaService.body.code, "MODEL_ASSET_CORRUPTED", viaService.text);
+    assert.equal(viaService.body.message, "模型资产数据已损坏。", viaService.text);
+
+    // 绕过服务层这一条：submitPatternBatch 直接调 modelAssetStore.listAssets，
+    // 仓储抛的是英文诊断。对外必须是同一句中文，不能变成英文，也不能变成那句固定的 500。
+    const viaStore = await json(`${base}/part-tasks/patterns`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ stitchesPer10cm: 20, roundsPer10cm: 22 })
+    });
+    assert.equal(viaStore.status, 500, viaStore.text);
+    assert.equal(viaStore.body.code, "MODEL_ASSET_CORRUPTED", viaStore.text);
+    assert.equal(viaStore.body.message, "模型资产数据已损坏。", viaStore.text);
+    assert.equal(viaStore.text.includes(dataDir), false, "对外的文案里不能带 dataDir");
+  });
+});
+
+test("W2：单用户模式跑一遍任务列表，不会把多租户时期写下的归属抹平", async () => {
+  // 保护来自 legacy-store 的 writeJobRecord：它在写之前现读盘上那一份，
+  // 不采信调用方带来的归属戳。web-server 这一侧不再另拼一份「盘上那份」的副本，
+  // 那段代码从来没有改变过结果。这条测试守的是**结果**：归属还在。
+  await withServer({}, async ({ baseUrl, dataDir }) => {
+    const owned = "66666666-6666-4666-8666-666666666666";
+    const ownerId = "9f0d3d4a-1111-4000-8000-000000000000";
+    // 状态写成 queued：服务起来后第一次读到它就会把它改成 failed 并**回写盘上**。
+    // 回写才是归属可能被抹掉的那一瞬；拿一条不会被回写的记录来测，
+    // 测的就只是「没人写它」，守不住任何东西。
+    await seedLegacyJob(dataDir, owned, ownerId, { status: "queued" });
+
+    const listed = await json(`${baseUrl}/api/jobs`);
+    assert.equal(listed.status, 200, listed.text);
+    assert.ok(listed.body.items.some((job) => job.id === owned), listed.text);
+
+    const record = JSON.parse(await readFile(path.join(dataDir, "jobs", owned, "job.json"), "utf8"));
+    assert.equal(record.status, "failed", "这条记录应该真的被回写过一次");
+    assert.equal(record.ownerId, ownerId, "单用户模式写一遍就把多租户写下的归属抹掉了");
+    // 归属只进盘，不进对外的任务形状。
+    assert.equal(Object.hasOwn(listed.body.items.find((job) => job.id === owned), "ownerId"), false);
+  });
+});
+
+test("W3：读不出来的记录给的下一步是「先去修数据」，不是那条跑不通的指派提示", async () => {
+  const lines = [];
+  await withServer({ log: (line) => lines.push(line) }, async ({ baseUrl, dataDir }) => {
+    await mkdir(path.join(dataDir, "trial-profiles"), { recursive: true });
+    await writeFile(
+      path.join(dataDir, "trial-profiles", "77777777-7777-4777-8777-777777777777.json"),
+      "{不是 JSON",
+      "utf8"
+    );
+    const listed = await json(`${baseUrl}/api/trial-profiles`);
+    assert.equal(listed.status, 200, listed.text);
+  });
+  const joined = lines.join("\n");
+  assert.match(joined, /LEGACY_RECORD_CORRUPT/, joined);
+  assert.ok(joined.includes(OWNERSHIP_REPAIR_HINT), `坏记录要说「先去修数据」：${joined}`);
+  assert.equal(
+    joined.includes(OWNERSHIP_ASSIGN_HINT),
+    false,
+    `坏记录不该附指派提示——assign-owner 自己就拒绝指派它们：${joined}`
+  );
+});
+
+test("W4：一条称重坏了，那个项目指名进 excluded，报告不再假装它是零", async () => {
+  await withServer({}, async ({ baseUrl, dataDir }) => {
+    const created = await json(`${baseUrl}/api/creative-projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "读不出来的项目" })
+    });
+    assert.equal(created.status, 201, created.text);
+    const weighings = path.join(dataDir, "creative-projects", created.body.id, "trial-weighings");
+    await mkdir(weighings, { recursive: true });
+    await writeFile(path.join(weighings, "000001.json"), "{坏掉的称重", "utf8");
+
+    const report = await json(`${baseUrl}/api/trial-report`);
+    assert.equal(report.status, 200, report.text);
+    // 报告仍然回一个 projectCount，但「有一条根本读不出来」必须跟着一起说出口：
+    // 不说的话，这份报告和「盘上真的一个项目都没有」逐字节相同。
+    assert.deepEqual(
+      report.body.cohort.excluded,
+      [{
+        projectId: created.body.id,
+        code: "TRIAL_WEIGHING_CORRUPT",
+        message: "这个项目的试钩记录读不出来，没有算进首批统计。"
+      }],
+      report.text
+    );
+  });
+});
+
+test("W5：启动清点四类都点——只有 Phase 0 老数据的部署也必须被告知", async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "crochetgen-census-"));
+  const legacyJobId = "88888888-8888-4888-8888-888888888888";
+  await seedLegacyJob(dataDir, legacyJobId, null);
+  await mkdir(path.join(dataDir, "trial-profiles"), { recursive: true });
+  await writeFile(
+    path.join(dataDir, "trial-profiles", "99999999-9999-4999-8999-999999999999.json"),
+    "{读不出来的档案",
+    "utf8"
+  );
+
+  const written = [];
+  await reportUnattributedAtStartup({ dataDir, stderr: { write: (line) => written.push(line) } });
+  const joined = written.join("");
+  assert.match(joined, new RegExp(`jobs 记录 ${legacyJobId} 未列出：OWNER_MISSING`), joined);
+  assert.match(joined, /trial-profiles 记录 99999999-9999-4999-8999-999999999999 未列出：LEGACY_RECORD_CORRUPT/, joined);
+  assert.ok(joined.includes(OWNERSHIP_ASSIGN_HINT), joined);
+  assert.ok(joined.includes(OWNERSHIP_REPAIR_HINT), joined);
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+test("W6：候选线材少一条时，单用户模式在响应体里指名说出来，不只写服务端日志", async () => {
+  await withServer({ spawnGeneration: createInstantChild }, async ({ baseUrl, dataDir }) => {
+    const { base } = await readyTwoPartProject(baseUrl);
+    await mkdir(path.join(dataDir, "trial-profiles"), { recursive: true });
+    await writeFile(
+      path.join(dataDir, "trial-profiles", "12121212-1212-4121-8121-121212121212.json"),
+      "{坏掉的档案",
+      "utf8"
+    );
+    const derived = await json(`${base}/palette`, { method: "POST" });
+    assert.equal(derived.status, 201, derived.text);
+
+    const candidates = await json(`${base}/palette/candidates`);
+    assert.equal(candidates.status, 200, candidates.text);
+    assert.deepEqual(
+      candidates.body.diagnostics.map((entry) => [entry.scope, entry.id, entry.code]),
+      [["trial-profiles", "12121212-1212-4121-8121-121212121212", "LEGACY_RECORD_CORRUPT"]],
+      candidates.text
+    );
+  });
+});
+
+test("W11：落到 500 的创意路由必须在服务端留下痕迹，requestId 对得上", async () => {
+  await withWarnings(async (warnings) => {
+    await withServer({}, async ({ baseUrl, dataDir }) => {
+      const created = await json(`${baseUrl}/api/creative-projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "会坏掉的项目" })
+      });
+      await writeFile(
+        path.join(dataDir, "creative-projects", created.body.id, "project.json"),
+        "{坏掉的项目",
+        "utf8"
+      );
+      const broken = await json(`${baseUrl}/api/creative-projects/${created.body.id}`);
+      assert.equal(broken.status, 500, broken.text);
+      // 固定文案那条取舍成立的前提是「运维还能从日志里查到」。绝大多数创意路由
+      // 走不到最外层的 catch-all，不在这里写就等于那个 requestId 对不上任何东西。
+      assert.ok(
+        warnings.some((line) => line.includes(broken.body.requestId)),
+        `服务端一条痕迹都没有：${JSON.stringify(warnings)}`
+      );
+    });
+  });
+});
+
+test("W12：一条没指派的老记录不会让每次刷新都多扫一遍全站", async () => {
+  const lines = [];
+  await withServer({
+    generationEnv: MULTI_ENV,
+    log: (line) => lines.push(line)
+  }, async ({ baseUrl, dataDir }) => {
+    const auth = createAuth({ dataDir });
+    await auth.createUser({ username: "alice", password: PASSWORD });
+    const alice = await login(baseUrl, "alice");
+    await seedLegacyCreativeProject(dataDir, "13131313-1313-4131-8131-131313131313");
+
+    for (let index = 0; index < 3; index += 1) {
+      const listed = await json(`${baseUrl}/api/creative-projects`, { headers: alice.headers });
+      assert.equal(listed.status, 200, listed.text);
+    }
+  });
+  const named = lines.filter((line) => line.includes("13131313-1313-4131-8131-131313131313"));
+  assert.equal(named.length, 1, `三次刷新扫了 ${named.length} 遍全站：${lines.join("\n")}`);
+});
+
+test("W14：按上界占额度被拒时，文案要说清那是上界，不然看起来就是我们算错了", async () => {
+  const quotaConfig = await loadQuotaConfig({ env: { CROCHETGEN_USAGE_MAX_CALLS_PER_DAY: "1" } });
+  await withServer({ quotaConfig, spawnGeneration: createInstantChild }, async ({ baseUrl }) => {
+    const { base } = await readyTwoPartProject(baseUrl);
+    const refused = await json(`${base}/part-tasks/patterns`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ stitchesPer10cm: 20, roundsPer10cm: 22 })
+    });
+    assert.equal(refused.status, 429, refused.text);
+    assert.equal(refused.body.code, "USAGE_CALL_LIMIT_REACHED", refused.text);
+    assert.match(refused.body.message, /上界/, refused.text);
+    assert.match(refused.body.message, /多占的会在提交完成后当场还回/, refused.text);
+  });
+});
+
+test("接线：会话存不下来时答的是 503，不是「用户名或口令不正确」——口令明明是对的", async () => {
+  const lines = [];
+  await withServer({ generationEnv: MULTI_ENV, log: (line) => lines.push(line) }, async ({ baseUrl, dataDir }) => {
+    const auth = createAuth({ dataDir });
+    await auth.createUser({ username: "alice", password: PASSWORD });
+    // sessions 这个目录被一个同名文件顶了：写会话必然失败，而口令是对的。
+    await writeFile(path.join(dataDir, "auth", "sessions"), "不是目录", "utf8");
+
+    const attempt = await raw(`${baseUrl}/api/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "alice", password: PASSWORD })
+    });
+    assert.equal(attempt.status, 503, attempt.text);
+    const body = JSON.parse(attempt.text);
+    assert.equal(body.code, "SESSION_PERSIST_FAILED", attempt.text);
+    assert.match(body.message, /无法保存登录状态/, attempt.text);
+    // 「什么时候会好」这里不知道，不许编一个时刻让人照着排期。
+    assert.equal(attempt.retryAfter, null, "不该发 Retry-After");
+    assert.equal(attempt.text.includes(dataDir), false, "对外的文案里不能带 dataDir");
+
+    // 服务端这一半：运维要能分得清「目录被同名文件顶了」（EEXIST，永远不会好）
+    // 与「备份工具占着」（EBUSY，一会儿就好）——这两者的处置完全不同。
+    // 这里原来打的是包装层自己的 code（AUTH_RECORD_UNWRITABLE），
+    // 跟 reason 说的是同一件事，一点新信息都没有，而注释与文档都在承诺这里有 errno。
+    const line = lines.find((entry) => entry.includes("会话写不进去"));
+    assert.ok(line, `日志里要有这一条，实际：${lines.join(" | ")}`);
+    assert.match(line, /reason=SESSION_RECORD_UNWRITABLE/, line);
+    assert.match(line, /errno=E[A-Z0-9]+/, `errno= 后面要是真的 errno，实际：${line}`);
+    assert.equal(line.includes("AUTH_RECORD_UNWRITABLE"), false, "打的是包装层的 code，不是 errno");
+    assert.equal(line.includes(dataDir), false, "日志里也不能带 dataDir");
+  });
+});
+
+test("接线：概念图一次调用出 N 张共用一份用量，账上是一条 count=N 的条目且用量已知", async () => {
+  const quotaConfig = await loadQuotaConfig({
+    env: {
+      CROCHETGEN_USAGE_MAX_TOKENS_PER_DAY: "1000",
+      CROCHETGEN_USAGE_ON_UNKNOWN_USAGE: "deny"
+    }
+  });
+  const fake = createFakeConceptProvider();
+  const conceptProvider = {
+    async generateConcepts(input) {
+      const result = await fake.generateConcepts(input);
+      return { ...result, usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 } };
+    }
+  };
+  await withServer({ quotaConfig, conceptProvider }, async ({ baseUrl, dataDir }) => {
+    const project = await json(`${baseUrl}/api/creative-projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "小熊" })
+    });
+    const base = `${baseUrl}/api/creative-projects/${project.body.id}`;
+    const draft = await json(`${base}/design-spec`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ baseRevision: null, designSpec: DESIGN_SPEC })
+    });
+    assert.equal(draft.status, 201, draft.text);
+    await fetch(`${base}/design-revisions/${draft.body.revision}/confirm`, { method: "POST" });
+
+    const first = await json(`${base}/concept-assets/generate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "c1", roles: ["primary", "back"] })
+    });
+    assert.equal(first.status, 201, first.text);
+
+    // 账上是**一条** count=2 的条目：这两张共用厂商报的这一份用量。
+    const entries = (await usageLines(dataDir))
+      .filter((line) => line.type === "settle")
+      .flatMap((line) => line.calls ?? [])
+      .filter((call) => call.kind === "concept-image");
+    assert.equal(entries.length, 1, JSON.stringify(entries));
+    assert.equal(entries[0].count, 2, JSON.stringify(entries));
+    assert.equal(entries[0].usage.totalTokens, 30, JSON.stringify(entries));
+    // 计次仍然按产物份数：两张图就是两笔。
+    assert.equal((await settledCalls(dataDir, "concept-image")).length, 2);
+
+    // 这两笔的用量是**已知**的，所以 onUnknownUsage=deny 不该把下一次挡下来。
+    // 旧写法把第二笔记成 null＝不知道，当天就退成下界，同一个 owner 后面全被拒。
+    const second = await json(`${base}/concept-assets/generate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId: "c2", roles: ["primary", "back"] })
+    });
+    assert.equal(second.status, 201, second.text);
+  });
+});
+
+test("接线：本机建模的用量是「不适用」，不是「不知道」——两种 null 必须分得清", async () => {
+  const quotaConfig = await loadQuotaConfig({
+    env: {
+      CROCHETGEN_USAGE_MAX_TOKENS_PER_DAY: "1000",
+      CROCHETGEN_USAGE_ON_UNKNOWN_USAGE: "deny"
+    }
+  });
+  await withServer({
+    quotaConfig,
+    spawnGeneration: createInstantChild
+  }, async ({ baseUrl, dataDir }) => {
+    const { base } = await readyTwoPartProject(baseUrl);
+    const saved = await json(`${base}/part-shapes`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ shapes: [SHAPE_OF("body"), SHAPE_OF("head")] })
+    });
+    assert.equal(saved.status, 201, saved.text);
+    const generated = await json(`${base}/part-shapes/${saved.body.shapes.revision}/model`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}"
+    });
+    assert.equal(generated.status, 201, generated.text);
+
+    const entries = (await usageLines(dataDir))
+      .filter((line) => line.type === "settle")
+      .flatMap((line) => line.calls ?? [])
+      .filter((call) => call.kind === "part-shape-model");
+    assert.equal(entries.length, 1, JSON.stringify(entries));
+    assert.equal(entries[0].count, 2, JSON.stringify(entries));
+    // 这条链路上没有厂商，「token 用量」这件事**不适用**——不是「厂商没报，不知道」。
+    assert.equal(entries[0].usage, "not-applicable", JSON.stringify(entries));
+
+    // 所以 onUnknownUsage=deny 不该因为它把当天判成下界，把后面的调用全挡下来。
+    const batch = await json(`${base}/part-tasks/patterns`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ stitchesPer10cm: 20, roundsPer10cm: 22 })
+    });
+    assert.notEqual(batch.status, 429, batch.text);
+  });
+});
+
+test("接线：登录页只在 401 时说「你填的不对」，503 不能把输入框标成错的", async () => {
+  const source = await readFile(path.join(projectRoot, "web", "login.js"), "utf8");
+  // 服务端现在会回两种 503（登录服务繁忙、会话存不下），那两种里口令都是对的。
+  // 无条件给输入框标 aria-invalid 等于对屏幕阅读器说「你填错了」，
+  // 而他改多少遍都不会好。兜底文案同理：只有 401 能说「口令不正确」。
+  assert.match(source, /blameInput: response\.status === 401/, "aria-invalid 必须按状态码分开判");
+  assert.match(
+    source,
+    /response\.status === 401\s*\n?\s*\? "用户名或口令不正确。"/,
+    "服务端没给 JSON 时的兜底文案也得看状态码"
+  );
 });

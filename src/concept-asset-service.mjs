@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { CONCEPT_ROLES, MAX_UNCLEAR_REGIONS, MAX_UNCLEAR_REGION_LENGTH } from "./concept-asset.mjs";
 import { conceptAssetInvalidation } from "./invalidation.mjs";
 import { requestConceptImages } from "./concept-provider.mjs";
+import { USAGE_NOT_APPLICABLE } from "./usage-quota.mjs";
 
 export class ConceptAssetServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -27,22 +28,38 @@ const STORE_STATUS_CODES = {
   CONCEPT_GENERATION_NOT_FOUND: 404
 };
 
+/**
+ * 仓储层那几个 code 的**对外**中文文案。
+ *
+ * 仓储自己抛的是英文诊断（"concept asset metadata is not valid JSON"），那一份只留在服务端。
+ * 这张表导出去，是因为 HTTP 出口也要说出「概念图数据已损坏」这句话，
+ * 而在那边另抄一句，两处迟早会写得不一样。
+ *
+ * 早先这里写的理由是「part-plan-service 直接调 conceptStore.listAssets，
+ * 抛出来的 CONCEPT_ASSET_CORRUPTED 会一路走到 HTTP 出口」——**那句是假的**：
+ * store 的 listAssets 把读坏的那几条收进 diagnostics，一个都不抛。
+ * 真正存在这种逃逸的是 part-task-service.submitPatternBatch 直调
+ * modelAssetStore.listAssets（无 catch），那是模型资产那一侧的事。
+ * 概念图这几个码今天只经服务层出去，但导出这份文案不建立在
+ * 「今天没有别的调用方」这件事上——那不是个能长期成立的前提。
+ */
+export const CONCEPT_ASSET_PUBLIC_MESSAGES = {
+  UNSUPPORTED_IMAGE_TYPE: "概念图必须是 PNG、JPEG 或 WebP 图片。",
+  CONCEPT_ASSET_TOO_LARGE: "概念图超过允许的大小。",
+  TOO_MANY_CONCEPT_ASSETS: "该设计修订下的概念图数量已达上限。",
+  CONCEPT_ASSET_NOT_FOUND: "概念图不存在。",
+  CONCEPT_ASSET_ALREADY_EXISTS: "概念图已存在。",
+  CONCEPT_ASSET_CORRUPTED: "概念图数据已损坏。",
+  INVALID_PROJECT_ID: "项目 ID 不合法。",
+  INVALID_CONCEPT_ASSET_ID: "概念图 ID 不合法。",
+  CONCEPT_GENERATION_ALREADY_EXISTS: "同一请求正在处理中，请稍候。",
+  CONCEPT_GENERATION_NOT_FOUND: "生成记录不存在。"
+};
+
 function rethrowStoreError(error) {
   const statusCode = STORE_STATUS_CODES[error?.code];
   if (!statusCode) throw error;
-  const messages = {
-    UNSUPPORTED_IMAGE_TYPE: "概念图必须是 PNG、JPEG 或 WebP 图片。",
-    CONCEPT_ASSET_TOO_LARGE: "概念图超过允许的大小。",
-    TOO_MANY_CONCEPT_ASSETS: "该设计修订下的概念图数量已达上限。",
-    CONCEPT_ASSET_NOT_FOUND: "概念图不存在。",
-    CONCEPT_ASSET_ALREADY_EXISTS: "概念图已存在。",
-    CONCEPT_ASSET_CORRUPTED: "概念图数据已损坏。",
-    INVALID_PROJECT_ID: "项目 ID 不合法。",
-    INVALID_CONCEPT_ASSET_ID: "概念图 ID 不合法。",
-    CONCEPT_GENERATION_ALREADY_EXISTS: "同一请求正在处理中，请稍候。",
-    CONCEPT_GENERATION_NOT_FOUND: "生成记录不存在。"
-  };
-  throw new ConceptAssetServiceError(error.code, messages[error.code], { statusCode });
+  throw new ConceptAssetServiceError(error.code, CONCEPT_ASSET_PUBLIC_MESSAGES[error.code], { statusCode });
 }
 
 /**
@@ -207,8 +224,13 @@ export function createConceptAssetService({
       if (previous?.status === "completed") {
         const items = [];
         for (const assetId of previous.assetIds) items.push(await store.readAsset(projectId, assetId));
-        // 重放：这一次一个字都没发给厂商，所以不是「用量不知道」，是**不适用**。
-        return { requestId, images: items, providerCall: { calledProvider: false, usage: null } };
+        // 重放：这一次一个字都没发给厂商，所以不是「用量不知道」，是**不适用**——
+        // 账本里这两件事有各自的写法，这里就照实说哪一种，不拿 null 兼着表示。
+        return {
+          requestId,
+          images: items,
+          providerCall: { calledProvider: false, usage: USAGE_NOT_APPLICABLE }
+        };
       }
       if (previous?.status === "failed") {
         throw new ConceptAssetServiceError(previous.error.code, previous.error.message, {
@@ -281,6 +303,10 @@ export function createConceptAssetService({
       // 记不记这笔账却与它们无关。
       // usage 是厂商自己报的那一份（concept-provider 的 resultFields 里有 usage，
       // 并且原样透传回来）；厂商没报才是 null＝不知道，绝不拿 0 去填。
+      //
+      // 一次调用出几张图，这份用量就是**这几张一共**用了多少，不是每张各用了这么多。
+      // 所以调用方要按「共用一份用量」的写法记账（账本里那种 count=N 的条目），
+      // 既不复制 N 份也不除以 N——两种都是往账上添厂商没说过的数。
       const providerCall = { calledProvider: true, usage: result.usage ?? null };
       try {
         const created = [];

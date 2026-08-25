@@ -216,7 +216,12 @@ export function createProjectPaletteService({
         (await store.readProject(projectId)).confirmedDesignRevision
       );
       const labelById = new Map((design.palette ?? []).map((entry) => [entry.id, entry.label]));
-      const profiles = (await listMaterialProfiles()).items ?? [];
+      // 这一次列档案同样会跳过判不出归属、读不出来的那几条。
+      // 跳过了几条必须跟着候选一起交出去：否则候选线材少一条，
+      // 正在挑线的人看到的和「本来就没有那一条」一模一样。
+      // 说不说得出口由 web 层按模式定（五处列表同一个口径，它自己就是第五处），这里只负责不把它弄丢。
+      const listedProfiles = await listMaterialProfiles();
+      const profiles = listedProfiles.items ?? [];
 
       const items = palette.entries.map((entry) => {
         const candidates = suggestMaterialCandidates(
@@ -239,7 +244,7 @@ export function createProjectPaletteService({
             : "没有名称对得上的材料档案。颜色只能由你确认——系统不按色值猜，材料档案记的是色号不是色值。"
         };
       });
-      return { items, total: items.length };
+      return { items, total: items.length, diagnostics: listedProfiles.diagnostics ?? [] };
     }
   };
 }

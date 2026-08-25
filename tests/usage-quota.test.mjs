@@ -1,8 +1,11 @@
 // 成本上限（门槛 5）的可执行版本。
 //
-// 这一组测试守的不是「限流能不能跑通」，是四条更难守的规矩：
-// 上限必须是配置、拒绝必须说清何时恢复、累计值必须读时推导、
-// 以及「厂商没告诉我们用了多少」和「这次用量是 0」必须分得清。
+// 这一组测试守的不是「限流能不能跑通」，是几条更难守的规矩：
+// 上限必须是配置（占位窗口也是）、拒绝必须说清何时恢复、累计值必须读时推导、
+// 「厂商没告诉我们用了多少」和「这次用量是 0」必须分得清、
+// 「不适用」和「不知道」也必须分得清、
+// 一次调用出 N 份产物时那一份总用量既不复制 N 份也不除以 N，
+// 以及一个占位只能有一条终结记录——重复结算宁可吵出来也不许静默多记一笔。
 
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
@@ -13,6 +16,8 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
+  USAGE_NOT_APPLICABLE,
+  USAGE_SCHEMA_VERSION,
   UsageQuotaError,
   createUsageQuota,
   describeQuotaConfig,
@@ -446,7 +451,7 @@ test("跨日界的一次调用算在**占位那天**，不会在昨天留下一�
   assert.equal(today.calls.used, 0);
 });
 
-test("**count 大于 1 且 usage 非 null 直接抛**——一份用量摊到 N 笔账上就是编数字", async () => {
+test("**count 大于 1 且 usage 非 null 直接抛**——说不清是各用这么多还是一共这么多，猜哪边都是编数字", async () => {
   const config = await configOf({ maxCallsPerDay: 9 });
   const dataDir = await temporaryDataDir();
   const quota = createUsageQuota({ dataDir, config });
@@ -455,7 +460,10 @@ test("**count 大于 1 且 usage 非 null 直接抛**——一份用量摊到 N 
 
   await assert.rejects(
     () => quota.settle(decision.reservation, { at: moment, count: 3, usage: { totalTokens: 90 } }),
-    (error) => error.code === "USAGE_ENTRY_INVALID" && /摊/.test(error.message)
+    // 报错要把「共用一份该怎么写」直接给出来，不然调用方只会退回去自己摊。
+    (error) => error.code === "USAGE_ENTRY_INVALID"
+      && /编数字/.test(error.message)
+      && /count: 3/.test(error.message)
   );
   // 逐条报就没问题：那不是摊派，是各报各的。
   await quota.settle(decision.reservation, {
@@ -585,3 +593,282 @@ test("结算记录找不到对应的占位也算账本坏了，不静默当成�
   );
 });
 
+
+// ---------------------------------------------------------------- M3：一次调用出 N 份产物
+
+/** 直接读盘上那一天的原始行。账本形状本身就是被守的东西，不能只看推导结果。 */
+const ledgerLines = async (dataDir, ownerId, day) => {
+  const file = path.join(
+    dataDir, "usage", createHash("sha256").update(ownerId).digest("hex"), `${day}.jsonl`
+  );
+  const text = await readFile(file, "utf8");
+  return { text, entries: text.trim().split("\n").map((line) => JSON.parse(line)) };
+};
+
+test("**一次调用出 N 份产物、厂商只报一份总用量**：总量精确，且这 N 笔不退化成「不知道」", async () => {
+  const config = await configOf({ maxCallsPerDay: 9, maxTokensPerDay: 9000, onUnknownUsage: "deny" });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "concept-image", count: 3 });
+  await quota.settle(decision.reservation, {
+    at: moment,
+    calls: [{ count: 3, usage: { totalTokens: 900 } }]
+  });
+
+  const summary = await quota.summary({ ownerId: "alice", at: moment });
+  assert.equal(summary.calls.used, 3, "三份产物仍然是三笔，计费口径不变");
+  assert.equal(summary.tokens.known, 900, "一份用量只算一次，总量仍然精确");
+  assert.equal(summary.tokens.unknownCalls, 0, "「这三笔一共用了多少」是知道的，不许退成不知道");
+  assert.equal(summary.tokens.certainty, "exact");
+  // 这正是修之前的洞：deny 部署里，一次多图生成会把同一个 owner 后面的调用全挡掉。
+  const next = await quota.reserve({ ownerId: "alice", at: moment, kind: "concept-image", count: 1 });
+  assert.equal(next.allowed, true, "共用用量是已知的，不该触发 USAGE_UNKNOWN_BLOCKED");
+});
+
+test("共用的那份用量在账上只有一份——绝不除以 N 摊到每笔上", async () => {
+  const config = await configOf({ maxCallsPerDay: 9 });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "concept-image", count: 3 });
+  await quota.settle(decision.reservation, { at: moment, calls: [{ count: 3, usage: { totalTokens: 900 } }] });
+
+  const { text, entries } = await ledgerLines(dataDir, "alice", "2026-08-25");
+  const settled = entries.find((entry) => entry.type === "settle");
+  assert.equal(settled.calls.length, 1, "三份产物共用一份用量，就是一条 count=3 的记录");
+  assert.equal(settled.calls[0].count, 3);
+  assert.equal(settled.calls[0].usage.totalTokens, 900);
+  assert.equal(text.includes("300"), false, "900÷3 这种数字是编出来的，账上不许出现");
+});
+
+test("共用条目的 count 同样受占位约束——三笔占位记不下四份产物", async () => {
+  const config = await configOf({ maxCallsPerDay: 9 });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "concept-image", count: 3 });
+  await assert.rejects(
+    () => quota.settle(decision.reservation, { at: moment, calls: [{ count: 4, usage: null }] }),
+    (error) => error.code === "USAGE_ENTRY_INVALID"
+  );
+  assert.equal(
+    (await quota.summary({ ownerId: "alice", at: moment })).calls.pending,
+    3,
+    "被拒的结算一个字都不该落盘"
+  );
+});
+
+test("条目的 count 必须是至少为 1 的整数——半笔账、零笔账都不是账", async () => {
+  const config = await configOf({ maxCallsPerDay: 9 });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "x", count: 3 });
+  for (const bad of [0, -1, 1.5, "3"]) {
+    await assert.rejects(
+      () => quota.settle(decision.reservation, { at: moment, calls: [{ count: bad, usage: null }] }),
+      (error) => error.code === "USAGE_ENTRY_INVALID",
+      `count=${JSON.stringify(bad)} 不该被收下`
+    );
+  }
+});
+
+test("盘上写着不合法的 count 就整份拒绝——不按半懂的理解算账", async () => {
+  const config = await configOf({ maxCallsPerDay: 9 });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "x", count: 2 });
+  const file = path.join(
+    dataDir, "usage", createHash("sha256").update("alice").digest("hex"), "2026-08-25.jsonl"
+  );
+  const broken = {
+    schemaVersion: USAGE_SCHEMA_VERSION,
+    type: "settle",
+    reservationId: decision.reservation.id,
+    calls: [{ count: "两笔", usage: null }]
+  };
+  await writeFile(file, `${await readFile(file, "utf8")}${JSON.stringify(broken)}\n`, "utf8");
+  await assert.rejects(
+    () => quota.summary({ ownerId: "alice", at: moment }),
+    (error) => error.code === "USAGE_LOG_CORRUPT"
+  );
+});
+
+// ---------------------------------------------------------------- M4：不适用 ≠ 不知道
+
+test("**「不适用」与「不知道」必须分得清**——本机跑的活儿没有厂商，token 用量不适用", async () => {
+  const config = await configOf({ maxCallsPerDay: 99, maxTokensPerDay: 9000, onUnknownUsage: "deny" });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "part-shape-model", count: 24 });
+  await quota.settle(decision.reservation, {
+    at: moment,
+    calls: [{ count: 24, usage: USAGE_NOT_APPLICABLE }]
+  });
+
+  const summary = await quota.summary({ ownerId: "alice", at: moment });
+  assert.equal(summary.calls.used, 24, "本机建模照样按份数计次");
+  assert.equal(summary.tokens.known, 0);
+  assert.equal(summary.tokens.unknownCalls, 0, "这不是「厂商没报」，是这条链路上根本没有厂商");
+  assert.equal(summary.tokens.notApplicableCalls, 24);
+  assert.equal(summary.tokens.certainty, "exact", "没有厂商就没有说不清的用量，总额仍然是精确的");
+  // deny 部署里，一次 24 个部件的建模不该把当天剩下的调用全挡掉。
+  const next = await quota.reserve({ ownerId: "alice", at: moment, kind: "creative-suggestion", count: 1 });
+  assert.equal(next.allowed, true);
+});
+
+test("「不适用」在盘上有自己的写法，读回来也不会变成 null", async () => {
+  const config = await configOf({ maxCallsPerDay: 9, maxTokensPerDay: 900, onUnknownUsage: "deny" });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const entry = await quota.record({
+    ownerId: "alice", at: moment, kind: "part-shape-model", usage: USAGE_NOT_APPLICABLE
+  });
+  assert.equal(entry.usage, USAGE_NOT_APPLICABLE);
+  const { entries } = await ledgerLines(dataDir, "alice", "2026-08-25");
+  assert.equal(entries[0].usage, USAGE_NOT_APPLICABLE, "盘上写的就是「不适用」，不是 null");
+
+  const summary = await quota.summary({ ownerId: "alice", at: moment });
+  assert.equal(summary.tokens.unknownCalls, 0);
+  assert.equal(summary.tokens.notApplicableCalls, 1);
+  assert.equal(summary.tokens.certainty, "exact");
+});
+
+test("usage 只能是 null、「不适用」或一份用量对象——别的字符串一律抛", async () => {
+  const config = await configOf({ maxCallsPerDay: 9 });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  for (const bad of ["not_applicable", "unknown", "", 0]) {
+    await assert.rejects(
+      () => quota.record({ ownerId: "alice", at: moment, kind: "x", usage: bad }),
+      (error) => error.code === "USAGE_ENTRY_INVALID",
+      `usage=${JSON.stringify(bad)} 不该被当成「不适用」收下`
+    );
+  }
+});
+
+// ---------------------------------------------------------------- M5：重复结算
+
+test("**同一个占位结算两次要吵出来**——绝不静默多记一笔", async () => {
+  const config = await configOf({ maxCallsPerDay: 9, maxTokensPerDay: 900, onUnknownUsage: "allow" });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "x", count: 1 });
+  await quota.settle(decision.reservation, { at: moment, calls: [{ usage: { totalTokens: 10 } }] });
+  await assert.rejects(
+    () => quota.settle(decision.reservation, { at: moment, calls: [{ usage: { totalTokens: 10 } }] }),
+    (error) => error.code === "USAGE_RESERVATION_ALREADY_CLOSED"
+  );
+  const summary = await quota.summary({ ownerId: "alice", at: moment });
+  assert.equal(summary.calls.used, 1, "重复结算不能变成两笔");
+  assert.equal(summary.tokens.known, 10, "更不能把这份用量算两遍");
+});
+
+test("先 release 后 settle 也不许再记账——已经还回去的占位不是一笔待结算的账", async () => {
+  const config = await configOf({ maxCallsPerDay: 9 });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "x", count: 2 });
+  await quota.release(decision.reservation, { at: moment, reason: "没打到厂商" });
+  await assert.rejects(
+    () => quota.settle(decision.reservation, { at: moment, calls: [{ usage: null }] }),
+    (error) => error.code === "USAGE_RESERVATION_ALREADY_CLOSED"
+  );
+  assert.equal((await quota.summary({ ownerId: "alice", at: moment })).calls.used, 0);
+});
+
+test("结算之后再释放同样要吵出来——一个占位只能有一条终结记录", async () => {
+  const config = await configOf({ maxCallsPerDay: 9 });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "x", count: 1 });
+  await quota.settle(decision.reservation, { at: moment, calls: [{ usage: null }] });
+  await assert.rejects(
+    () => quota.release(decision.reservation, { at: moment, reason: "兜底又释放了一次" }),
+    (error) => error.code === "USAGE_RESERVATION_ALREADY_CLOSED"
+  );
+  assert.equal((await quota.summary({ ownerId: "alice", at: moment })).calls.used, 1, "已经花掉的钱不许被释放抹掉");
+});
+
+// ---------------------------------------------------------------- M6：占位有效期可配
+
+test("**占位有效期是配置不是代码常量**——配置里给多久就是多久", async () => {
+  const config = await configOf({ maxCallsPerDay: 1, reservationTtlMs: 60_000 });
+  assert.equal(config.reservationTtlMs, 60_000);
+  const dataDir = await temporaryDataDir();
+  // 注意这里**没有**给 createUsageQuota 传 reservationTtlMs：窗口只从配置来。
+  const quota = createUsageQuota({ dataDir, config });
+  await quota.reserve({ ownerId: "alice", at: at("2026-08-25T10:00:00.000Z"), kind: "x" });
+  assert.equal(
+    (await quota.check({ ownerId: "alice", at: at("2026-08-25T10:00:59.000Z") })).allowed,
+    false,
+    "配置的窗口内照样占着"
+  );
+  assert.equal(
+    (await quota.check({ ownerId: "alice", at: at("2026-08-25T10:01:01.000Z") })).allowed,
+    true,
+    "配置的窗口一过就当它没发生"
+  );
+});
+
+test("没配占位有效期时用默认值，而默认是多少必须在启动日志里说出来", async () => {
+  const configured = await configOf({ maxCallsPerDay: 1 });
+  assert.equal(configured.reservationTtlMs, null, "没配就是没配，不在配置里替它填一个数");
+  assert.match(describeQuotaConfig(configured), /占位有效期 900000 毫秒（默认）/);
+
+  const explicit = await configOf({ maxCallsPerDay: 1, reservationTtlMs: 60_000 });
+  assert.match(describeQuotaConfig(explicit), /占位有效期 60000 毫秒/);
+  assert.doesNotMatch(describeQuotaConfig(explicit), /默认/);
+});
+
+test("占位有效期也能由环境变量给，且与配置文件同时出现照样抛", async () => {
+  const config = await loadQuotaConfig({
+    env: { CROCHETGEN_USAGE_MAX_CALLS_PER_DAY: "3", CROCHETGEN_USAGE_RESERVATION_TTL_MS: "60000" }
+  });
+  assert.equal(config.reservationTtlMs, 60_000);
+
+  const dataDir = await temporaryDataDir();
+  const filePath = path.join(dataDir, "limits.json");
+  await writeFile(filePath, JSON.stringify({ maxCallsPerDay: 3 }), "utf8");
+  await assert.rejects(
+    () => loadQuotaConfig({
+      env: { CROCHETGEN_USAGE_LIMITS_PATH: filePath, CROCHETGEN_USAGE_RESERVATION_TTL_MS: "60000" }
+    }),
+    (error) => error.code === "USAGE_CONFIG_AMBIGUOUS"
+  );
+});
+
+test("不合法的占位有效期在启动时就抛——不静默换成默认值", async () => {
+  for (const bad of [0, -1, 1.5, "十五分钟", 24 * 60 * 60 * 1000 + 1]) {
+    await assert.rejects(
+      () => configOf({ maxCallsPerDay: 1, reservationTtlMs: bad }),
+      (error) => error.code === "USAGE_CONFIG_INVALID",
+      `reservationTtlMs=${JSON.stringify(bad)} 不该被收下`
+    );
+  }
+});
+
+test("「不适用」不受「一份用量说不清怎么分」那条规矩管——没有厂商就没有可分的东西", async () => {
+  const config = await configOf({ maxCallsPerDay: 99, maxTokensPerDay: 900, onUnknownUsage: "deny" });
+  const dataDir = await temporaryDataDir();
+  const quota = createUsageQuota({ dataDir, config });
+  const moment = at("2026-08-25T10:00:00.000Z");
+  const decision = await quota.reserve({ ownerId: "alice", at: moment, kind: "part-shape-model", count: 24 });
+  // 只知道「发生了 24 份」的那种写法：换成一份用量数字会被拒，换成「不适用」不会——
+  // 24 份产物各自都不适用是事实，不是把一个数分成 24 份。
+  await quota.settle(decision.reservation, { at: moment, count: 24, usage: USAGE_NOT_APPLICABLE });
+
+  const summary = await quota.summary({ ownerId: "alice", at: moment });
+  assert.equal(summary.calls.used, 24);
+  assert.equal(summary.tokens.notApplicableCalls, 24);
+  assert.equal(summary.tokens.unknownCalls, 0);
+  assert.equal(summary.tokens.certainty, "exact");
+});

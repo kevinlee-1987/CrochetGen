@@ -12,6 +12,11 @@
 //    就是**不知道**，不是 0。这两者混一起，账面会永远显得比真实便宜。
 //    所以日推导出来的不是一个数，而是「已知量 + 有几次不知道」，
 //    并明确标出这个已知量到底是精确值还是下界。
+//    与之并列的还有第三种答案：**不适用**（`USAGE_NOT_APPLICABLE`）。本机跑的活儿
+//    没有厂商，「用了多少 token」这件事根本不成立——它不是「不知道」，
+//    混用同一个 null 会让一次 24 个部件的本机建模把当天判成下界。
+//    厂商一次调用产出 N 份产物、只报一份总用量时，账本记的是**一条 count=N 的条目**：
+//    总量精确，这 N 笔的用量是已知的，而那份用量既不复制 N 份也不除以 N。
 //
 // 4. **上限靠占位生效，不靠「先查一下」**。查询与落盘之间的那段时间里，
 //    并发的每一个请求都会看到同一个「还没用」，超出量于是等于并发度而与上限值无关。
@@ -29,7 +34,7 @@ const MS_PER_MINUTE = 60 * 1000;
 const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE;
 
 /**
- * 占位的存活窗口：超过这么久还没结算的占位，读时视为已释放。
+ * 占位存活窗口的**默认值**：`reservationTtlMs` 没配时用这个数。
  *
  * 这个窗口意味着什么，两头都得说清：
  * - **窗口内**：进程崩在结算之前的那一笔仍然占着额度。这是刻意的——那一次很可能
@@ -37,21 +42,44 @@ const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE;
  * - **窗口外**：占位被当作没发生。所以一次真的花了钱、但进程在结算前就崩掉的调用，
  *   超时之后会从账上消失，上限从那一刻起重新变宽。要收窄这个口子只能缩短窗口，
  *   而窗口一旦短过一次正常调用的耗时，正在进行中的调用就会提前不占位，
- *   并发又挤得进来。这里取 15 分钟：比任何一次模型调用的超时都长得多，
+ *   并发又挤得进来。默认取 15 分钟：比任何一次模型调用的超时都长得多，
  *   又短到崩溃之后不至于把人锁到日界。
+ *
+ * 上限那几个数一个默认值都没有（没配就是不限），这个不一样：窗口必须有个值，
+ * 不然占位就没有过期这回事。所以它有默认值，但**默认是多少要在启动日志里说出来**，
+ * 并且能按部署改（`reservationTtlMs`）——两头的取舍随部署形态而变，
+ * 写死在代码里就等于逼人改代码。
  */
-const RESERVATION_TTL_MS = 15 * MS_PER_MINUTE;
+const DEFAULT_RESERVATION_TTL_MS = 15 * MS_PER_MINUTE;
 
 /** 配置文件的字段白名单。多一个字段就抛——静默丢弃过的字段，事后没人查得出来。 */
-const CONFIG_FIELDS = ["maxCallsPerDay", "maxTokensPerDay", "onUnknownUsage", "utcOffsetMinutes"];
+const CONFIG_FIELDS = [
+  "maxCallsPerDay",
+  "maxTokensPerDay",
+  "onUnknownUsage",
+  "utcOffsetMinutes",
+  "reservationTtlMs"
+];
 const UNKNOWN_USAGE_POLICIES = ["allow", "deny"];
 const USAGE_FIELDS = ["promptTokens", "completionTokens", "totalTokens"];
-/** 一次结算里，单笔调用允许出现的字段。多一个就抛，理由同配置白名单。 */
-const SETTLE_CALL_FIELDS = ["kind", "provider", "model", "requestId", "usage"];
+/** 一次结算里，单笔条目允许出现的字段。多一个就抛，理由同配置白名单。 */
+const SETTLE_CALL_FIELDS = ["kind", "provider", "model", "requestId", "usage", "count"];
+
+/**
+ * usage 的第三种答案：**这件事不适用**。
+ *
+ * null 是「厂商没告诉我们用了多少」，这个是「这条链路上根本没有厂商」——
+ * 本机 CPU 跑出来的部件轮廓模型没有 token 这回事。两者都不是 0，但也不是同一件事：
+ * 前者让当天的总额退成下界，后者不该影响任何判断。
+ */
+export const USAGE_NOT_APPLICABLE = "not-applicable";
 
 // 1.1.0 起账本里多了 reserve / settle / release 三种事件；1.0.0 写下的行没有 type，
-// 读时一律当作「一次已经发生的调用」，不需要迁移。
-export const USAGE_SCHEMA_VERSION = "1.1.0";
+// 读时一律当作「一次已经发生的调用」。
+// 1.2.0 起结算条目多了 count（一条条目代表几份产物）与 usage 的「不适用」写法；
+// 老行没有 count，那不是「不知道几笔」——1.1.0 的一条条目就是恰好一份产物，
+// 读时当 1 是这个格式的事实，不是替它猜一个数。三个版本都不需要迁移。
+export const USAGE_SCHEMA_VERSION = "1.2.0";
 
 export class UsageQuotaError extends Error {
   constructor(code, message, { statusCode = null, details = null, ...options } = {}) {
@@ -77,6 +105,24 @@ function parseLimit(raw, field) {
 }
 
 /**
+ * 占位存活窗口。`null`＝**没配**（用默认值），不是 0，也不是「不过期」。
+ *
+ * 上界卡在一整天：占位记在占位那天的文件里，窗口长过一天就等于永不过期，
+ * 而「永不过期」是崩溃之后把人锁死的那种配置——要那样得先有别的机制，不能靠它。
+ */
+function parseReservationTtl(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return null;
+  const value = Number(String(raw).trim());
+  if (!Number.isInteger(value) || value < 1 || value > MS_PER_DAY) {
+    throw new UsageQuotaError(
+      "USAGE_CONFIG_INVALID",
+      `reservationTtlMs 必须是 1 到 ${MS_PER_DAY} 之间的整数毫秒，收到的是 ${JSON.stringify(raw)}。`
+    );
+  }
+  return value;
+}
+
+/**
  * 把一份原始配置收成定型的 config 对象。
  *
  * 注意这里对「没设上限」和「上限为 0」是两个不同的答案：`null` 是不限，
@@ -85,6 +131,7 @@ function parseLimit(raw, field) {
 function finalizeConfig(raw, source) {
   const maxCallsPerDay = parseLimit(raw.maxCallsPerDay, "maxCallsPerDay");
   const maxTokensPerDay = parseLimit(raw.maxTokensPerDay, "maxTokensPerDay");
+  const reservationTtlMs = parseReservationTtl(raw.reservationTtlMs);
 
   const offsetRaw = raw.utcOffsetMinutes;
   const utcOffsetMinutes = offsetRaw === undefined || offsetRaw === null || String(offsetRaw).trim() === ""
@@ -114,11 +161,13 @@ function finalizeConfig(raw, source) {
   if (maxTokensPerDay === null) onUnknownUsage = null;
 
   return Object.freeze({
+    // 「配了没有」只看上限那两个数：占位窗口是上限生效方式的参数，本身限不住任何东西。
     configured: maxCallsPerDay !== null || maxTokensPerDay !== null,
     maxCallsPerDay,
     maxTokensPerDay,
     onUnknownUsage,
     utcOffsetMinutes,
+    reservationTtlMs,
     source
   });
 }
@@ -133,7 +182,8 @@ export async function loadQuotaConfig({ env = {} } = {}) {
     "CROCHETGEN_USAGE_MAX_CALLS_PER_DAY",
     "CROCHETGEN_USAGE_MAX_TOKENS_PER_DAY",
     "CROCHETGEN_USAGE_ON_UNKNOWN_USAGE",
-    "CROCHETGEN_USAGE_UTC_OFFSET_MINUTES"
+    "CROCHETGEN_USAGE_UTC_OFFSET_MINUTES",
+    "CROCHETGEN_USAGE_RESERVATION_TTL_MS"
   ].filter((key) => env[key] !== undefined && String(env[key]).trim() !== "");
 
   if (filePath && inlineKeys.length > 0) {
@@ -148,7 +198,8 @@ export async function loadQuotaConfig({ env = {} } = {}) {
       maxCallsPerDay: env.CROCHETGEN_USAGE_MAX_CALLS_PER_DAY,
       maxTokensPerDay: env.CROCHETGEN_USAGE_MAX_TOKENS_PER_DAY,
       onUnknownUsage: env.CROCHETGEN_USAGE_ON_UNKNOWN_USAGE,
-      utcOffsetMinutes: env.CROCHETGEN_USAGE_UTC_OFFSET_MINUTES
+      utcOffsetMinutes: env.CROCHETGEN_USAGE_UTC_OFFSET_MINUTES,
+      reservationTtlMs: env.CROCHETGEN_USAGE_RESERVATION_TTL_MS
     }, inlineKeys.length > 0 ? "env" : "none");
   }
 
@@ -191,6 +242,12 @@ export function describeQuotaConfig(config) {
     parts.push(`厂商未返回用量时${config.onUnknownUsage === "deny" ? "拒绝" : "放行"}`);
   }
   parts.push(`日界为 UTC${config.utcOffsetMinutes >= 0 ? "+" : "-"}${Math.abs(config.utcOffsetMinutes)} 分钟`);
+  // 占位窗口有默认值，所以更要说出口：出事时得一眼看出当时用的是默认还是配的那个数。
+  parts.push(
+    config.reservationTtlMs === null
+      ? `占位有效期 ${DEFAULT_RESERVATION_TTL_MS} 毫秒（默认）`
+      : `占位有效期 ${config.reservationTtlMs} 毫秒`
+  );
   return `成本上限（来源：${config.source}）：${parts.join("；")}。`;
 }
 
@@ -205,13 +262,20 @@ function assertOwner(ownerId) {
  * 校验并原样收下厂商返回的用量。
  *
  * `null` 表示**这次没有用量信息**，字段为 `null` 表示**这一项没有用量信息**；
- * `0` 表示**确实是 0**。这三种情况这里一个都不合并，也不替厂商补数——
- * 补出来的数会被当成事实用在账单上。
+ * `0` 表示**确实是 0**；`USAGE_NOT_APPLICABLE` 表示**这条链路上没有厂商**。
+ * 这四种情况这里一个都不合并，也不替厂商补数——补出来的数会被当成事实用在账单上。
+ *
+ * 别的字符串一律抛：拼错的 "not_applicable" 要是被当成「不适用」收下，
+ * 一次本机建模和一次没报用量的厂商调用就又混成一件事了。
  */
 function normalizeEntryUsage(usage) {
   if (usage === null || usage === undefined) return null;
+  if (usage === USAGE_NOT_APPLICABLE) return USAGE_NOT_APPLICABLE;
   if (typeof usage !== "object" || Array.isArray(usage)) {
-    throw new UsageQuotaError("USAGE_ENTRY_INVALID", "usage 只能是 null 或对象。");
+    throw new UsageQuotaError(
+      "USAGE_ENTRY_INVALID",
+      `usage 只能是 null（不知道）、${JSON.stringify(USAGE_NOT_APPLICABLE)}（不适用）或一份用量对象。`
+    );
   }
   const unknown = Object.keys(usage).filter((key) => !USAGE_FIELDS.includes(key));
   if (unknown.length > 0) {
@@ -235,16 +299,23 @@ function normalizeEntryUsage(usage) {
 /**
  * 一条记录到底用了多少 token——**读时**推导，不落盘。
  *
- * 厂商给了总数就用总数；只给了分项就把分项相加（这仍然是厂商报的数，不是我们数的）；
- * 都没有就返回 `null`，也就是「这一次不知道」。
+ * 返回的是三态，不是一个数：
+ * - `{ state: "known", tokens }`：厂商给了总数就用总数，只给了分项就把分项相加
+ *   （这仍然是厂商报的数，不是我们数的）；
+ * - `{ state: "unknown" }`：这一笔用了多少**不知道**；
+ * - `{ state: "not-applicable" }`：这条链路上没有厂商，**不适用**。
+ *
+ * 后两者绝不能合并成同一个 null：unknown 会把当天的总额压成下界，
+ * not-applicable 不该影响任何判断。
  */
 function tokensOf(usage) {
-  if (!usage) return null;
-  if (usage.totalTokens !== null) return usage.totalTokens;
+  if (usage === USAGE_NOT_APPLICABLE) return { state: "not-applicable", tokens: null };
+  if (!usage) return { state: "unknown", tokens: null };
+  if (usage.totalTokens !== null) return { state: "known", tokens: usage.totalTokens };
   if (usage.promptTokens !== null && usage.completionTokens !== null) {
-    return usage.promptTokens + usage.completionTokens;
+    return { state: "known", tokens: usage.promptTokens + usage.completionTokens };
   }
-  return null;
+  return { state: "unknown", tokens: null };
 }
 
 /**
@@ -297,7 +368,28 @@ function assertReservation(reservation) {
   return reservation;
 }
 
-/** 把一次实际发生的调用收成定型的条目。字段白名单同样是「多一个就抛」。 */
+/**
+ * 一条结算条目代表几份产物。没给就是 1——这不是替谁猜，是这个字段的定义：
+ * 一条条目默认就是一份产物，也是 1.1.0 那些没有 count 的老行的原义。
+ */
+function assertCallCount(raw) {
+  if (raw === undefined || raw === null) return 1;
+  if (!Number.isInteger(raw) || raw < 1) {
+    throw new UsageQuotaError(
+      "USAGE_ENTRY_INVALID",
+      `结算条目的 count 必须是至少为 1 的整数，收到的是 ${JSON.stringify(raw)}。`
+    );
+  }
+  return raw;
+}
+
+/**
+ * 把一次实际发生的调用收成定型的条目。字段白名单同样是「多一个就抛」。
+ *
+ * `count > 1` 的一条条目说的是：**这 count 份产物共用 usage 这一份用量**。
+ * 它不是「每份都用了这么多」，也不是「一共这么多、每份摊 1/count」——
+ * 那两种都要往账上添厂商没说过的数。
+ */
 function finalizeCall(reservation, call) {
   if (!call || typeof call !== "object" || Array.isArray(call)) {
     throw new UsageQuotaError("USAGE_ENTRY_INVALID", "每一笔结算都必须是一个对象。");
@@ -311,6 +403,7 @@ function finalizeCall(reservation, call) {
     provider: call.provider ?? null,
     model: call.model ?? null,
     requestId: call.requestId ?? null,
+    count: assertCallCount(call.count),
     usage: normalizeEntryUsage(call.usage ?? null)
   };
 }
@@ -319,11 +412,11 @@ function finalizeCall(reservation, call) {
  * 把 settle 的入参折成「实际发生了哪几笔」。
  *
  * 两种写法，取决于调用方手上有什么：
- * - `calls`：逐条给出每一次调用。N 次调用就是 N 个元素，各报各的用量。
- * - `count` + `usage`：只知道「发生了 N 次」而给不出逐条用量时用。
- *   **count 大于 1 且 usage 非 null 直接抛**——一份用量摊到 N 笔账上就是编数字，
- *   摊出来的数字会被当成事实用在账单上。给不出逐条用量，那 N 笔就都是
- *   `usage: null`＝不知道，账面会显得偏便宜但至少诚实。
+ * - `calls`：逐条给出。一条条目可以带 `count`＝**这几份产物共用这一份用量**。
+ * - `count` + `usage`：只知道「发生了 N 份」而给不出用量时用。
+ *   **count 大于 1 且 usage 是一份用量数字就抛**——这种写法说不清那份用量是
+ *   「每份各用了这么多」还是「N 份一共用了这么多」，猜错哪一边都是往账上编数字。
+ *   共用一份用量请写成 `calls: [{ count: N, usage }]`，那是把话说明白，不是摊派。
  *
  * 「概念图一次出 5 张、厂商只报一个总 usage」是这条规矩的边界，说清楚它落在哪一边：
  * **计费单位是这次请求产出了几份要付钱的东西**——web-server 的六个计费点一律
@@ -331,11 +424,10 @@ function finalizeCall(reservation, call) {
  * 一次要 5 张的概念图是 5 笔）。按厂商调用次数计的话，一次请求要五张图
  * 只占一笔，上限就会被整整放大五倍。
  *
- * 但那 5 笔只有一份用量，摊到 5 笔上仍然是编数字。所以调用方的做法是：
- * 整份如实记在其中一笔上，其余几笔 `usage: null`＝**这一笔单独用了多少不知道**。
- * 加起来的总量因此是准的，`certainty` 则保守地退成下界——偏保守的那一侧，
- * 不会让人误以为还没花到。要让「一次调用 N 份产物」记得再准一点，
- * 得让条目本身能表达「这 N 笔共用一份用量」，那是账本形状的改动，不在这一层。
+ * 那 5 笔只有一份用量，于是记成**一条 count=5 的条目**：计次仍然是 5 笔，
+ * 用量仍然是厂商报的那一份，两件事都没被改过。总量因此精确，
+ * 而「这 5 笔用了多少」是**知道**的——不再像早先那样退成下界，
+ * 也就不会在 onUnknownUsage=deny 的部署里，让一次多图生成挡住同一个人后面的调用。
  */
 function planSettlement(reservation, options) {
   const hasList = options.calls !== undefined;
@@ -357,20 +449,27 @@ function planSettlement(reservation, options) {
     throw new UsageQuotaError("USAGE_ENTRY_INVALID", "settle 的 count 必须是非负整数。");
   }
   const usage = options.usage === undefined ? null : options.usage;
-  if (count > 1 && usage !== null) {
+  if (count > 1 && usage !== null && usage !== USAGE_NOT_APPLICABLE) {
     throw new UsageQuotaError(
       "USAGE_ENTRY_INVALID",
-      `settle 收到 ${count} 笔调用却只有一份用量：一份用量摊到 ${count} 笔账上就是编数字，请逐条给出 calls。`
+      `settle 收到 ${count} 笔调用却只有一份用量：这份用量是每笔各用了这么多、还是 ${count} 笔一共用了这么多，`
+        + `这个写法说不清，猜哪一边都是编数字。共用一份就写 calls: [{ count: ${count}, usage }]，`
+        + "各报各的就逐条给出 calls。"
     );
   }
-  return Array.from({ length: count }, () => finalizeCall(reservation, { usage }));
+  // count 为 0 时这里一条都不产出：占的额度整笔还回去，账上不留任何痕迹。
+  // 「不适用」不受上面那条规矩管——它不是一份要分的数量，N 份产物各自都不适用，
+  // 没有任何可分可编的东西。
+  return count === 0 ? [] : [finalizeCall(reservation, { count, usage })];
 }
 
 export function createUsageQuota({
   dataDir,
   config,
   now = () => new Date(),
-  reservationTtlMs = RESERVATION_TTL_MS,
+  // 部署要改窗口走 config.reservationTtlMs（配置不是代码常量）；这个参数是给
+  // 测试与内嵌用法留的注入口，显式给了就以它为准，没给才落到配置、再落到默认值。
+  reservationTtlMs = config?.reservationTtlMs ?? DEFAULT_RESERVATION_TTL_MS,
   idFactory = randomUUID
 } = {}) {
   if (typeof dataDir !== "string" || dataDir.length === 0) {
@@ -425,19 +524,31 @@ export function createUsageQuota({
     return entries;
   };
 
+  const unitOf = (call, day, line) => {
+    const count = call?.count;
+    if (count !== undefined && (!Number.isInteger(count) || count < 1)) {
+      // 盘上的 count 认不出来时不许退回 1：那会让一条 count=24 的记录悄悄变成一笔。
+      throw corruptLog(day, line, `结算条目的 count ${JSON.stringify(count)} 不是至少为 1 的整数`);
+    }
+    return { callCount: count ?? 1, usage: call?.usage ?? null, pending: false };
+  };
+
   /**
-   * 把一天的原始事件折成「实际发生的调用列表」——仍然是读时推导（ADR-003）。
+   * 把一天的原始事件折成「账目单元列表」——仍然是读时推导（ADR-003）。
    *
    * 盘上只有事件：占位、结算、释放，以及 1.0.0 时代那种直接记录。
    * 「今天用了多少」是在这里当场折出来的，一个派生字段都不落盘。
+   *
+   * 一个单元是「共用同一份用量的那几份产物」：`callCount` 是计次用的份数，
+   * `usage` 是这几份**一共**用了多少。绝大多数单元的 callCount 就是 1。
    */
   const foldDay = (entries, day, nowMs) => {
-    const calls = [];
+    const units = [];
     const reservations = new Map();
     for (const [index, entry] of entries.entries()) {
       const type = entry.type ?? "call";
       if (type === "call") {
-        calls.push({ usage: entry.usage ?? null, pending: false });
+        units.push(unitOf(entry, day, index + 1));
         continue;
       }
       if (type === "reserve") {
@@ -458,7 +569,7 @@ export function createUsageQuota({
         throw corruptLog(day, index + 1, "结算或释放记录找不到对应的占位");
       }
       if (type === "settle") {
-        for (const call of entry.calls ?? []) calls.push({ usage: call.usage ?? null, pending: false });
+        for (const call of entry.calls ?? []) units.push(unitOf(call, day, index + 1));
       }
       reservation.closed = true;
     }
@@ -466,26 +577,39 @@ export function createUsageQuota({
       if (reservation.closed) continue;
       // 还没结算的占位：窗口内照样占着（它可能正在花钱），过了窗口就当它没发生过。
       if (Date.parse(reservation.expiresAt) <= nowMs) continue;
-      for (let index = 0; index < reservation.count; index += 1) {
-        calls.push({ usage: null, pending: true });
-      }
+      // 在飞的那几份用了多少，此刻是**不知道**（不是不适用，更不是 0）。
+      units.push({ callCount: reservation.count, usage: null, pending: true });
     }
-    return calls;
+    return units;
   };
 
-  const summarize = (calls) => {
+  const summarize = (units) => {
+    let used = 0;
     let known = 0;
     let unknownCalls = 0;
     let pendingCalls = 0;
-    for (const call of calls) {
-      if (call.pending) pendingCalls += 1;
-      const tokens = tokensOf(call.usage ?? null);
-      if (tokens === null) unknownCalls += 1;
-      else known += tokens;
+    let notApplicableCalls = 0;
+    for (const unit of units) {
+      used += unit.callCount;
+      if (unit.pending) pendingCalls += unit.callCount;
+      const tokens = tokensOf(unit.usage ?? null);
+      if (tokens.state === "not-applicable") {
+        // 没有厂商就没有 token 这回事：既不加进 known，也不算作一次「不知道」。
+        notApplicableCalls += unit.callCount;
+      } else if (tokens.state === "unknown") {
+        unknownCalls += unit.callCount;
+      } else {
+        // 共用一份用量的那几份产物只加一次：加 callCount 遍就是把厂商报的数字复制了几份。
+        known += tokens.tokens;
+      }
     }
     return {
+      used,
       known,
       unknownCalls,
+      // 与 unknownCalls 并列的第三种答案：这几笔根本没有厂商，用量**不适用**。
+      // 它不影响 certainty——说不清的才影响，不存在的不影响。
+      notApplicableCalls,
       // pendingCalls 是 unknownCalls 的一个子集：正在进行中的调用用了多少 token，
       // 此刻同样是**不知道**。分出来是为了让答复说得清是「厂商没报」还是「还没回来」。
       pendingCalls,
@@ -497,16 +621,17 @@ export function createUsageQuota({
 
   const summaryFor = async (ownerId, date) => {
     const day = dayKeyFor(date);
-    const calls = foldDay(await readDay(ownerId, day), day, date.getTime());
-    const tokens = summarize(calls);
+    const units = foldDay(await readDay(ownerId, day), day, date.getTime());
+    // 计次口径是**产物份数**，不是账本行数：一条 count=5 的记录就是五笔。
+    const { used, ...tokens } = summarize(units);
     return {
       day,
       resetsAt: resetsAtFor(date),
       calls: {
-        used: calls.length,
+        used,
         pending: tokens.pendingCalls,
         limit: config.maxCallsPerDay,
-        remaining: config.maxCallsPerDay === null ? null : Math.max(0, config.maxCallsPerDay - calls.length)
+        remaining: config.maxCallsPerDay === null ? null : Math.max(0, config.maxCallsPerDay - used)
       },
       tokens: { ...tokens, limit: config.maxTokensPerDay }
     };
@@ -573,6 +698,34 @@ export function createUsageQuota({
       if (ownerLocks.get(ownerId) === settled) ownerLocks.delete(ownerId);
     });
     return result;
+  };
+
+  /**
+   * 这个占位是不是已经有终结记录了（结算过或释放过）。
+   *
+   * 一个占位只能有一条终结记录。没有这道闸，同一个句柄 settle 两次就静默多记一笔——
+   * 而多出来的那一笔在账上和真账长得一模一样，事后谁都分不出来。
+   * 判据只能是**账本上有没有那条记录**：settle 自己不留内存态，进程重启也认得。
+   *
+   * 账本读不下去时这里照样抛（USAGE_LOG_CORRUPT）：判不出来就不写。
+   * 那一天的账本一旦坏了，reserve/check 本来就整天拒绝，不会有新的钱花出去。
+   */
+  const closureOf = async (handle) => {
+    for (const entry of await readDay(handle.ownerId, handle.day)) {
+      if (entry.reservationId !== handle.id) continue;
+      if (entry.type === "settle" || entry.type === "release") return entry.type;
+    }
+    return null;
+  };
+
+  const assertReservationOpen = async (handle, action) => {
+    const closure = await closureOf(handle);
+    if (closure === null) return;
+    throw new UsageQuotaError(
+      "USAGE_RESERVATION_ALREADY_CLOSED",
+      `这个占位已经${closure === "settle" ? "结算" : "释放"}过了，不能再${action}：`
+        + "重复结算会在账上多出一笔从没发生过的调用，而它长得和真账一模一样。"
+    );
   };
 
   const appendEntry = async (ownerId, day, entry) => {
@@ -653,40 +806,57 @@ export function createUsageQuota({
      *
      * 写回的是**占位那天**的文件（句柄里的 day），不按结算时刻重算日子。
      * 迟到的结算照样记账——超时释放的是占位，不是已经花掉的钱。
+     *
+     * **重复结算不是空操作，是抛**。一处写成 try/finally 里既 settle 又兜底 settle，
+     * 静默多记一笔的话没有任何报警，而多出来的那笔和真账分不开；抛出来至少吵得见。
+     * 检查与落盘在同一把 owner 锁里做完，两个并发的结算不会都看到「还没结算」。
      */
     async settle(reservation, options = {}) {
       const handle = assertReservation(reservation);
       const at = options.at ?? now();
       assertAt(at, "settle");
       const calls = planSettlement(handle, options);
-      if (calls.length > handle.count) {
+      // 按**产物份数**比对，不是按条目数：一条 count=5 的条目就是五笔。
+      const settled = calls.reduce((total, call) => total + call.count, 0);
+      if (settled > handle.count) {
         throw new UsageQuotaError(
           "USAGE_ENTRY_INVALID",
-          `结算了 ${calls.length} 笔，但只占了 ${handle.count} 笔：多出来的那几笔从来没被上限批准过。`
+          `结算了 ${settled} 笔，但只占了 ${handle.count} 笔：多出来的那几笔从来没被上限批准过。`
         );
       }
-      await appendEntry(handle.ownerId, handle.day, {
-        schemaVersion: USAGE_SCHEMA_VERSION,
-        type: "settle",
-        reservationId: handle.id,
-        ownerId: handle.ownerId,
-        at: at.toISOString(),
-        calls
+      return withOwnerLock(handle.ownerId, async () => {
+        await assertReservationOpen(handle, "结算");
+        await appendEntry(handle.ownerId, handle.day, {
+          schemaVersion: USAGE_SCHEMA_VERSION,
+          type: "settle",
+          reservationId: handle.id,
+          ownerId: handle.ownerId,
+          at: at.toISOString(),
+          calls
+        });
+        return calls;
       });
-      return calls;
     },
 
-    /** 一次都没发生就整笔还回去。reason 只是给人看的，可以是 null＝没说。 */
+    /**
+     * 一次都没发生就整笔还回去。reason 只是给人看的，可以是 null＝没说。
+     *
+     * 已经结算过的占位不许再释放：那会让账上多一条与已花掉的钱相矛盾的记录。
+     * 同样地，重复释放也抛——一个占位只能有一条终结记录。
+     */
     async release(reservation, { at = now(), reason = null } = {}) {
       const handle = assertReservation(reservation);
       assertAt(at, "release");
-      await appendEntry(handle.ownerId, handle.day, {
-        schemaVersion: USAGE_SCHEMA_VERSION,
-        type: "release",
-        reservationId: handle.id,
-        ownerId: handle.ownerId,
-        at: at.toISOString(),
-        reason
+      return withOwnerLock(handle.ownerId, async () => {
+        await assertReservationOpen(handle, "释放");
+        await appendEntry(handle.ownerId, handle.day, {
+          schemaVersion: USAGE_SCHEMA_VERSION,
+          type: "release",
+          reservationId: handle.id,
+          ownerId: handle.ownerId,
+          at: at.toISOString(),
+          reason
+        });
       });
     },
 

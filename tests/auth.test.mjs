@@ -734,3 +734,118 @@ test("日志出口自己抛异常，不能把认证打成 500", async () => {
     assert.equal(result.reason, "SESSION_UNKNOWN");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 「这个请求是谁」的答案不止有 ownerId：界面上显示的名字也是答案的一部分。
+// 下面两组守的是：按 id 读出来的记录，名字也必须对得上；
+// 以及会话写不进去时，认证系统不许改口说「口令不正确」。
+// ---------------------------------------------------------------------------
+
+/** 把 auth/sessions 这个目录换成一个同名文件：会话怎么都写不进去了。 */
+async function occupySessionsDir(dataDir) {
+  const sessionsRoot = path.join(dataDir, "auth", "sessions");
+  await rm(sessionsRoot, { recursive: true, force: true });
+  await mkdir(path.dirname(sessionsRoot), { recursive: true });
+  await writeFile(sessionsRoot, "这里本该是目录\n", "utf8");
+  return sessionsRoot;
+}
+
+test("按 id 读用户时名字也得对得上：名字索引指不回这条记录就报错，不换个名字交出去", async () => {
+  await withDataDir(async (dataDir) => {
+    const store = createAuthStore({ dataDir });
+    await store.createUser(userRecord());
+    await store.createUser(userRecord({ id: BOB_ID, username: "bob" }));
+    // id 没动（数据隔离没破），只有名字被改坏了——但「这个请求是谁」在展示层
+    // 就此给出了错误答案。
+    await overwriteJson(userFilePath(dataDir, ALICE_ID), userRecord({ username: "bob" }));
+
+    const error = await store.readUserById(ALICE_ID).then(() => null, (caught) => caught);
+    assert.ok(error instanceof AuthStoreError, "按 id 读出了一条写着别人名字的记录");
+    assert.equal(error.code, "USER_USERNAME_MISMATCH");
+  });
+});
+
+test("记录里的名字谁都没注册过时，报的是「索引里查不到」而不是「名字对不上」", async () => {
+  await withDataDir(async (dataDir) => {
+    const store = createAuthStore({ dataDir });
+    await store.createUser(userRecord());
+    await overwriteJson(userFilePath(dataDir, ALICE_ID), userRecord({ username: "nobody-ever-registered" }));
+
+    const error = await store.readUserById(ALICE_ID).then(() => null, (caught) => caught);
+    assert.ok(error instanceof AuthStoreError);
+    // 「这个名字是别人的」和「这个名字归谁不知道」是两件事，日志里得分得开。
+    assert.equal(error.code, "USER_INDEX_MISSING");
+  });
+});
+
+test("用户文件被改成别人的名字时，已有会话不会顶着别人的名字继续用", async () => {
+  await withDataDir(async (dataDir) => {
+    const seen = [];
+    const { auth, sessionId } = await loggedIn(dataDir, { onAuthFailure: (event) => seen.push(event) });
+    await auth.createUser({ username: "bob", password: PASSWORD });
+    const before = await auth.identify(sessionId);
+    assert.equal(before.user.username, "alice");
+
+    const stored = JSON.parse(await readFile(userFilePath(dataDir, before.ownerId), "utf8"));
+    await overwriteJson(userFilePath(dataDir, before.ownerId), { ...stored, username: "bob" });
+
+    const after = await auth.identify(sessionId);
+    assert.equal(after.authenticated, false, "alice 的会话在界面上顶着 bob 的名字");
+    assert.equal(after.reason, "USER_USERNAME_MISMATCH");
+    assert.equal("user" in after, false, "身份错位时仍然交出了用户");
+    assert.deepEqual(seen.map((event) => event.reason), ["USER_USERNAME_MISMATCH"], "这件事一行日志都没有");
+  });
+});
+
+test("会话写不进去时是服务端错误，不是「口令不正确」——口令明明是对的", async () => {
+  await withDataDir(async (dataDir) => {
+    const seen = [];
+    const auth = createAuth({
+      dataDir,
+      scryptParams: TEST_SCRYPT,
+      onAuthFailure: (event) => seen.push(event)
+    });
+    await auth.createUser({ username: "alice", password: PASSWORD });
+    await occupySessionsDir(dataDir);
+
+    const error = await failed(auth.login({ username: "alice", password: PASSWORD }));
+    assert.ok(error instanceof AuthError, "文件系统事故原样上抛，只能被兜成 401 或 500");
+    assert.notEqual(error.code, "INVALID_CREDENTIALS", "口令是对的，却被告知口令不正确");
+    assert.equal(error.code, "SESSION_PERSIST_FAILED");
+    assert.equal(error.message.includes(dataDir), false, "对外文案里带上了 dataDir 绝对路径");
+    assert.deepEqual(seen.map((event) => [event.stage, event.reason]), [["login", "SESSION_RECORD_UNWRITABLE"]]);
+  });
+});
+
+test("会话写失败不原样上抛裸 errno，消息里也不带 dataDir 绝对路径", async () => {
+  await withDataDir(async (dataDir) => {
+    const store = createAuthStore({ dataDir });
+    await occupySessionsDir(dataDir);
+    const record = {
+      schemaVersion: "1.0.0",
+      userId: ALICE_ID,
+      issuedAt: "2026-08-25T00:00:00.000Z",
+      expiresAt: "2026-08-25T12:00:00.000Z"
+    };
+
+    const error = await store.writeSession("sid-unwritable", record).then(() => null, (caught) => caught);
+    assert.ok(error instanceof AuthStoreError, "写路径把裸 Error 交给了调用方");
+    assert.equal(error.code, "AUTH_RECORD_UNWRITABLE");
+    assert.equal(error.message.includes(dataDir), false, "错误消息里带上了 dataDir 绝对路径");
+  });
+});
+
+test("「名字是别人的」和「这名字归谁不知道」在认证层也是两个原因，不并成一个", async () => {
+  await withDataDir(async (dataDir) => {
+    const seen = [];
+    const { auth, sessionId } = await loggedIn(dataDir, { onAuthFailure: (event) => seen.push(event) });
+    const aliceId = (await auth.identify(sessionId)).ownerId;
+    const stored = JSON.parse(await readFile(userFilePath(dataDir, aliceId), "utf8"));
+    await overwriteJson(userFilePath(dataDir, aliceId), { ...stored, username: "nobody-ever-registered" });
+
+    const result = await auth.identify(sessionId);
+    assert.equal(result.authenticated, false);
+    assert.equal(result.reason, "USER_INDEX_MISSING", "「不知道这名字归谁」被报成了别的坏法");
+    assert.deepEqual(seen.map((event) => event.reason), ["USER_INDEX_MISSING"]);
+  });
+});

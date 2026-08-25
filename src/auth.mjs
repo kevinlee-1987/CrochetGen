@@ -9,9 +9,10 @@
 //
 // 邀请制：这里只有 createUser（给管理/播种用），没有也不会有公开注册入口。
 //
-// 登录的节流与 scrypt 的并发闸门也放在这一层：它们守的是「这个请求是谁」
-// 这个问题本身不能被无限次追问、也不能被拿来把线程池占满，
-// 跟 HTTP 层怎么答复无关，所以不能散在路由里。
+// scrypt 的并发闸门放在这一层：它守的是「这个请求是谁」这个问题不能被拿来
+// 把线程池占满，跟 HTTP 层怎么答复无关，所以不能散在路由里。
+// 登录的节流**不在**这一层，也不在别的任何一层的应用代码里——
+// 它是被明确移除的，理由见下面那段长注释。
 
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 
@@ -47,7 +48,7 @@ export const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 export const DEFAULT_MAX_CONCURRENT_HASHES = 2;
 export const DEFAULT_MAX_QUEUED_HASHES = 64;
 
-// 登录节流：这一层只做「拖慢」，**不做「拒绝」**。
+// 登录限速的历史，留着是为了别再走一遍。
 //
 // 上一版是拒绝式的：按用户名与按来源各计一份失败，到阈值就把这个 key 整个封
 // 一段时间，封禁期内连正确口令都进不来。那等于白送任何人一个账号锁定按钮：
@@ -74,6 +75,11 @@ const MIN_PASSWORD_LENGTH = 8;
 // 「用户名或口令不正确」只有这一句：不存在的用户和错口令必须给同一个答案，
 // 否则登录页就成了一个「这个人在不在」的查询接口。
 const INVALID_CREDENTIALS_MESSAGE = "用户名或口令不正确";
+
+// 口令验过了、是对的，但会话存不下来。这不是「口令不正确」，说成那句就是撒谎；
+// 也不许把 dataDir 说出去。文案只陈述发生了什么，不承诺「稍后就好」——
+// 是目录被文件顶了（永远不会好）还是备份工具占着（一会儿就好），这里**不知道**。
+const SESSION_NOT_PERSISTED_MESSAGE = "服务器无法保存登录状态，本次登录未完成";
 
 function scryptAsync(password, salt, params) {
   return new Promise((resolve, reject) => {
@@ -220,6 +226,9 @@ function reasonForBrokenUser(error) {
   // 跟「记录字段坏了」不是一回事，日志里必须分得开。
   if (error.code === "USER_ID_MISMATCH") return "USER_ID_MISMATCH";
   if (error.code === "USER_USERNAME_MISMATCH") return "USER_USERNAME_MISMATCH";
+  // 记录自称的名字在索引里查不到：那是**不知道**这个名字归谁，
+  // 跟「这个名字是别人的」不是同一件事，别并成一个原因。
+  if (error.code === "USER_INDEX_MISSING") return "USER_INDEX_MISSING";
   if (error.code === "USER_INDEX_INVALID") return "USER_INDEX_INVALID";
   return "USER_RECORD_INVALID";
 }
@@ -339,6 +348,16 @@ export function createAuth({
     return error;
   };
 
+  // 认证本身没出错，是服务端存不下会话。必须是另一个 code：接线层按 code 分支，
+  // 混进 INVALID_CREDENTIALS 就等于让口令对的人看到「口令不正确」。
+  // reason 同样只挂在错误上给日志，errno 留在 cause 链里，两者都不进响应体。
+  const sessionNotPersisted = (cause) => {
+    const error = new AuthError("SESSION_PERSIST_FAILED", SESSION_NOT_PERSISTED_MESSAGE, { cause });
+    error.reason = "SESSION_RECORD_UNWRITABLE";
+    notifyFailure("login", error.reason);
+    return error;
+  };
+
   const rejected = (reason) => {
     notifyFailure("session", reason);
     return { authenticated: false, reason };
@@ -423,10 +442,12 @@ export function createAuth({
     },
 
     /**
-     * source 是调用方说明的请求来源（HTTP 层传 remoteAddress）。
-     * 不传就是**不知道**来源，那一份计数就不算——不猜、也不并成一个桶。
+     * 登录只看用户名与口令，**没有请求来源这个参数**。
+     * 应用层的登录限速被明确移除了（见文件头那段），已经没有任何按来源
+     * 计数的东西；留一个没人用的 source 只会让下一个人以为这里还有一份按来源的账。
+     * HTTP 层也不再传它。限速交给反向代理（docs/tenancy-deployment-v1.md 第 2 节）。
      */
-    async login({ username, password, source = null } = {}) {
+    async login({ username, password } = {}) {
       if (typeof username !== "string" || typeof password !== "string") {
         throw invalidCredentials("LOGIN_INPUT_NOT_A_STRING");
       }
@@ -458,7 +479,12 @@ export function createAuth({
       };
       // 落盘的文件名是 sessionId 的 sha256，记录里不含 sessionId 本身：
       // 磁盘被读走也只能拿到一堆哈希，冒充不了任何人。
-      await authStore.writeSession(sessionId, session);
+      try {
+        await authStore.writeSession(sessionId, session);
+      } catch (error) {
+        if (!isStoreFailure(error)) throw error;
+        throw sessionNotPersisted(error);
+      }
       return {
         sessionId,
         expiresAt: session.expiresAt,

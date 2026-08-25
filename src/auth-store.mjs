@@ -116,6 +116,35 @@ function assertIdBinding(record, expectedId) {
   }
 }
 
+// 记录里的用户名同样要跟「按什么找到它」对上。按名字读那一半早就有这道校验；
+// 按 id 读这一半原来没有，差别不在数据隔离——ownerId 仍然取记录里的 id——
+// 而在**展示层的身份**：一条被改坏的记录会让已有会话在界面上顶着别人的名字，
+// 而且一行日志都没有。
+//
+// 按 id 读时手上没有「期望的用户名」，所以反着走一遍名字索引：记录自称叫什么，
+// 那个名字的索引就必须指回这条记录的 id。索引是 createUser 跟记录一起写的，
+// 这个来回本来就该闭合。
+function assertUsernameBinding(record, indexedUserId) {
+  if (indexedUserId === null) {
+    // 索引里查不到这个名字：这不是「名字是别人的」，是**不知道**这个名字归谁。
+    // 两种坏法都拒，但报出去的原因不能是同一个。
+    throw recordError(
+      "USER_INDEX_MISSING",
+      "user record username is not present in the username index",
+      "username",
+      "MISSING"
+    );
+  }
+  if (indexedUserId.toLowerCase() !== record.id.toLowerCase()) {
+    throw recordError(
+      "USER_USERNAME_MISMATCH",
+      "user record username is indexed under a different user id",
+      "username",
+      "MISMATCH"
+    );
+  }
+}
+
 export function normalizeUsername(username) {
   if (typeof username !== "string") {
     throw new AuthStoreError("INVALID_USERNAME", "username must be a string");
@@ -202,6 +231,16 @@ export function createAuthStore({ dataDir }) {
     return path.join(usersRoot, `${userId}.json`);
   };
   const nameIndexPath = (username) => path.join(nameIndexRoot, `${digest(normalizeUsername(username))}.json`);
+  // 索引里查不到这个名字时返回 null，查到但内容不成形要抛：两件事分开，
+  // 混成一个 null 会让调用方把「索引坏了」当成「本来就没这个人」。
+  const readUserIndex = async (username) => {
+    const index = await readJson(nameIndexPath(username));
+    if (index === null) return null;
+    if (typeof index !== "object" || typeof index.userId !== "string" || !UUID_PATTERN.test(index.userId)) {
+      throw recordError("USER_INDEX_INVALID", "user index entry does not point at a valid user id", "userId", "NOT_A_UUID");
+    }
+    return index.userId;
+  };
   const sessionPath = (sessionId) => {
     if (typeof sessionId !== "string" || sessionId.length === 0) {
       throw new AuthStoreError("INVALID_SESSION_ID", "session id must be a non-empty string");
@@ -245,19 +284,18 @@ export function createAuthStore({ dataDir }) {
       if (record === null) return null;
       assertUserShape(record);
       assertIdBinding(record, userId);
+      // id 对上了还不够：调用方拿走的不止 ownerId，还有这条记录里的用户名。
+      assertUsernameBinding(record, await readUserIndex(record.username));
       return record;
     },
 
     async readUserByUsername(username) {
-      const index = await readJson(nameIndexPath(username));
-      if (index === null) return null;
-      if (typeof index !== "object" || typeof index.userId !== "string" || !UUID_PATTERN.test(index.userId)) {
-        throw recordError("USER_INDEX_INVALID", "user index entry does not point at a valid user id", "userId", "NOT_A_UUID");
-      }
-      const record = await readJson(userPath(index.userId));
+      const indexedUserId = await readUserIndex(username);
+      if (indexedUserId === null) return null;
+      const record = await readJson(userPath(indexedUserId));
       if (record === null) return null;
       assertUserShape(record);
-      assertIdBinding(record, index.userId);
+      assertIdBinding(record, indexedUserId);
       // 索引是按名字建的，记录里的名字必须还是那个名字。少了这一行，
       // 一次改名写错、或者还原备份时串了行，就会出现「拿 alice 这个名字
       // 读出一条写着 bob 的记录」，两边都不报错。
@@ -272,11 +310,24 @@ export function createAuthStore({ dataDir }) {
       return record;
     },
 
+    // 写会话这条路上的文件系统事故也不许原样上抛，理由跟 readJson 那条读路径一样，
+    // 而且后果更难看：调用方只认 AuthStoreError，一个裸的 EEXIST（sessions 这个
+    // 目录被同名文件顶了）会一路冒到登录的兜底分支，而登录的兜底分支是
+    // 「用户名或口令不正确」——于是口令明明对的人被告知口令错，
+    // 消息里还带着 dataDir 绝对路径。消息只留 errno，原始错误挂在 cause 上。
     async writeSession(sessionId, record) {
-      await ensureDirectory(sessionsRoot);
       const target = sessionPath(sessionId);
       return withWriteLock(target, async () => {
-        await atomicWriteJson(target, record);
+        try {
+          await ensureDirectory(sessionsRoot);
+          await atomicWriteJson(target, record);
+        } catch (error) {
+          if (error instanceof AuthStoreError) throw error;
+          const errno = typeof error?.code === "string" ? error.code : "no errno";
+          throw new AuthStoreError("AUTH_RECORD_UNWRITABLE", `auth record could not be written (${errno})`, {
+            cause: error
+          });
+        }
         return structuredClone(record);
       });
     },

@@ -18,12 +18,16 @@ import { createCreativeProjectService } from "./creative-project-service.mjs";
 import { createFakeCreativeProvider } from "./creative-provider.mjs";
 import { creativeProviderFromEnv } from "./llm-provider.mjs";
 import { createConceptAssetStore } from "./concept-asset-store.mjs";
-import { createConceptAssetService, parseUnclearRegions } from "./concept-asset-service.mjs";
+import {
+  CONCEPT_ASSET_PUBLIC_MESSAGES,
+  createConceptAssetService,
+  parseUnclearRegions
+} from "./concept-asset-service.mjs";
 import { createFakeConceptProvider } from "./concept-provider.mjs";
 import { createPartPlanService } from "./part-plan-service.mjs";
 import { createPartTaskService } from "./part-task-service.mjs";
 import { createModelAssetStore } from "./model-asset-store.mjs";
-import { createModelAssetService } from "./model-asset-service.mjs";
+import { MODEL_ASSET_PUBLIC_MESSAGES, createModelAssetService } from "./model-asset-service.mjs";
 import { createProjectOverviewService } from "./project-overview-service.mjs";
 import { hasCompletePackaging, validateMaterialSpec } from "./project-palette.mjs";
 import { createProjectPaletteService } from "./project-palette-service.mjs";
@@ -47,7 +51,12 @@ import {
   createAuth,
   sessionIdFromRequest
 } from "./auth.mjs";
-import { createUsageQuota, describeQuotaConfig, loadQuotaConfig } from "./usage-quota.mjs";
+import {
+  USAGE_NOT_APPLICABLE,
+  createUsageQuota,
+  describeQuotaConfig,
+  loadQuotaConfig
+} from "./usage-quota.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
@@ -166,36 +175,64 @@ function httpError(code, message, statusCode, extra = {}) {
 }
 
 /**
- * 仓库自己拥有、确认不含路径的错误码：**照原样回，不被固定文案抹掉**。
+ * 仓库自己拥有的错误码：**说出它自己那句话，不被固定文案抹掉**。
  *
- * 500 的响应改成一句固定文案，理由是底层错误的 message 里就带着 dataDir 绝对路径
- * （`EEXIST: ... mkdir 'C:\Users\...'`），门槛 6 优先于门槛 7。但那条规则声明的是
- * 「500 响应**形状**」，被一并换掉的却是**内容**：下面这些 code 是这个仓库自己抛的，
- * message 是我们自己写的中文，逐条看过——只有记录种类和账本日期行号，
- * 没有路径、没有别人的 id、也不会把厂商原文透出来。
+ * 500 的响应改成一句固定文案，理由是底层错误的 message 里就带着 dataDir 绝对路径，
+ * 门槛 6 优先于门槛 7。但那条规则声明的是「500 响应**形状**」，被一并换掉的却是
+ * **内容**：下面这些 code 是这个仓库自己抛的，逐条看过——只有记录种类、
+ * 账本日期行号和模型部件名，没有路径、没有别人的 id，也不会把厂商原文透出来。
  *
  * 「你的项目文件坏了」和「服务器出问题了」是两件事：前者用户拿着 code 就知道
  * 该去修哪一份数据，后者他只能干等。混成一句，等于把一条可行动的答复删掉。
  *
- * 这份名单只能手工加。加一个 code 进来之前必须确认它的 message 里没有路径、
- * 没有别人的 id：把「自己抛的就放行」写成一条通则，迟早会放行一条带路径的。
+ * 值的两种写法，差别是**这句话由谁说**：
+ *
+ * - `null`：说错误自己那句 message。只有当这个 code 在全仓的**每一处**抛出点
+ *   都写着一句路径无关的中文时才能这么写。
+ * - 字符串：不管谁抛的，一律说这一句。给那些「服务层有中文文案、仓储层却抛英文诊断」
+ *   的 code 用。仓储的错误并不总经过服务层：已知的一条是
+ *   part-task-service.submitPatternBatch 直接调 modelAssetStore.listAssets，
+ *   它抛的 MODEL_ASSET_CORRUPTED 带着英文诊断一路走到这个出口。
+ *   概念图那几个今天只经服务层出去（listAssets 把坑掉的那几条收进了 diagnostics），
+ *   同样写成固定文案：这份名单不该建立在「今天没有别的调用方」这件事上。
+ *   这几句从各自服务的对外文案表里取，不在这里另抄一份。
+ *
+ * 这份名单只能手工加，加之前必须逐条确认那个 code 的**每一处**抛出点：
+ * 把「自己抛的就放行」写成一条通则，迟早会放行一条带路径的。
+ *
+ * **刻意没有收进来的**：SYMLINK_NOT_ALLOWED / PATH_OUTSIDE_STORE /
+ * INVALID_STORE_DIRECTORY。它们说的是「这台机器上的存储目录被布置坏了」——
+ * 那正是「服务器出问题了」本身，用户拿着它一件事也做不了；而且同一组 code
+ * 在 auth-store 里说的是另一个子系统的目录，放行等于替四个 store 一起发言。
  */
-const SELF_OWNED_FAILURE_CODES = new Set([
-  // creative-project-store 的各类「这份 JSON 坏了」。message 一律是
-  // 「<记录种类>不是有效的 JSON。」，不含任何路径。
-  "CREATIVE_PROJECT_CORRUPT",
-  "DESIGN_REVISION_CORRUPT",
-  "CONVERSATION_CORRUPT",
-  "PART_PLAN_CORRUPT",
-  "PART_TASK_CORRUPT",
-  "PART_SHAPE_CORRUPT",
-  "ASSEMBLY_CORRUPT",
-  "TRIAL_WEIGHING_CORRUPT",
-  "BOM_CORRUPT",
-  "PALETTE_CORRUPT",
+const SELF_OWNED_FAILURES = new Map([
+  // creative-project-store 的各类「这份 JSON 坏了」。收进 null 这一档的依据是
+  // **每一处抛出点都写着一句路径无关的中文**，不是「只有一处抛」——
+  // 这几个码有多处抛出点（CREATIVE_PROJECT_CORRUPT 三处、CONVERSATION_CORRUPT 两处），
+  // 其中两处说的是「…指派归属之前要先把它修好。」而不是「…不是有效的 JSON。」。
+  // 逐处核对过：全是中文、全不带路径。写成「只有一处抛」是一句没核对过的依据，
+  // 而依据本身错了，这一档的合法性就无从谈起。
+  ["CREATIVE_PROJECT_CORRUPT", null],
+  ["DESIGN_REVISION_CORRUPT", null],
+  ["CONVERSATION_CORRUPT", null],
+  ["PART_PLAN_CORRUPT", null],
+  ["PART_TASK_CORRUPT", null],
+  ["PART_SHAPE_CORRUPT", null],
+  ["ASSEMBLY_CORRUPT", null],
+  ["TRIAL_WEIGHING_CORRUPT", null],
+  ["BOM_CORRUPT", null],
+  ["PALETTE_CORRUPT", null],
   // usage-quota 的账本坏了。message 里只有 `<日期>.jsonl` 与行号，
   // 运维照着就能找到那一行；对用户则说明「不是你这次操作有问题」。
-  "USAGE_LOG_CORRUPT"
+  ["USAGE_LOG_CORRUPT", null],
+  // 「图出了、钱花了、盘上没存下」。只在 concept-asset-service 里构造一处，
+  // 文案是我们自己写的中文。这一条到不了调用方，那个修复对外就等于没做。
+  ["CONCEPT_ASSET_PERSIST_FAILED", null],
+  // 下面四个的仓储层抛的是英文诊断，一律固定说服务层那句中文。
+  ["CONCEPT_ASSET_CORRUPTED", CONCEPT_ASSET_PUBLIC_MESSAGES.CONCEPT_ASSET_CORRUPTED],
+  ["MODEL_ASSET_CORRUPTED", MODEL_ASSET_PUBLIC_MESSAGES.MODEL_ASSET_CORRUPTED],
+  ["MISSING_PART_BINARY", MODEL_ASSET_PUBLIC_MESSAGES.MISSING_PART_BINARY],
+  ["INVALID_MODEL_ASSET", MODEL_ASSET_PUBLIC_MESSAGES.INVALID_MODEL_ASSET]
 ]);
 
 /**
@@ -208,8 +245,27 @@ export const OWNERSHIP_ASSIGN_HINT =
   "指派归属：在服务器上运行 `node scripts/assign-owner.mjs list` 看待指派清单，"
   + "再用 `node scripts/assign-owner.mjs assign --owner <用户名> ...` 指派（加 --yes 才真的落盘）。";
 
-const isSelfOwnedFailure = (error) => (
-  typeof error?.code === "string" && SELF_OWNED_FAILURE_CODES.has(error.code)
+/**
+ * 读不出来的记录的下一步，和上面那句**不是同一件事**。
+ *
+ * assign-owner 工具自己就拒绝指派这一类（「指派救不了它们，得先去修数据」），
+ * 给它们附一句指派提示等于给运维一条跑不通的下一步；单用户模式下更糟——
+ * 那台机器上没有「归属」这回事，照着跑 assign 反而会给记录盖上一个不可逆的真 ownerId。
+ */
+export const OWNERSHIP_REPAIR_HINT =
+  "这几条读不出来，指派归属救不了它们：先去看那几份记录本身（JSON 是不是写坏了、"
+  + "文件在不在），修好之后它们会自己回到列表里。";
+
+export const isSelfOwnedFailure = (error) => (
+  typeof error?.code === "string" && SELF_OWNED_FAILURES.has(error.code)
+);
+
+/**
+ * 这条自己拥有的错误对外说哪一句：名单里写死了就说那一句，写的是 null 就说它自己那句。
+ * 两种都说不出来时返回 null＝「不知道这条该怎么讲」，由调用方回落到固定文案。
+ */
+export const selfOwnedMessage = (error) => (
+  SELF_OWNED_FAILURES.get(error.code) ?? describeErrorMessage(error)
 );
 
 /**
@@ -224,11 +280,30 @@ const isSelfOwnedFailure = (error) => (
  */
 function sendLegacyError(response, error, fallbackStatus = 500) {
   const status = error?.statusCode ?? fallbackStatus;
-  // 自己拥有的那几个 code 即使落在 5xx 也照原样说：见 SELF_OWNED_FAILURE_CODES。
-  const message = (status < 500 || isSelfOwnedFailure(error))
-    ? describeErrorMessage(error)
-    : null;
+  // 落到 5xx 的那一条必须在服务端留下痕迹（见 sendCreativeProjectError 里的同一段）。
+  // Phase 0 这批路由的响应体里没有 requestId，所以这里只能靠时间与栈对起来——
+  // 不完美，但比一条都不写强：不写的话那句固定文案就是这条错误存在过的全部痕迹。
+  if (status >= 500) emitServerFailure(null, error);
+  // 自己拥有的那几个 code 即使落在 5xx 也照原样说：见 SELF_OWNED_FAILURES。
+  const message = isSelfOwnedFailure(error)
+    ? selfOwnedMessage(error)
+    : (status < 500 ? describeErrorMessage(error) : null);
   sendJson(response, status, { error: message ?? "服务器暂时无法处理此请求。" });
+}
+
+/**
+ * 服务端那一份痕迹。
+ *
+ * 对外的 500 已经被换成固定文案（底层错误的 message 带着 dataDir 绝对路径），
+ * 而那条取舍能成立的前提是「运维还能从日志里查到」。以前只有最外层那个
+ * catch-all 写，而绝大多数创意路由都被自己的 try/catch 接住、根本走不到那里——
+ * 于是响应体里那个 requestId 对不上任何东西，前提对最常走的那条路径不成立。
+ *
+ * 只写 5xx：4xx 是调用方写错了，每条都写会把真正的事故盖在噪声里。
+ */
+function emitServerFailure(requestId, error) {
+  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  process.emitWarning(requestId === null ? detail : `[${requestId}] ${detail}`);
 }
 
 function sendCreativeProjectError(response, error, requestId) {
@@ -254,11 +329,14 @@ function sendCreativeProjectError(response, error, requestId) {
   const unexpected = status === 500
     && !Object.hasOwn(standardMessages, code)
     && !isSelfOwnedFailure(error);
+  if (status >= 500) emitServerFailure(requestId, error);
   sendJson(response, status, {
     code: unexpected ? "INTERNAL_ERROR" : code,
     message: unexpected
       ? standardMessages.INTERNAL_ERROR
-      : (standardMessages[code] ?? describeErrorMessage(error) ?? standardMessages.INTERNAL_ERROR),
+      : (standardMessages[code]
+        ?? (isSelfOwnedFailure(error) ? selfOwnedMessage(error) : describeErrorMessage(error))
+        ?? standardMessages.INTERNAL_ERROR),
     fieldErrors: error?.fieldErrors ?? [],
     requestId,
     ...(error?.currentRevision !== undefined ? { currentRevision: error.currentRevision } : {})
@@ -1222,38 +1300,22 @@ async function parseUpload(request) {
 }
 
 /**
- * 落盘形态与对外形态是**两件事**。
- *
- * publicJob 是给前端看的固定白名单；job.json 写的一直是它，所以往内存里的 job
- * 挂 ownerId 不会进盘——重启后所有任务都会退化成「无归属老数据」，
- * 而且同进程内存命中时测试根本看不出来。这里单独拼一份落盘形态：
- * 归属只进盘，不进响应（身份不该出现在对外的任务列表里）。
- *
- * `ownerStampOnDisk` 是**盘上那份记录写没写 ownerId** 的原样复刻，不是当前请求者。
- * 要它的理由：单用户模式下 legacy-store 的 ownerStampFor 判的是「传进来的这条记录
- * 有没有 ownerId 字段」，而 publicJob 是一张白名单、永远没有这个字段。
- * 不把盘上那一份带回去，单用户模式跑一次首页就会把多租户时期写下的归属抹平——
- * 那是不可逆的数据损坏，原主人再也拿不回来。
- */
-function storedJob(job) {
-  return { ...publicJob(job), ...(job.ownerStampOnDisk ?? {}) };
-}
-
-/**
  * 任务落盘的**唯一**出口，必须经 legacyStore。
  *
  * 这里以前是一句 writeFile，于是 ownerStampFor（legacy-store 里那条
  * 「单用户模式绝不抹掉盘上已有归属」的规则）对任务这一类根本没被调用过：
  * 全仓 writeJobRecord 一个调用方都没有。规则写在 store 里、写盘却绕过 store，
  * 那条规则就只是一段注释。
+ *
+ * 落盘写的就是 publicJob 那张白名单，**不**再拼一份带归属戳的副本。
+ * 以前这里多一层 storedJob，把「盘上那份记录写没写 ownerId」带回去，
+ * 注释声称它拦着一次不可逆的数据损坏。那句话是假的：writeJobRecord
+ * 在写之前会**现读盘上那份**并明写「不采信调用方带来的那一份」，
+ * 于是：job.json 已存在时那个戳永远被忽略，job.json 还不存在时它恒为空。
+ * 同一件事两处注释互相矛盾，而真正的保护只在 store 那一处。
  */
 async function persistJob(legacyStore, job) {
-  await legacyStore.writeJobRecord(job.id, storedJob(job), job.ownerId);
-}
-
-/** 从盘上读回来的记录里，把归属戳原样摘出来：没有这个字段就是没有，不补 null。 */
-function ownerStampOf(stored) {
-  return Object.hasOwn(stored ?? {}, "ownerId") ? { ownerId: stored.ownerId } : {};
+  await legacyStore.writeJobRecord(job.id, publicJob(job), job.ownerId);
 }
 
 async function ensureJobProvenance(legacyStore, job) {
@@ -1697,12 +1759,10 @@ async function createJob({ legacyStore, jobs, generationEnv, upload, generationO
       generatorVersion: GENERATOR_VERSION,
       patternSchemaVersion: null
     },
-    // 归属只活在内存与 job.json 上，不进 publicJob（见 storedJob）。
+    // 归属只活在内存里；job.json 上那一份由 legacyStore.writeJobRecord 自己拿主意，
+    // 它在写之前现读盘，不采信这里传下去的任何归属戳。
     ownerId,
     ownershipMode,
-    // 全新的任务，盘上还没有任何一份记录，所以「盘上原本写了什么」是空的
-    // ——空对象＝这条记录本来就没有 ownerId 字段，不是「归属是 null」。
-    ownerStampOnDisk: {},
     jobDir,
     inputPath,
     sourcePath,
@@ -1739,9 +1799,6 @@ async function resolveJob(jobs, legacyStore, id) {
     ...stored,
     ownerId,
     ownershipMode: mode,
-    // stored.ownerId 会被上面这行请求者的 ownerId 盖掉，所以盘上原本那份
-    // 必须在这里单独留一份：单用户模式回写时要靠它把归属原样写回去。
-    ownerStampOnDisk: ownerStampOf(stored),
     ...legacyStore.jobPaths(id, { format: stored.modelSummary?.format })
   };
   if (job.status === "queued" || job.status === "running") {
@@ -1776,7 +1833,10 @@ export function createCrochetGenServer({
   tenancyMode = resolveOwnershipMode(generationEnv),
   // 成本上限（门槛 5）。同样是配置不是代码常量：没配就是不限。
   quotaConfig = null,
-  // 认证的调参口子（并发上限、节流阈值、会话时长）。默认全走 auth.mjs 自己的默认值；
+  // 认证的调参口子（哈希并发上限、排队上限、会话时长）。默认全走 auth.mjs 自己的默认值。
+  // **这里没有「节流阈值」**：应用层的登录限速被明确移除了（见 src/auth.mjs 头部）。
+  // 从前这句写着「节流阈值」，而 createAuth 根本不收这个键、多余属性也不报错——
+  // 照着传一个的人会以为自己开了限速，其实一点保护都没有。
   // 部署时调大了 UV_THREADPOOL_SIZE 就该从这里把 maxConcurrentHashes 一起调大。
   authOptions = null,
   /**
@@ -1874,13 +1934,11 @@ export function createCrochetGenServer({
     store: creativeProjectStore,
     // 候选线材列表也是一个「列全部」入口：即使堵了 /api/trial-profiles，
     // 只要有一个自己的项目 id 就能从这里拿到全站档案。ownerId 必须传进去。
-    // 这也是一处「列全部」：判不出归属的档案在这里同样会被跳过，
-    // 跳过的原因必须留下痕迹，否则候选线材少一条谁也看不出来。
-    listMaterialProfiles: async () => {
-      const listed = await legacyStore.listTrialProfiles({ ownerId: currentOwnerId() });
-      logOwnershipDiagnostics("trial-profiles", listed.diagnostics);
-      return listed;
-    },
+    // 这也是一处「列全部」：判不出归属、读不出来的档案在这里同样会被跳过。
+    // 这里**不**写日志：跳过了几条会随着 listCandidates 的返回值走到路由，
+    // 由那一处的统一出口一次性既写日志又（单用户模式下）指名告诉使用者。
+    // 两处都写就是同一条卡住的记录刷两遍日志。
+    listMaterialProfiles: () => legacyStore.listTrialProfiles({ ownerId: currentOwnerId() }),
     readMaterialProfile: async (id) => {
       const profile = await legacyStore.readTrialProfile(id, currentOwnerId());
       return profile ? decorateTrialProfile(profile) : null;
@@ -2016,40 +2074,58 @@ export function createCrochetGenServer({
     // 那不是空答案，是**编出来的**答案：读不出来时唯一诚实的回答是让这次请求失败。
     const listed = await creativeProjectStore.listProjects({ ownerId: currentOwnerId() });
     const cohort = [];
+    // 「这个项目算不出来」与「这个项目还没开始试钩」必须分开。
+    //
+    // 下面每一处读都可能失败（称重坏了、BOM 坏了、任务列表读不出来、反馈文件读不出来）。
+    // 以前它们各挂一句 `.catch(() => 空)`，于是坏掉的那个项目安静地退成「一条记录都没有」，
+    // 被 `continue` 掉，报告照旧回一个斩钉截铁的 projectCount 与 shortfall，
+    // 而 excluded 是空数组——一个信号都没有。整份报告失败也不对：另外九个项目是好的。
+    // 所以按项目为粒度接住：坏的那个整个不算进首批，并**指名**进 excluded / 服务端日志。
+    const readFailures = [];
     for (const project of listed.items ?? []) {
-      const revisions = await creativeProjectStore.listTrialWeighings(project.id).catch(() => []);
-      const weighings = [];
-      for (const revision of revisions) {
-        const weighing = await creativeProjectStore.readTrialWeighing(project.id, revision)
-          .catch(() => null);
-        // 只收已采信的：保存不等于采信（V2-FR-10）。
-        if (weighing?.status !== "accepted") continue;
-        const comparedBom = await creativeProjectStore
-          .readBomRevision(project.id, weighing.lockedInputs?.bomRevision)
-          .catch(() => null);
-        weighings.push({ weighing, comparison: compareWeighing({ weighing, bom: comparedBom }) });
-      }
+      try {
+        const revisions = await creativeProjectStore.listTrialWeighings(project.id);
+        const weighings = [];
+        for (const revision of revisions) {
+          const weighing = await creativeProjectStore.readTrialWeighing(project.id, revision);
+          // 只收已采信的：保存不等于采信（V2-FR-10）。
+          if (weighing?.status !== "accepted") continue;
+          const bomRevision = weighing.lockedInputs?.bomRevision;
+          // 这一条称重根本没锁 BOM 修订＝**不适用**（没有可比的 BOM），不是「读不出来」。
+          // 两者都给 null，但只有后者是故障，得说出口。
+          const comparedBom = bomRevision === undefined || bomRevision === null
+            ? null
+            : await creativeProjectStore.readBomRevision(project.id, bomRevision);
+          weighings.push({ weighing, comparison: compareWeighing({ weighing, bom: comparedBom }) });
+        }
 
-      // Phase 0 的试钩反馈挂在生成任务上，通过部件任务的 patternJobId 找回来。
-      const tasks = await partTaskService.listTasks(project.id).catch(() => ({ items: [] }));
-      const feedbacks = [];
-      for (const task of tasks.items ?? []) {
-        if (!task.patternJobId) continue;
-        const job = await resolveJob(jobs, legacyStore, task.patternJobId);
-        if (!job) continue;
-        const feedback = await readFeedback(job).catch(() => null);
-        if (feedback) feedbacks.push({ ...feedback, jobId: task.patternJobId });
-      }
+        // Phase 0 的试钩反馈挂在生成任务上，通过部件任务的 patternJobId 找回来。
+        const tasks = await partTaskService.listTasks(project.id);
+        const feedbacks = [];
+        for (const task of tasks.items ?? []) {
+          if (!task.patternJobId) continue;
+          const job = await resolveJob(jobs, legacyStore, task.patternJobId);
+          if (!job) continue;
+          const feedback = await readFeedback(job);
+          if (feedback) feedbacks.push({ ...feedback, jobId: task.patternJobId });
+        }
 
-      // 一条记录都没有的项目不算进首批：它还没开始试钩。
-      if (weighings.length === 0 && feedbacks.length === 0) continue;
-      cohort.push({ projectId: project.id, name: project.name, weighings, feedbacks });
+        // 一条记录都没有的项目不算进首批：它还没开始试钩。
+        if (weighings.length === 0 && feedbacks.length === 0) continue;
+        cohort.push({ projectId: project.id, name: project.name, weighings, feedbacks });
+      } catch (error) {
+        readFailures.push({
+          projectId: project.id,
+          code: error?.code ?? "TRIAL_COHORT_READ_FAILED",
+          message: "这个项目的试钩记录读不出来，没有算进首批统计。"
+        });
+      }
     }
     // 「没算进来的那几条」必须跟着一起交出去。
     // 报告的每个数都是拿 projects 算的，而 listProjects 会把归属未知、读不出来的
     // 记录挡在外面——不说的话，一份「projectCount: 0，还差 10 套」的报告
-    // 看起来和「盘上真的一套都没有」一模一样。
-    return { projects: cohort, listing: listed };
+    // 看起来和「盘上真的一套都没有」一模一样。上面那几条读失败同理。
+    return { projects: cohort, listing: listed, readFailures };
   };
 
   // 登录页与静态资源必须在认证之前放行，否则登录页取不到自己的样式和脚本，
@@ -2093,15 +2169,11 @@ export function createCrochetGenServer({
         return;
       }
       try {
+        // 不传请求来源：应用层的登录限速已经被明确移除，没有任何按来源计数的东西。
+        // 传一个没人用的参数只会让下一个人以为这一层还有一份按来源的账。
         const session = await auth.login({
           username: input?.username,
-          password: input?.password,
-          // 按来源那份节流要有来源才成立。这里给的是 TCP 对端地址：
-          // 部署在反向代理后面时它会变成代理的地址，那时要不要改用
-          // x-forwarded-for 必须由部署方**显式**决定——那个头是客户端能随便写的，
-          // 这里不替他猜一个出来。拿不到地址时干脆不传：
-          // 「不知道来源」不该被塞进同一个桶里跟别人一起计数。
-          source: request.socket?.remoteAddress ?? null
+          password: input?.password
         });
         response.setHeader("set-cookie", buildSessionCookie({
           sessionId: session.sessionId,
@@ -2123,9 +2195,31 @@ export function createCrochetGenServer({
         // 哈希排不上队是服务端忙，不是这次口令不对。**不发 Retry-After**：
         // 前面那些哈希什么时候跑完，这个时刻是不知道的，编一个等于让人照假数字排期。
         if (error?.code === "HASH_QUEUE_FULL") {
+          // 这一条以前是全仓唯一一条**一个字痕迹都不留**的 5xx：用户看到「登录服务繁忙」，
+          // 运维手上一行都没有。而「500 换成固定文案」这条取舍成立的前提，
+          // 正是「运维还能从日志里查到」——留一条例外，那个前提就不成立。
+          log(`[auth] 口令哈希排不上队，登录被拒：requestId=${requestId}`);
           sendJson(response, 503, {
             code: "HASH_QUEUE_FULL",
             message: "登录服务繁忙，请稍后再试。",
+            fieldErrors: [],
+            requestId
+          });
+          return;
+        }
+        // 会话落不了盘是**服务端的事**，不是「口令不正确」——口令明明是对的。
+        // 掉进下面那句 401，用户会反复重输一个没错的口令，而真正该去看盘的人一无所知。
+        // 跟 HASH_QUEUE_FULL 同类：503、**不发 Retry-After**——是目录被文件顶了还是
+        // 备份工具占着，这里不知道，编一个时刻等于让人照假数字排期。
+        // 运维手上得有线索：reason 与 errno 都不带路径，可以安全落日志
+        // （errno 要顺着 cause 链挖，见 errnoOf——包装层自己的 code 不是 errno）；
+        // 响应体里一个都不放。
+        if (error?.code === "SESSION_PERSIST_FAILED") {
+          log(`[auth] 会话写不进去，本次登录未完成：reason=${
+            error.reason ?? "?"} errno=${errnoOf(error) ?? "?"}`);
+          sendJson(response, 503, {
+            code: "SESSION_PERSIST_FAILED",
+            message: "服务器无法保存登录状态，本次登录未完成。",
             fieldErrors: [],
             requestId
           });
@@ -2191,22 +2285,32 @@ export function createCrochetGenServer({
    */
   const logOwnershipDiagnostics = (scope, diagnostics) => {
     const items = diagnostics ?? [];
+    let waitingForAssignment = 0;
+    let broken = 0;
     for (const item of items) {
       log(`[ownership] ${scope} 记录 ${item.id ?? item.projectId} 未列出：${item.code}${
         item.message ? ` ${item.message}` : ""
       }`);
+      // 「等人工指派」和「读不出来」是两种待办，下一步不同。
+      // 判据只能是这条记录自己的 code：拿模式当判据会把多租户下
+      // 那几条真坏掉的记录一并说成「去指派吧」。顺带的结果是单用户模式下
+      // 永远不会出现指派提示：那一侧的 store 不会产出 OWNER_MISSING。
+      if (item.code === "OWNER_MISSING") waitingForAssignment += 1;
+      else broken += 1;
     }
     // 指名报出来还不够：看日志的人得知道下一步去哪儿做。
-    if (items.length > 0) log(`[ownership] ${OWNERSHIP_ASSIGN_HINT}`);
+    if (waitingForAssignment > 0) log(`[ownership] ${OWNERSHIP_ASSIGN_HINT}`);
+    if (broken > 0) log(`[ownership] ${OWNERSHIP_REPAIR_HINT}`);
   };
 
   /**
-   * **四处「列全部」的唯一出口**（门槛 3 + 门槛 7）。
+   * **五处「列全部」的唯一出口**（门槛 3 + 门槛 7）。
    *
-   * 四处都必须经过这一个函数。以前只有三处走它、创意列表把 store 的 listing
-   * 原样发出去，两份实现碰巧对上就被当成「口径统一」——那不是结构保证：
-   * 改这里的口径不会作用到第四处，而多租户下创意列表也因此比另外三处
-   * 多一个恒为空的 diagnostics 键。
+   * 五处：创意项目、试钩档案、生成任务、多部件项目，以及候选线材。
+   * 五处都必须经过这一个函数。历史上出过两次「靠两份实现碰巧对上」的口径统一——
+   * 先是创意列表把 store 的 listing 原样发出去，后是候选线材只写服务端日志、
+   * 响应体里一个字不说。两次的后果一样：改这里的口径不会作用到没走它的那一处，
+   * 而「口径统一」这句话看起来仍然成立。数出口的时候照这里的数，别照别处的注释。
    *
    * 口径只有一条，按模式分两半：
    *
@@ -2239,9 +2343,22 @@ export function createCrochetGenServer({
    * 压根不存在，于是这一整段直接跳过，不会去扫第二遍。
    * 多租户下也只有真有东西卡住时才扫——正常情况下这一段一次都不会跑。
    */
+  // 上一次真的扫过并报出来的那份计数。null＝这个进程还没报过。
+  //
+  // 不加这道闸门的话：只要盘上还有一条没指派的老记录，任何登录者的**每一次**
+  // 刷新都会在 listProjects 已经扫过一遍之后再扫一遍全站目录，直到有人把它指派掉。
+  //
+  // 代价说清楚：判据是**计数**，所以「指派掉一条、同时又坏掉一条」这种数目不变的
+  // 变动不会重扫，日志里那份指名清单会停在上一次。指名清单的权威来源是启动清点
+  // 与 `node scripts/assign-owner.mjs list`，这一处只是运行期间的提醒。
+  let lastUnattributedFingerprint = null;
+
   const logCreativeUnattributed = async (listing) => {
     const summary = listing?.unattributed;
     if (!summary || (summary.ownerMissing === 0 && summary.unreadable === 0)) return;
+    const fingerprint = `${summary.ownerMissing}/${summary.unreadable}`;
+    if (fingerprint === lastUnattributedFingerprint) return;
+    lastUnattributedFingerprint = fingerprint;
     const named = await creativeProjectStore.listUnattributedProjects();
     logOwnershipDiagnostics("creative-projects", [
       ...named.ownerMissing.map((projectId) => ({
@@ -2269,7 +2386,7 @@ export function createCrochetGenServer({
    * 返回值里的 reservation 可能是 null，那表示**没配上限**（不限就是不限，
    * 不是「占了 0 笔」）；settle / release 遇到它就是空操作。
    */
-  const reserveQuota = async (response, requestId, { kind, count = 1 }) => {
+  const reserveQuota = async (response, requestId, { kind, count = 1, upperBoundNote = null }) => {
     if (!usageQuota) return { reservation: null };
     let decision;
     try {
@@ -2290,7 +2407,12 @@ export function createCrochetGenServer({
     response.setHeader("retry-after", String(retryAfterSeconds));
     sendJson(response, 429, {
       code: decision.code,
-      message: decision.message,
+      // 占的那几笔是**上界**时必须在这句话里说明白：否则一个还剩 5 笔额度的人
+      // 看到「本次请求需要 24 次」而那一批实际只会提交 1 条，只会以为额度算错了。
+      // 只往「次数不够」那一条上接：token 那两条拒绝与占几笔无关，接上去只会把人带偏。
+      message: upperBoundNote !== null && decision.code === "USAGE_CALL_LIMIT_REACHED"
+        ? `${decision.message}${upperBoundNote}`
+        : decision.message,
       resetsAt: decision.resetsAt,
       fieldErrors: [],
       requestId
@@ -2308,8 +2430,9 @@ export function createCrochetGenServer({
   const settleQuota = async (decision, options) => {
     if (!decision?.reservation) return;
     // 一律用 calls 逐条给：这样每一笔都带得上 requestId（出事时要能把账上的一行
-    // 和当时那次请求对起来）。N 笔里最多只有一笔带真实用量，其余是 null——
-    // 把一份用量复制到 N 笔上就是编数字，这里从来不那么拼。
+    // 和当时那次请求对起来）。厂商一次调用出 N 份产物、只报一份总用量时，
+    // 写成**一条 count=N 的条目**：那是把「这 N 份共用这一份用量」说明白。
+    // 把一份用量复制到 N 笔上、或者除以 N 摊到每笔上，都是编数字，这里从来不那么拼。
     await usageQuota.settle(decision.reservation, options);
   };
 
@@ -2331,6 +2454,28 @@ export function createCrochetGenServer({
   /** 这个错误是不是「结算自己失败了」——那种情况下占位绝不能退回去。 */
   const isSettlementFailure = (error) => error?.name === "UsageQuotaError"
     || (typeof error?.code === "string" && error.code.startsWith("USAGE_"));
+
+  /**
+   * 从一串包了好几层的错误里挖出真正的 errno。
+   *
+   * 踩过的洞：这里原来写的是 `error.cause?.code`，而因果链是
+   * fs 错误 → AuthStoreError("AUTH_RECORD_UNWRITABLE", { cause: fsError })
+   *          → AuthError("SESSION_PERSIST_FAILED", { cause: authStoreError })，
+   * 所以 `error.cause.code` 恒等于字符串 AUTH_RECORD_UNWRITABLE——
+   * 日志打出来的 `errno=AUTH_RECORD_UNWRITABLE` 跟 reason 说的是同一件事，
+   * 一点新信息都没有，而注释和部署文档都在承诺这里有 errno。
+   *
+   * 这条线索本身是有用的：EEXIST（目录被同名文件顶了，永远不会好）
+   * 与 EBUSY（备份工具占着，一会儿就好）的处置完全不同。
+   * 所以顺着 cause 链一直找到那个真正像 errno 的码。
+   */
+  const ERRNO_PATTERN = /^E[A-Z0-9]+$/;
+  const errnoOf = (error) => {
+    for (let current = error, depth = 0; current && depth < 8; current = current.cause, depth += 1) {
+      if (typeof current.code === "string" && ERRNO_PATTERN.test(current.code)) return current.code;
+    }
+    return null;
+  };
 
   const closeQuotaAfterFailure = async (decision, error, requestId = null) => {
     try {
@@ -2627,7 +2772,11 @@ export function createCrochetGenServer({
         );
         if (request.method === "GET" && paletteCandidatesMatch) {
           try {
-            sendJson(response, 200, await projectPaletteService.listCandidates(paletteCandidatesMatch[1]));
+            // 第五处「列全部」：候选线材是拿全站试钩档案算出来的，跳过的那几条
+            // 走和另外四处同一个出口（scope 也是 trial-profiles，因为跳掉的就是档案）。
+            // 以前这里只写服务端日志：痕迹留给了运维，没留给那个正在挑线的人。
+            const candidates = await projectPaletteService.listCandidates(paletteCandidatesMatch[1]);
+            sendJson(response, 200, withOwnershipDiagnostics("trial-profiles", candidates));
           } catch (error) {
             sendCreativeProjectError(response, error, requestId);
           }
@@ -2763,16 +2912,20 @@ export function createCrochetGenServer({
 
         if (request.method === "GET" && url.pathname === "/api/trial-report") {
           try {
-            const { projects, listing } = await collectTrialCohort();
+            const { projects, listing, readFailures } = await collectTrialCohort();
             const report = buildTrialReport({
               projects,
               generatedAt: new Date().toISOString()
             });
-            // 被挡在报告之外的记录与四处列表同一个口径：单用户指名，多租户只进日志
+            // 被挡在报告之外的记录与五处列表同一个口径：单用户指名，多租户只进日志
             // （见 withOwnershipDiagnostics）。多租户下这个键整个不出现——
             // 「有几条卡住」是一条谁都能读的跨租户信道，不该挂在报告上。
+            //
+            // 进不了响应体的那一半也不能就此消失：readFailures 无论哪种模式都先写日志。
             await logCreativeUnattributed(listing);
-            const excluded = withOwnershipDiagnostics("trial-report", listing).diagnostics;
+            logOwnershipDiagnostics("trial-report", readFailures);
+            const named = withOwnershipDiagnostics("trial-report", listing).diagnostics;
+            const excluded = named === undefined ? undefined : [...named, ...readFailures];
             sendJson(response, 200, excluded === undefined
               ? report
               : { ...report, cohort: { ...report.cohort, excluded } });
@@ -2832,7 +2985,9 @@ export function createCrochetGenServer({
         );
         if (request.method === "POST" && shapeGenerateMatch) {
           try {
-            // 一版轮廓有几个部件，这一次就会建出几份模型（上限 24）。
+            // 一版轮廓有几个部件，这一次就会建出几份部件网格（上限 24）。
+            // 落盘的是**一份** GLB 模型资产，里面装着这 N 个部件——不是 N 份资产，
+            // 但要建的网格确实是 N 份，计量的就是它们。
             // 本机 CPU 没有厂商账单，但「一次请求 N 份产物」的口径不该有两种写法。
             //
             // 读不出这一版轮廓时，产物数是**不知道**——不猜一个数，
@@ -2853,15 +3008,16 @@ export function createCrochetGenServer({
                 shapeGenerateMatch[1],
                 revisionNumber
               );
-              // 建模跑在本机、没有厂商，这条链路上「token 用量」这件事**不适用**。
-              // 账本只有一种 null（＝不知道），表达不了「不适用」，所以这几笔会被
-              // 当成「厂商没报用量」。后果要说清：onUnknownUsage=deny 的部署里，
-              // 本机建模也会把当天的 token 判断压成下界。要分开表达得先改账本。
+              // 建模跑在本机、没有厂商，这条链路上「token 用量」这件事**不适用**，
+              // 而不是「厂商没报、不知道」。账本现在有 USAGE_NOT_APPLICABLE 这个第三种答案，
+              // 这几笔就不再被当成「不知道」：onUnknownUsage=deny 的部署里，
+              // 本机建模不会再把当天的 token 判断压成下界。
               await settleQuota(decision, {
-                calls: Array.from({ length: Math.max(1, shapeCount ?? 1) }, () => ({
+                calls: [{
                   requestId,
-                  usage: null
-                }))
+                  count: Math.max(1, shapeCount ?? 1),
+                  usage: USAGE_NOT_APPLICABLE
+                }]
               });
               sendJson(response, 201, generated);
             } catch (error) {
@@ -3194,7 +3350,13 @@ export function createCrochetGenServer({
             );
             const decision = await reserveQuota(response, requestId, {
               kind: "part-pattern",
-              count: Math.max(1, pendingBefore.size)
+              count: Math.max(1, pendingBefore.size),
+              // 这一笔是按上界占的，被拒时必须说出口：一个还剩 5 笔额度的人
+              // 看到「本次请求需要 24 次」而那一批实际只会提交 1 条，会以为额度算错了。
+              upperBoundNote: "这个次数是上界：它数的是还没有图解的部件任务，"
+                + "实际提交出去的可能更少（已绑本机结果、状态不对、没有唯一已确认模型的都会被跳过）。"
+                + "先按上界占是为了不让一批提交冲出上限，多占的会在提交完成后当场还回。"
+                + "想少占几笔，就先把那几个不想提交的部件处理掉，或者等额度恢复。"
             });
             if (!decision) return;
             let batch;
@@ -3472,10 +3634,10 @@ export function createCrochetGenServer({
                 // 真出了几张就结几笔，多占的当场还回去。
                 //
                 // 用量只有一份：厂商是一次调用出这一批图，只报了一个总数。
-                // 把它除以张数摊到每一笔上就是编数字，所以整份如实记在第一笔上，
-                // 其余几笔的 usage 是 null＝**这一笔单独用了多少不知道**。
-                // 加起来的总量因此是准的；账本据此把当天判成「下界」，
-                // 那是偏保守的一侧，不会让人误以为还没花到。
+                // 所以这几张记成**一条 count=settled 的条目**：这 settled 份产物共用
+                // 厂商报的这一份用量。计次仍然是 settled 笔，总量是准的，
+                // 而且这几笔的用量是**已知**——不再把当天退成「下界」，
+                // deny 部署里一次多图生成也就不会挡住同一个 owner 的后续调用。
                 const produced = Math.max(1, body.images.length);
                 const reserved = decision.reservation?.count ?? produced;
                 if (produced > reserved) {
@@ -3485,10 +3647,7 @@ export function createCrochetGenServer({
                 }
                 const settled = Math.min(produced, reserved);
                 await settleQuota(decision, {
-                  calls: Array.from({ length: settled }, (_unused, index) => ({
-                    requestId,
-                    usage: index === 0 ? providerCall.usage : null
-                  }))
+                  calls: [{ requestId, count: settled, usage: providerCall.usage }]
                 });
               } else {
                 await releaseQuota(decision, "重放已有结果，没有打到厂商");
@@ -3776,11 +3935,11 @@ export function createCrochetGenServer({
       // 真正的原因写进服务端日志——出事时靠 requestId 对起来。
       process.emitWarning(`[${requestId}] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
       // 白名单里那几个 code 是我们自己抛的、确认不含路径，落到这里也照原样说：
-      // 见 SELF_OWNED_FAILURE_CODES。其余一律固定文案。
+      // 见 SELF_OWNED_FAILURES。其余一律固定文案。
       if (isSelfOwnedFailure(error)) {
         sendJson(response, error.statusCode ?? 500, {
           code: error.code,
-          message: describeErrorMessage(error) ?? "服务器暂时无法处理此请求。",
+          message: selfOwnedMessage(error) ?? "服务器暂时无法处理此请求。",
           fieldErrors: [],
           requestId
         });
@@ -3796,18 +3955,19 @@ export function createCrochetGenServer({
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const port = Number.parseInt(process.env.CROCHETGEN_PORT ?? "4173", 10);
-  const host = process.env.CROCHETGEN_HOST ?? "127.0.0.1";
-  const dataDir = path.resolve(process.env.CROCHETGEN_DATA_DIR ?? ".tmp/web-data");
-  // 真 provider 的装配是异步的（要读提示词文件），且**必须在 listen 之前完成**：
 /**
- * 启动时把「等人工指派」的创意项目指名清点一次。
+ * 启动时把「等人工指派」的记录指名清点一次——**四类都点，不是只点创意项目**。
  *
- * listUnattributedProjects() 不收 ownerId：它回答的是「哪些记录卡住了要人处理」，
- * 跟谁在问无关。正因为不收，它绝不能挂到普通会话的路由上——只走服务端日志。
+ * 门槛 3 承诺的是「老数据不会丢，等人工指派」。只点创意项目的话，一台只有 Phase 0
+ * 老数据（生成任务、多部件项目、试钩档案）的部署切到多租户后，启动时一个字都不说，
+ * 而那些记录此刻对每一个登录者都不可见——「等人工指派」这半句操作者根本收不到，
+ * 要等有人碰巧访问 /api/jobs 才有日志。legacy-store 的 listUnattributed()
+ * 就是为这件事准备的，它一次给出另外三类。
+ *
+ * 两个 listUnattributed* 都不收 ownerId：它们回答的是「哪些记录卡住了要人处理」，
+ * 跟谁在问无关。正因为不收，它们绝不能挂到普通会话的路由上——只走服务端日志。
  */
-async function reportUnattributedAtStartup(dataDir) {
+export async function reportUnattributedAtStartup({ dataDir, stderr = process.stderr } = {}) {
   const store = createCreativeProjectStore({
     dataDir,
     mode: "multi",
@@ -3815,21 +3975,41 @@ async function reportUnattributedAtStartup(dataDir) {
     // currentOwnerId 会照常抛，而不是替他猜一个出来。
     currentOwnerId
   });
-  const { ownerMissing, unreadable } = await store.listUnattributedProjects();
-  for (const projectId of ownerMissing) {
-    process.stderr.write(
-      `[ownership] creative-projects 记录 ${projectId} 未列出：OWNER_MISSING 早于多租户的项目，需要人工指派归属。\n`
+  const legacyStore = createLegacyStore({ dataDir, mode: "multi" });
+  const creative = await store.listUnattributedProjects();
+  const legacy = await legacyStore.listUnattributed();
+
+  // 两个 store 的条目形状不同（创意侧只给 projectId，老数据侧自带 scope），
+  // 在这里归一成同一条日志格式。scope 用的是各自 store 说了算的那个词，
+  // 与 assign-owner 的 `<类型>:<id>` 是同一套词，照着抄就能指派。
+  const waitingForAssignment = [
+    ...creative.ownerMissing.map((projectId) => ({ scope: "creative-project", id: projectId })),
+    ...legacy.ownerMissing
+  ];
+  const broken = [
+    ...creative.unreadable.map(({ projectId, code }) => ({ scope: "creative-project", id: projectId, code })),
+    ...legacy.unreadable
+  ];
+
+  for (const { scope, id } of waitingForAssignment) {
+    stderr.write(
+      `[ownership] ${scope} 记录 ${id} 未列出：OWNER_MISSING 早于多租户的记录，需要人工指派归属。\n`
     );
   }
-  for (const { projectId, code } of unreadable) {
-    process.stderr.write(`[ownership] creative-projects 记录 ${projectId} 未列出：${code}\n`);
+  for (const { scope, id, code } of broken) {
+    stderr.write(`[ownership] ${scope} 记录 ${id} 未列出：${code}\n`);
   }
   // 只说「需要人工指派」而不说去哪儿指派，等于给了一句无法行动的通知。
-  if (ownerMissing.length > 0 || unreadable.length > 0) {
-    process.stderr.write(`[ownership] ${OWNERSHIP_ASSIGN_HINT}\n`);
-  }
+  // 「读不出来」那一类的下一步不是指派——assign-owner 对它们明说指派救不了，也拒绝指派。
+  if (waitingForAssignment.length > 0) stderr.write(`[ownership] ${OWNERSHIP_ASSIGN_HINT}\n`);
+  if (broken.length > 0) stderr.write(`[ownership] ${OWNERSHIP_REPAIR_HINT}\n`);
 }
 
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const port = Number.parseInt(process.env.CROCHETGEN_PORT ?? "4173", 10);
+  const host = process.env.CROCHETGEN_HOST ?? "127.0.0.1";
+  const dataDir = path.resolve(process.env.CROCHETGEN_DATA_DIR ?? ".tmp/web-data");
+  // 真 provider 的装配是异步的（要读提示词文件），且**必须在 listen 之前完成**：
   // 一个跑起来了、要到用户点下按钮才发现没配好的服务，比起不来更糟。
   const llmProvider = await creativeProviderFromEnv({ env: process.env });
   // 环境变量到模式的翻译只发生在这一处。认不出的值在这里就抛，
@@ -3871,11 +4051,11 @@ async function reportUnattributedAtStartup(dataDir) {
       ? "租户隔离：已启用（CROCHETGEN_TENANCY=multi），未登录的 /api/* 一律 401。\n"
       : "租户隔离：未启用（单用户本机模式），不要求登录。\n");
     process.stdout.write(`${describeQuotaConfig(quotaConfig)}\n`);
-    // 多租户模式下把「哪些老记录等人工指派」在启动时指名说一次。
+    // 多租户模式下把「哪些老记录等人工指派」在启动时指名说一次，四类一起说。
     // 这份清单跟谁在问无关，所以它只能从这里（服务端日志）出去，
     // 不能挂到任何一条按会话过滤的路由上。
     if (tenancyMode === "multi") {
-      void reportUnattributedAtStartup(dataDir).catch((error) => {
+      void reportUnattributedAtStartup({ dataDir }).catch((error) => {
         process.stderr.write(`[ownership] 待指派记录清点失败：${describeErrorMessage(error) ?? "原因不明"}\n`);
       });
     }
