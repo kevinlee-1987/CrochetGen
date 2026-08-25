@@ -13,6 +13,7 @@ import {
   deriveDownstreamState,
   selectedConceptAssetId
 } from "./invalidation.mjs";
+import { absentTo } from "./absence.mjs";
 
 export function createProjectOverviewService({
   projectStore,
@@ -29,7 +30,7 @@ export function createProjectOverviewService({
     async getOverview(projectId) {
       const project = await projectStore.readProject(projectId);
 
-      const assets = await conceptStore.listAssets(projectId).catch(() => ({ items: [] }));
+      const assets = await conceptStore.listAssets(projectId).catch(absentTo({ items: [] }));
       const selectedConcept = selectedConceptAssetId(assets.items, {
         designRevision: project.confirmedDesignRevision
       });
@@ -42,8 +43,10 @@ export function createProjectOverviewService({
 
       const partPlan = await partPlanService.getLatest(projectId).catch(() => null);
       const confirmedPlan = await partPlanService.getLatestConfirmed(projectId).catch(() => null);
-      const models = await modelAssetService.listAssets(projectId).catch(() => ({ items: [] }));
-      const tasks = await partTaskService.listTasks(projectId).catch(() => ({ items: [] }));
+      // 「还没有」和「坏了」分开：读不出来时总览曾经斩钉截铁地报「一个模型都没有」，
+      // 而这个数正是人判断「这个项目走到哪一步了」的依据。
+      const models = await modelAssetService.listAssets(projectId).catch(absentTo({ items: [] }));
+      const tasks = await partTaskService.listTasks(projectId).catch(absentTo({ items: [] }));
 
       // 逐件展开模型：阶段状态要按每个部件推导，而不是看有没有上传过。
       const modelParts = models.items.flatMap((asset) => asset.parts.map((part) => ({

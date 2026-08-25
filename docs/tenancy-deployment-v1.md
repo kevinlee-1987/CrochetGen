@@ -205,8 +205,11 @@ web-server 的常驻 `jobs` Map 里、起服务后不再刷新，于是运行期
    `/api/trial-profiles`、`/api/projects`、`/api/jobs`
    （`/api/creative-projects` 一直就是这个形状），以及
    `/api/creative-projects/:id/palette/candidates`。
-   加它是为了让坏记录被指名报出来——改造前那是一个吵闹的 500，
-   不报就成了「200 加安静地少一条」。候选线材那一处尤其要说：它是拿全站试钩档案
+   加它是为了让坏记录被指名报出来。改造前四处的表现**并不一致**：
+   `/api/trial-profiles` 与 `/api/projects` 是一个吵闹的 500（裸解析错误），
+   而 `/api/jobs` 改造前**就已经是**「200 加安静地少一条」，
+   `/api/creative-projects` 本来就有 `diagnostics`。
+   换句话说这一条对前两处是「换一种说法」，对 `/api/jobs` 是「从不说变成说」。候选线材那一处尤其要说：它是拿全站试钩档案
    算出来的，跳过一条档案就少一个候选，而正在挑线的人从响应里看不出任何异样。
 2. **`GET /api/trial-report` 多一个 `cohort.excluded`**，一切正常时是空数组。
    里面**会带上项目 id**：这台机器只有一个使用者，说出 id 不泄漏给谁；
@@ -218,15 +221,27 @@ web-server 的常驻 `jobs` Map 里、起服务后不再刷新，于是运行期
    （`{"error":"generation job not found"}` → `{"error":"生成任务不存在。"}`）。
    项目规矩是用户可见文案一律中文，与门槛 7 冲突时按规矩走。
    已确认 `web/` 与 `scripts/` 里没有任何消费方按这些英文串做分支。
-4. **`/api/session` 三个方法都变了。**
+4. **`/api/session` 除 `GET` 外一律 405。**
    - `GET`：404 → 200 + `{"tenancy":"single", …}`。前端靠它判断模式，
      用 404 当探测手段会让首页控制台恒挂一条红色报错。
-   - `POST` / `DELETE`：404 + `text/plain "Not found"` → 405 + JSON
-     `{"code":"TENANCY_NOT_ENABLED", …}`。这条路由在这台机器上**是存在的**，
+   - **其余每一个方法**（`POST` / `DELETE` / `PUT` / `PATCH` / `OPTIONS` / `HEAD`）：
+     404 + `text/plain "Not found"` → 405 + JSON
+     `{"code":"TENANCY_NOT_ENABLED", …}`（`HEAD` 是 405 空体）。
+     写「三个方法」曾经是这份清单自己的一处不准——`OPTIONS` 也在其中，
+     它有实际后果：浏览器的 CORS 预检从「查无此路由」变成「方法不允许」，
+     两者在客户端侧走的错误分支不同。这条路由在这台机器上**是存在的**，
      只是没有登录这件事；`GET` 答 200 而 `DELETE` 答「查无此路由」，
      对调用方来说像是路由消失了。而且 `/api/*` 的调用方一律按 JSON 解析响应，
      回 `text/plain` 会让它们报一个跟这件事毫无关系的错。
-5. **多一个可取的静态资源 `/session-panel.js`**（改造前 404，因为这个文件那时不存在）。
+5. **前端资源：多一个 `/session-panel.js`，另有四份内容变了。**
+   `/session-panel.js` 改造前 404，因为这个文件那时不存在。
+   `web/index.html` 多两个节点（`#session-bar`、`#ownership-notice`，都带 `hidden`）、
+   `web/app.css`、`web/creative-workspace.js`、`web/app.js` 内容也变了。
+   其中 `app.js` 的 `responseJson` 改了错误取值：
+   原来是 `body.error ?? "HTTP " + status`，现在优先读 `body.message`，
+   并且「200 但响应体不是 JSON」从静默返回 null 改成明确报错。
+   **这是用户在屏幕上看得见的差异**：一次创意侧 422，改造前页面显示「HTTP 422」，
+   现在显示服务端那句中文。
    它必须在单用户模式下也能取到：`web/app.js` 无条件 import 它，
    取不到整个前端就起不来；而且第 1 条那份「坏记录指名通知」的渲染就在它里面。
 6. **两条 part-task 错误码的状态变了**，方向是把一个 bug 修好：
@@ -235,13 +250,35 @@ web-server 的常驻 `jobs` Map 里、起服务后不再刷新，于是运行期
    改造前这两条是仓储层的错误直接漏到 HTTP 出口：一次正常的「找不到」被说成服务器故障，
    message 还是英文的。修回去等于把 bug 装回来，所以选择保留并在这里声明。
 
+7. **创意侧 API 的错误文案整体从英文改成了中文**（不只是第 3 条那批 Phase 0 接口）。
+   `creative-project-store.mjs` 里约四十处 `Error("CODE", "英文")` 全部换成中文，
+   最常撞上的是 `CREATIVE_PROJECT_NOT_FOUND`：任何一个不存在的项目 id、
+   任何一条落到通用 404 的子路由，body 从 `"creative project does not exist"`
+   变成「创意项目或请求的项目资源不存在。」。同类还有
+   `DESIGN_REVISION_NOT_FOUND`、`DESIGN_REVISION_CORRUPT`、`CREATIVE_PROJECT_CORRUPT`。
+   理由与第 3 条相同（用户可见文案一律中文），但它一度没被写进这份清单——
+   而这份清单本身就是门槛 7 的判据，清单之外的差异一律算未声明。
+
+8. **落到 500 时 `code` 也被换成 `INTERNAL_ERROR`**，不只是 message。
+   丢 message 是刻意的（怕带 dataDir 路径），丢 `code` 不是同一件事：
+   `code` 里没有路径，而它正是调用方唯一能分支的东西。
+   实测受影响的有 `PALETTE_NOT_FOUND` 与 `PART_PLAN_NOT_FOUND` 这类——
+   同一个 code 走服务层是 404 + 一句中文，走仓储层是 500 + 固定文案，
+   **同一个 code 两种命运**。这一条目前是「已知不准」而不是「刻意设计」：
+   想把它们收进 `SELF_OWNED_FAILURES` 名单，前提是逐处核对它们的每一个抛出点
+   都写着路径无关的中文，那件事还没做。
+
 另外，落到 500 的响应形状统一成了固定文案 JSON（不再回原始 message），
 理由是底层错误的 message 里带着 dataDir 绝对路径。
 **例外是一份手工维护的名单**（`SELF_OWNED_FAILURES`）：仓库自己抛的那几个 code
 照实说，因为「你的项目文件坏了」和「服务器出问题了」是两件事。名单分两种写法：
 
-- 只有一处抛、写的就是中文的（各类 `*_CORRUPT`、`USAGE_LOG_CORRUPT`、
+- **每一处抛出点都写着路径无关的中文**的（各类 `*_CORRUPT`、`USAGE_LOG_CORRUPT`、
   `CONCEPT_ASSET_PERSIST_FAILED`）→ 说它自己那句。
+  判据是「每一处」而不是「只有一处」：这几个码有多处抛出点
+  （`CREATIVE_PROJECT_CORRUPT` 三处、`CONVERSATION_CORRUPT` 两处），
+  其中两处说的是「…指派归属之前要先把它修好。」而不是「…不是有效的 JSON。」。
+  往名单里加之前必须把那个码的**每一处**抛出点都看一遍。
 - 服务层有中文、仓储层却抛英文诊断的（`CONCEPT_ASSET_CORRUPTED`、
   `MODEL_ASSET_CORRUPTED`、`MISSING_PART_BINARY`、`INVALID_MODEL_ASSET`）
   → 不管谁抛的，一律说服务层那句中文。仓储的错误并不总经过服务层

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { buildPartTask, canTransition, deriveIdempotencyKey, validatePartTask } from "./part-task.mjs";
 import { modelPartInvalidation, partTaskInvalidation } from "./invalidation.mjs";
 import { isReadyForPattern } from "./model-asset.mjs";
+import { absentTo } from "./absence.mjs";
 
 export class PartTaskServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -93,8 +94,11 @@ export function createPartTaskService({
 
     // 走标准化那条路的任务还要看它绑的那个模型部件现在怎么样了。
     // 只读一次已确认资产列表，逐个任务查表。
+    // 「还没有模型资产」是空清单；「元数据坏了」是故障，必须让它抛出去。
+    // 咽下去的后果不是「传不动」，是**给出一个编出来的结论**：
+    // 失效传播会由一份空清单推出「每条任务都没过期」，而真相是无从判断。
     const confirmedAssets = modelAssetStore
-      ? (await modelAssetStore.listAssets(projectId).catch(() => ({ items: [] })))
+      ? (await modelAssetStore.listAssets(projectId).catch(absentTo({ items: [] })))
         .items.filter((asset) => asset.confirmedAt !== null)
       : [];
 

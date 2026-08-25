@@ -10,6 +10,7 @@
 
 import { buildProjectPackage, packageEntries } from "./project-package.mjs";
 import { createStoreZip } from "./zip-store.mjs";
+import { absentTo } from "./absence.mjs";
 
 export class ProjectPackageServiceError extends Error {
   constructor(code, message, { statusCode = 422 } = {}) {
@@ -46,7 +47,10 @@ export function createProjectPackageService({
    * 用户会去重跑一个其实已经跑过的任务。
    */
   const collectPatterns = async (projectId, plan) => {
-    const tasks = await partTaskService.listTasks(projectId).catch(() => ({ items: [] }));
+    // 读不出来不是「还没有图解」。上面那段注释已经写明白说错话的代价：
+    // 用户会去重跑一个其实已经跑过的任务。这里同样——记录坏了要说出来，
+    // 而不是让这份包安静地少几件东西。
+    const tasks = await partTaskService.listTasks(projectId).catch(absentTo({ items: [] }));
     const byPart = new Map((tasks.items ?? []).map((task) => [task.partId, task]));
 
     const patterns = [];
@@ -101,9 +105,12 @@ export function createProjectPackageService({
     }
 
     const { patterns, stalePartIds } = await collectPatterns(projectId, plan);
-    const palette = await paletteService.getPalette(projectId).catch(() => null);
-    const assemblyReport = await assemblyService.getLatest(projectId).catch(() => null);
-    const bomReport = await bomService.getLatest(projectId).catch(() => null);
+    // 同一条规矩：还没有配色 / 还没有装配 / 还没有 BOM 都是空，
+    // 但它们**存在却读不出来**时不能也被读成「还没有」——
+    // 那会让这份包安静地少掉一整块，而缺口清单里一个字都不提。
+    const palette = await paletteService.getPalette(projectId).catch(absentTo(null));
+    const assemblyReport = await assemblyService.getLatest(projectId).catch(absentTo(null));
+    const bomReport = await bomService.getLatest(projectId).catch(absentTo(null));
 
     return buildProjectPackage({
       project,
@@ -119,8 +126,10 @@ export function createProjectPackageService({
       bomCoefficientsNotice: bomReport?.invalidation?.coefficientsNotice ?? null,
       bomMissingSummary: bomReport?.missingSummary ?? [],
       bomNotes: bomReport?.notes ?? [],
-      trialWeighings: await listTrialWeighings(projectId).catch(() => []),
-      calibrationSuggestion: await readCalibrationSuggestion(projectId).catch(() => null),
+      // 一条读不出来的已采信称重，咽下去之后在包里表现为「这个项目没做过试钩」——
+      // 而用户正拿着这份包照着钩。这是所有被吞掉的失败里代价最重的一处。
+      trialWeighings: await listTrialWeighings(projectId).catch(absentTo([])),
+      calibrationSuggestion: await readCalibrationSuggestion(projectId).catch(absentTo(null)),
       generatedAt: now()
     });
   };

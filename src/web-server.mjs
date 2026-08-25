@@ -51,6 +51,7 @@ import {
   createAuth,
   sessionIdFromRequest
 } from "./auth.mjs";
+import { absentTo } from "./absence.mjs";
 import {
   USAGE_NOT_APPLICABLE,
   createUsageQuota,
@@ -1982,17 +1983,21 @@ export function createCrochetGenServer({
     // 只把已采信的称重连同它的三列比较交出去。置信 A 是「这一版对上了」，
     // 只有把 BOM 和称重放在一起才答得出来。
     listVerifications: async (projectId) => {
-      const revisions = await creativeProjectStore.listTrialWeighings(projectId).catch(() => []);
+      // 「还没有称重」是空清单；「有一条读不出来」是故障，必须让它抛出去。
+      // 同一份坏数据在 GET /trial-weighings 上是 500，这里咽下去就等于
+      // 两条路对同一件事给了两种答案，而其中一种是编出来的。
+      const revisions = await creativeProjectStore.listTrialWeighings(projectId)
+        .catch(absentTo([]));
       const verifications = [];
       for (const revision of revisions) {
         const weighing = await creativeProjectStore.readTrialWeighing(projectId, revision)
-          .catch(() => null);
+          .catch(absentTo(null));
         if (weighing?.status !== "accepted") continue;
         // 直接拿原始修订算比较。**不要**回头去调称重服务：那条路会再去读 BOM 报告，
         // 而 BOM 报告又要读所有已采信的称重——两边互相调用，一个请求就挂死进程。
         const comparedBom = await creativeProjectStore
           .readBomRevision(projectId, weighing.lockedInputs?.bomRevision)
-          .catch(() => null);
+          .catch(absentTo(null));
         verifications.push({ weighing, comparison: compareWeighing({ weighing, bom: comparedBom }) });
       }
       return verifications;
@@ -2026,15 +2031,18 @@ export function createCrochetGenServer({
     // 只收已采信的：保存不等于采信（V2-FR-10）。比较直接拿原始 BOM 修订算，
     // 不走会去推导置信 A 的那条路——那条路会绕回来读称重，两边互相调用。
     listTrialWeighings: async (projectId) => {
-      const revisions = await creativeProjectStore.listTrialWeighings(projectId).catch(() => []);
+      const revisions = await creativeProjectStore.listTrialWeighings(projectId)
+        .catch(absentTo([]));
       const entries = [];
       for (const revision of revisions) {
+        // 与上一处同一条规矩：读不出来是故障，不是「没做过试钩」。
+        // 咽下去的后果在这条链路上最重——用户正拿着这份包照着钩。
         const weighing = await creativeProjectStore.readTrialWeighing(projectId, revision)
-          .catch(() => null);
+          .catch(absentTo(null));
         if (weighing?.status !== "accepted") continue;
         const comparedBom = await creativeProjectStore
           .readBomRevision(projectId, weighing.lockedInputs?.bomRevision)
-          .catch(() => null);
+          .catch(absentTo(null));
         entries.push({ weighing, comparison: compareWeighing({ weighing, bom: comparedBom }) });
       }
       return entries;
