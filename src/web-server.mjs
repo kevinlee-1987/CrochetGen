@@ -74,6 +74,10 @@ const parametersScriptPath = path.join(projectRoot, "web", "parameters.js");
 const creativeWorkspaceScriptPath = path.join(projectRoot, "web", "creative-workspace.js");
 const sessionPanelScriptPath = path.join(projectRoot, "web", "session-panel.js");
 const modelStatusScriptPath = path.join(projectRoot, "web", "model-status.js");
+const proportionPreviewScriptPath = path.join(projectRoot, "web", "proportion-preview.js");
+// 布局是纯函数，浏览器与 Node 测试共用**同一份**：
+// 各写一份的话，测试守住的就不是页面上真正在跑的那个算法。
+const proportionCoreScriptPath = path.join(projectRoot, "src", "proportion-preview.mjs");
 const loginPagePath = path.join(projectRoot, "web", "login.html");
 const loginScriptPath = path.join(projectRoot, "web", "login.js");
 const cliPath = path.join(projectRoot, "src", "cli.mjs");
@@ -2185,6 +2189,8 @@ export function createCrochetGenServer({
     ["/creative-workspace.js", { file: creativeWorkspaceScriptPath, contentType: "text/javascript" }],
     ["/session-panel.js", { file: sessionPanelScriptPath, contentType: "text/javascript" }],
     ["/model-status.js", { file: modelStatusScriptPath, contentType: "text/javascript" }],
+    ["/proportion-preview.js", { file: proportionPreviewScriptPath, contentType: "text/javascript" }],
+    ["/proportion-preview-core.js", { file: proportionCoreScriptPath, contentType: "text/javascript" }],
     // 登录页只在多租户模式下存在：单用户本机应用没有登录这件事。
     ...(multiTenant
       ? [

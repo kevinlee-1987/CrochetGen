@@ -3540,6 +3540,16 @@ export function mountCreativeWorkspace(root = document) {
     renderPaletteList();
     renderPartsList();
     renderPartsValidation();
+    // 比例预览走 document 事件，**不 import** 那个模块：
+    // 这个文件的纯函数要能在 Node 测试里被直接载入，而 proportion-preview.js
+    // 在模块顶层就 querySelector。第五处要报数据时照这条走，别加 import。
+    document.dispatchEvent(new CustomEvent("crochetgen:parts-changed", {
+      detail: {
+        parts: structuredClone(draftParts),
+        palette: structuredClone(draftPalette),
+        targetDimensionsMm: designBaseSpec?.targetDimensionsMm ?? null
+      }
+    }));
   }
 
   function renderTemplateButtons() {

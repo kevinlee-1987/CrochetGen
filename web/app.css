@@ -993,3 +993,12 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .model-config-error { margin: 0; font-size: 12px; line-height: 1.6; color: var(--coral-dark); }
 .model-config-error:empty { display: none; }
 .model-config :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* 比例预览。图注和排除清单是这块的一部分，不是装饰——
+   少画一个部件而不说，人会以为部件计划里就没有它。 */
+.proportion-caption { margin: 0 0 10px; color: var(--muted-on-deep); font-size: 12px; line-height: 1.6; }
+.proportion-preview { display: block; }
+.proportion-preview svg { display: block; width: 100%; height: auto; max-height: 360px; }
+.proportion-empty { margin: 0; color: var(--muted-on-deep); font-size: 13px; }
+.proportion-excluded { margin: 10px 0 0; color: var(--coral-dark); font-size: 12px; line-height: 1.6; }
+.proportion-excluded:empty { display: none; }

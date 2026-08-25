@@ -323,6 +323,22 @@
             <p id="parts-error" class="design-field-error" role="alert"></p>
           </section>
 
+          <section class="parts-section" aria-labelledby="proportion-title">
+            <div class="parts-section-heading">
+              <h3 id="proportion-title">比例预览</h3>
+            </div>
+            <!-- 这块图只反映**尺寸比例**。项目不推导装配关系，
+                 画一张「组装好的玩偶」等于凭空发明几何——那种图看起来最有用，
+                 而它给出的每一个位置都是编的。图注必须留着。 -->
+            <p class="proportion-caption">
+              只反映<strong>尺寸比例</strong>：部件按真实尺寸画成椭圆，虚线框是设计规格上的整体目标尺寸。
+              这<strong>不是</strong>装配预览，也<strong>不表示</strong>部件的真实形状与安装位置——
+              形状要到轮廓那一步才有。
+            </p>
+            <div id="proportion-preview" class="proportion-preview"></div>
+            <p id="proportion-excluded" class="proportion-excluded" role="status" aria-live="polite"></p>
+          </section>
+
           <div class="design-actions">
             <button id="parts-save" type="button">保存部件与颜色</button>
           </div>
