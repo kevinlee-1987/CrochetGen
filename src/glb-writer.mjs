@@ -1,0 +1,182 @@
+// glTF / GLB 序列化（F-02 从 scripts/glb-fixtures.mjs 挪过来）。
+//
+// 挪的原因很简单：生产代码要生成 GLB 了，而它不该反向依赖测试脚本。
+// 这里只管**怎么把网格写成 GLB**，不管网格从哪来——
+// 测试夹具的那几个形状仍然留在 scripts/glb-fixtures.mjs 里。
+//
+// 一个字节都没改，只是换了地方。
+
+const MAGIC = 0x46546c67;
+const CHUNK_JSON = 0x4e4f534a;
+const CHUNK_BIN = 0x004e4942;
+
+const COMPONENT_FLOAT = 5126;
+const COMPONENT_UINT = 5125;
+const MODE_TRIANGLES = 4;
+
+function align4(value) {
+  return (value + 3) & ~3;
+}
+
+/**
+ * 轴对齐长方体，12 个三角形。顶点按面复制，保证每个面法向独立——
+ * 这样它在拓扑上仍是一个闭合连通体，但顶点会被去重逻辑合并，正好用来验证去重。
+ */
+
+function writeMeshBuffers(objects) {
+  const chunks = [];
+  const accessors = [];
+  const bufferViews = [];
+  let offset = 0;
+
+  const push = (buffer, target) => {
+    const padded = align4(offset);
+    if (padded > offset) {
+      chunks.push(Buffer.alloc(padded - offset));
+      offset = padded;
+    }
+    chunks.push(buffer);
+    const view = { buffer: 0, byteOffset: offset, byteLength: buffer.length, ...(target ? { target } : {}) };
+    offset += buffer.length;
+    bufferViews.push(view);
+    return bufferViews.length - 1;
+  };
+
+  for (const object of objects) {
+    const positions = Buffer.alloc(object.positions.length * 12);
+    const minimum = [Infinity, Infinity, Infinity];
+    const maximum = [-Infinity, -Infinity, -Infinity];
+    object.positions.forEach((vertex, index) => {
+      vertex.forEach((value, axis) => {
+        positions.writeFloatLE(value, index * 12 + axis * 4);
+        minimum[axis] = Math.min(minimum[axis], value);
+        maximum[axis] = Math.max(maximum[axis], value);
+      });
+    });
+    const positionView = push(positions, 34962);
+    accessors.push({
+      bufferView: positionView,
+      componentType: COMPONENT_FLOAT,
+      count: object.positions.length,
+      type: "VEC3",
+      min: minimum,
+      max: maximum
+    });
+
+    const indices = Buffer.alloc(object.indices.length * 4);
+    object.indices.forEach((value, index) => indices.writeUInt32LE(value, index * 4));
+    const indexView = push(indices, 34963);
+    accessors.push({
+      bufferView: indexView,
+      componentType: COMPONENT_UINT,
+      count: object.indices.length,
+      type: "SCALAR"
+    });
+  }
+
+  return { binary: Buffer.concat(chunks), accessors, bufferViews };
+}
+
+/**
+ * 从一份对象规格构造完整的 glTF JSON 与二进制块。
+ * `objects[].matrix` 若给出则作为节点局部变换，`parent` 用于制造节点层级。
+ */
+export function buildGltfDocument({ objects, materials = [], generator = "crochetgen-fixture", extras = {} }) {
+  const { binary, accessors, bufferViews } = writeMeshBuffers(objects);
+
+  const meshes = objects.map((object, index) => ({
+    name: `${object.name}_mesh`,
+    primitives: [{
+      attributes: { POSITION: index * 2 },
+      indices: index * 2 + 1,
+      mode: object.mode ?? MODE_TRIANGLES,
+      ...(object.materialIndex === undefined ? {} : { material: object.materialIndex })
+    }]
+  }));
+
+  const nodes = objects.map((object, index) => ({
+    name: object.name,
+    mesh: index,
+    ...(object.matrix ? { matrix: object.matrix } : {}),
+    ...(object.translation ? { translation: object.translation } : {}),
+    ...(object.scale ? { scale: object.scale } : {})
+  }));
+
+  // 子节点挂到父节点下，制造需要展平的层级。
+  const rootNodes = [];
+  objects.forEach((object, index) => {
+    if (!object.parent) {
+      rootNodes.push(index);
+      return;
+    }
+    const parentIndex = objects.findIndex((candidate) => candidate.name === object.parent);
+    if (parentIndex < 0) throw new Error(`fixture parent not found: ${object.parent}`);
+    nodes[parentIndex].children = [...(nodes[parentIndex].children ?? []), index];
+  });
+
+  const json = {
+    asset: { version: "2.0", generator },
+    scene: 0,
+    scenes: [{ nodes: rootNodes }],
+    nodes,
+    meshes,
+    accessors,
+    bufferViews,
+    buffers: [{ byteLength: binary.length }],
+    ...(materials.length
+      ? {
+        materials: materials.map((material) => ({
+          name: material.name,
+          // 没给基础色就不写 pbrMetallicRoughness——真实文件里"没设颜色"
+          // 和"颜色是白色"是两回事，夹具不能替作者做决定。
+          ...(material.baseColorFactor
+            ? { pbrMetallicRoughness: { baseColorFactor: material.baseColorFactor } }
+            : {})
+        }))
+      }
+      : {}),
+    ...extras
+  };
+
+  return { json, binary };
+}
+
+/** 打包成 GLB 容器。JSON 块用空格补齐，BIN 块用零补齐，都是规范要求。 */
+export function packGlb(json, binary) {
+  const jsonText = Buffer.from(JSON.stringify(json), "utf8");
+  const jsonChunk = Buffer.alloc(align4(jsonText.length), 0x20);
+  jsonText.copy(jsonChunk);
+
+  const binChunk = Buffer.alloc(align4(binary.length), 0);
+  binary.copy(binChunk);
+
+  const totalLength = 12 + 8 + jsonChunk.length + (binChunk.length ? 8 + binChunk.length : 0);
+  const output = Buffer.alloc(totalLength);
+  let cursor = 0;
+  output.writeUInt32LE(MAGIC, cursor); cursor += 4;
+  output.writeUInt32LE(2, cursor); cursor += 4;
+  output.writeUInt32LE(totalLength, cursor); cursor += 4;
+
+  output.writeUInt32LE(jsonChunk.length, cursor); cursor += 4;
+  output.writeUInt32LE(CHUNK_JSON, cursor); cursor += 4;
+  jsonChunk.copy(output, cursor); cursor += jsonChunk.length;
+
+  if (binChunk.length) {
+    output.writeUInt32LE(binChunk.length, cursor); cursor += 4;
+    output.writeUInt32LE(CHUNK_BIN, cursor); cursor += 4;
+    binChunk.copy(output, cursor);
+  }
+  return output;
+}
+
+export function buildGlb(spec) {
+  const { json, binary } = buildGltfDocument(spec);
+  return packGlb(json, binary);
+}
+
+/** 内嵌 base64 buffer 的 .gltf 文本，用来验证非 GLB 这条路径。 */
+export function buildGltfText(spec) {
+  const { json, binary } = buildGltfDocument(spec);
+  json.buffers[0].uri = `data:application/octet-stream;base64,${binary.toString("base64")}`;
+  return Buffer.from(JSON.stringify(json, null, 2), "utf8");
+}
