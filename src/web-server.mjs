@@ -25,6 +25,7 @@ import { createProjectPaletteService } from "./project-palette-service.mjs";
 import { createAssemblyService } from "./assembly-service.mjs";
 import { createBomService } from "./bom-service.mjs";
 import { createProjectPackageService } from "./project-package-service.mjs";
+import { createPartShapeService } from "./part-shape-service.mjs";
 import { createTrialWeighingService } from "./trial-weighing-service.mjs";
 import { compareWeighing } from "./weighing-comparison.mjs";
 import { buildTrialReport } from "./trial-report.mjs";
@@ -1676,6 +1677,11 @@ export function createCrochetGenServer({
     projectStore: creativeProjectStore,
     partPlanService
   });
+  const partShapeService = createPartShapeService({
+    store: creativeProjectStore,
+    partPlanService,
+    modelAssetService
+  });
   const projectPaletteService = createProjectPaletteService({
     store: creativeProjectStore,
     listMaterialProfiles: () => listTrialProfiles(dataDir),
@@ -2187,6 +2193,68 @@ export function createCrochetGenServer({
             "x-content-type-options": "nosniff"
           });
           response.end(Buffer.from(bytes));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const shapeSuggestionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/suggestion$/
+      );
+      if (request.method === "GET" && shapeSuggestionMatch) {
+        try {
+          sendJson(response, 200, await partShapeService.getSuggestion(shapeSuggestionMatch[1]));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const shapeGenerateMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/([1-9][0-9]{0,5})\/model$/
+      );
+      if (request.method === "POST" && shapeGenerateMatch) {
+        try {
+          sendJson(response, 201, await partShapeService.generateModel(
+            shapeGenerateMatch[1],
+            Number(shapeGenerateMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const shapeRevisionMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/([1-9][0-9]{0,5})$/
+      );
+      if (request.method === "GET" && shapeRevisionMatch) {
+        try {
+          sendJson(response, 200, await partShapeService.getRevision(
+            shapeRevisionMatch[1],
+            Number(shapeRevisionMatch[2])
+          ));
+        } catch (error) {
+          sendCreativeProjectError(response, error, requestId);
+        }
+        return;
+      }
+
+      const shapesMatch = url.pathname.match(
+        /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes$/
+      );
+      if (["GET", "POST"].includes(request.method ?? "") && shapesMatch) {
+        try {
+          if (request.method === "GET") {
+            sendJson(response, 200, await partShapeService.getLatest(shapesMatch[1]));
+            return;
+          }
+          const body = await parseJsonBody(request, {
+            label: "part shapes",
+            maximumBytes: MAX_PROJECT_BYTES
+          });
+          sendJson(response, 201, await partShapeService.saveShapes(shapesMatch[1], body));
         } catch (error) {
           sendCreativeProjectError(response, error, requestId);
         }

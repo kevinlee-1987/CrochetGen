@@ -6,90 +6,183 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schemaVersion",
+    "byteLength",
+    "confirmedAt",
+    "createdAt",
     "id",
-    "projectId",
-    "revision",
-    "partPlanRevision",
-    "source",
+    "manifest",
+    "normalizer",
     "originalFormat",
     "originalName",
     "originalSha256",
-    "byteLength",
-    "normalizer",
-    "manifest",
+    "partPlanRevision",
     "parts",
-    "confirmedAt",
-    "createdAt"
+    "projectId",
+    "revision",
+    "schemaVersion",
+    "shapeRevision",
+    "source"
   ],
   "properties": {
-    "schemaVersion": { "const": "2.0.0" },
-    "id": { "type": "string", "format": "uuid" },
-    "projectId": { "type": "string", "format": "uuid" },
-    "revision": { "type": "integer", "minimum": 1 },
+    "schemaVersion": {
+      "const": "2.0.0"
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "projectId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
     "partPlanRevision": {
       "type": "integer",
       "minimum": 1,
       "description": "The confirmed PartPlan revision this model was normalized against."
     },
     "source": {
-      "enum": ["user-upload"],
-      "description": "Phase C ships no real 3D provider, so manual upload is the only source."
+      "enum": [
+        "user-upload",
+        "generated-shape"
+      ],
+      "description": "Where the model came from. A generated model goes through exactly the same door as an uploaded one (normalise, map, gate); this field only answers who produced it."
     },
     "originalFormat": {
-      "enum": ["glb", "gltf", "obj", "stl"],
+      "enum": [
+        "glb",
+        "gltf",
+        "obj",
+        "stl"
+      ],
       "description": "FBX is deliberately absent: Phase C normalizes in pure JS with zero external dependencies, so no Blender-class converter is available. See ADR-004."
     },
-    "originalName": { "type": "string", "minLength": 1, "maxLength": 200 },
-    "originalSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
-    "byteLength": { "type": "integer", "minimum": 1 },
+    "originalName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "originalSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "byteLength": {
+      "type": "integer",
+      "minimum": 1
+    },
     "normalizer": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "version"],
+      "required": [
+        "name",
+        "version"
+      ],
       "description": "Required for traceability: without the normalizer version the products cannot be reproduced.",
       "properties": {
-        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "version": { "type": "string", "minLength": 1, "maxLength": 60 }
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        }
       }
     },
-    "manifest": { "$ref": "#/$defs/manifest" },
+    "manifest": {
+      "$ref": "#/$defs/manifest"
+    },
     "parts": {
       "type": "array",
       "minItems": 1,
       "maxItems": 24,
       "description": "One entry per split part. A model that yields no part is an error, not an empty result.",
-      "items": { "$ref": "#/$defs/part" }
+      "items": {
+        "$ref": "#/$defs/part"
+      }
     },
     "confirmedAt": {
-      "oneOf": [{ "type": "null" }, { "type": "string", "format": "date-time" }],
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "format": "date-time"
+        }
+      ],
       "description": "Set once the user has reviewed the before/after comparison. Unconfirmed assets must not enter the pattern flow."
     },
-    "createdAt": { "type": "string", "format": "date-time" }
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "shapeRevision": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Which PartShape revision this model was generated from. Must be an integer when source is generated-shape, and null otherwise — an uploaded model has no profile revision to point at."
+    }
   },
   "$defs": {
     "transform": {
       "type": "array",
       "minItems": 16,
       "maxItems": 16,
-      "items": { "type": "number" },
+      "items": {
+        "type": "number"
+      },
       "description": "Flattened world transform, column-major, as produced by collapsing the glTF node hierarchy."
     },
     "manifest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sourceUnit", "unitScaleToMm", "upAxis", "objects", "materials", "unmapped"],
+      "required": [
+        "sourceUnit",
+        "unitScaleToMm",
+        "upAxis",
+        "objects",
+        "materials",
+        "unmapped"
+      ],
       "properties": {
         "sourceUnit": {
-          "enum": ["meter", "centimeter", "millimeter", "unknown"],
+          "enum": [
+            "meter",
+            "centimeter",
+            "millimeter",
+            "unknown"
+          ],
           "description": "glTF declares metres, but exporters disagree. When this is unknown the system must not fall back to a default; the user has to state the unit before any pattern is generated."
         },
         "unitScaleToMm": {
-          "oneOf": [{ "type": "null" }, { "type": "number", "exclusiveMinimum": 0 }],
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          ],
           "description": "Derived from sourceUnit, never entered independently. Must be null exactly when sourceUnit is unknown."
         },
         "upAxis": {
-          "enum": ["y", "z"],
+          "enum": [
+            "y",
+            "z"
+          ],
           "description": "The up axis of the SOURCE file. Normalized products are always Y-up, so recording the normalized axis would say nothing; recording the source axis is what makes the products reproducible from the retained original."
         },
         "objects": {
@@ -98,14 +191,42 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "meshIndex", "primitiveCount", "materialSlots", "triangleCount", "worldTransform"],
+            "required": [
+              "name",
+              "meshIndex",
+              "primitiveCount",
+              "materialSlots",
+              "triangleCount",
+              "worldTransform"
+            ],
             "properties": {
-              "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-              "meshIndex": { "type": "integer", "minimum": 0 },
-              "primitiveCount": { "type": "integer", "minimum": 1 },
-              "materialSlots": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-              "triangleCount": { "type": "integer", "minimum": 1 },
-              "worldTransform": { "$ref": "#/$defs/transform" }
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "meshIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "primitiveCount": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "materialSlots": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "triangleCount": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "worldTransform": {
+                "$ref": "#/$defs/transform"
+              }
             }
           }
         },
@@ -114,15 +235,38 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "baseColorHex", "mappedPaletteId"],
+            "required": [
+              "name",
+              "baseColorHex",
+              "mappedPaletteId"
+            ],
             "properties": {
-              "name": { "type": "string", "minLength": 1 },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
               "baseColorHex": {
-                "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }],
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^#[0-9a-fA-F]{6}$"
+                  }
+                ],
                 "description": "Null when no colour could be read. A default colour must never be substituted."
               },
               "mappedPaletteId": {
-                "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" }],
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                  }
+                ],
                 "description": "Null when the material could not be matched to a DesignSpec palette entry."
               }
             }
@@ -131,11 +275,26 @@
         "unmapped": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["objects", "materials"],
+          "required": [
+            "objects",
+            "materials"
+          ],
           "description": "Required. May be empty, but omitting it would amount to claiming everything was recognised when it was not.",
           "properties": {
-            "objects": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-            "materials": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            "objects": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "materials": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
           }
         }
       }
@@ -143,19 +302,36 @@
     "gate": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["outcome", "reasons", "preflightVersion"],
+      "required": [
+        "outcome",
+        "reasons",
+        "preflightVersion"
+      ],
       "description": "The crochetability verdict from V2-FR-07. Only generatable may enter the pattern flow.",
       "properties": {
         "outcome": {
-          "enum": ["generatable", "repair-and-recheck", "resplit", "regenerate", "unsupported"]
+          "enum": [
+            "generatable",
+            "repair-and-recheck",
+            "resplit",
+            "regenerate",
+            "unsupported"
+          ]
         },
         "reasons": {
           "type": "array",
           "maxItems": 10,
-          "items": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
           "description": "Must be non-empty for every outcome other than generatable, and empty for generatable. Saying only \"unsupported\" leaves the user guessing."
         },
-        "preflightVersion": { "type": "string", "minLength": 1 }
+        "preflightVersion": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "part": {
@@ -178,24 +354,84 @@
           "description": "Must appear in manifest.objects and must be unique within the asset."
         },
         "partId": {
-          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" }],
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,39}$"
+            }
+          ],
           "description": "The PartPlan part this object maps to. Null when no mapping could be established; the system must never guess one."
         },
-        "normalizedSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
-        "triangleCount": { "type": "integer", "minimum": 1 },
+        "normalizedSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "triangleCount": {
+          "type": "integer",
+          "minimum": 1
+        },
         "boundingBoxMm": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["x", "y", "z"],
+          "required": [
+            "x",
+            "y",
+            "z"
+          ],
           "properties": {
-            "x": { "type": "number", "exclusiveMinimum": 0 },
-            "y": { "type": "number", "exclusiveMinimum": 0 },
-            "z": { "type": "number", "exclusiveMinimum": 0 }
+            "x": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "y": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "z": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
           }
         },
-        "worldTransform": { "$ref": "#/$defs/transform" },
-        "gate": { "$ref": "#/$defs/gate" }
+        "worldTransform": {
+          "$ref": "#/$defs/transform"
+        },
+        "gate": {
+          "$ref": "#/$defs/gate"
+        }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "const": "generated-shape"
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "properties": {
+          "shapeRevision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "shapeRevision": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
 }

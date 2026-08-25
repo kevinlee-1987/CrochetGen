@@ -156,6 +156,61 @@ export function createModelAssetService({
     return { document, normalized };
   };
 
+  /**
+   * 语义映射 → 门禁 → 落盘。上传与生成两条路共用**同一份**实现。
+   *
+   * 抽出来不是为了少写几行：复制出来的第二条摄取路径，
+   * 迟早会有一条忘了跑门禁，而那时它看起来一切正常。
+   */
+  const persistNormalized = async ({
+    projectId,
+    plan,
+    palette,
+    normalized,
+    binary,
+    source,
+    shapeRevision,
+    format,
+    originalName
+  }) => {
+    const semantics = extractSemantics(normalized, { parts: plan.parts, palette });
+    const assigned = new Map(semantics.partAssignments.map((entry) => [entry.objectName, entry.partId]));
+
+    try {
+      const asset = await store.writeAssetWithId(projectId, idFactory(), {
+        partPlanRevision: plan.revision,
+        source,
+        shapeRevision,
+        originalFormat: format,
+        originalName,
+        normalizer: normalized.normalizer,
+        manifest: semantics.manifest,
+        parts: normalized.parts.map((part) => ({
+          objectName: part.objectName,
+          partId: assigned.get(part.objectName) ?? null,
+          normalizedSha256: part.sha256,
+          triangleCount: part.triangleCount,
+          boundingBoxMm: part.boundingBoxMm,
+          worldTransform: part.worldTransform,
+          // 门禁在摄取时就跑完，不留一个「待判定」的中间态：
+          // 未经检查的部件绝不能以任何形式看起来可用。
+          gate: gatePart({
+            stl: part.stl,
+            part,
+            planPart: plan.parts.find((entry) => entry.id === assigned.get(part.objectName)) ?? null
+          })
+        })),
+        createdAt: now()
+      }, {
+        original: binary,
+        partBinaries: Object.fromEntries(normalized.parts.map((part) => [part.objectName, part.stl]))
+      });
+      return { ...decorate(asset), diagnostics: semantics.diagnostics };
+    } catch (error) {
+      return rethrowStoreError(error);
+    }
+  };
+
   return {
     /**
      * 上传并标准化一个模型。
@@ -209,41 +264,60 @@ export function createModelAssetService({
         throw error;
       }
 
-      const semantics = extractSemantics(normalized, { parts: plan.parts, palette });
-      const assigned = new Map(semantics.partAssignments.map((entry) => [entry.objectName, entry.partId]));
+      return persistNormalized({
+        projectId,
+        plan,
+        palette,
+        normalized,
+        binary,
+        source: "user-upload",
+        shapeRevision: null,
+        format,
+        originalName
+      });
+    },
 
-      try {
-        const asset = await store.writeAssetWithId(projectId, idFactory(), {
-          partPlanRevision: plan.revision,
-          source: "user-upload",
-          originalFormat: format,
-          originalName,
-          normalizer: normalized.normalizer,
-          manifest: semantics.manifest,
-          parts: normalized.parts.map((part) => ({
-            objectName: part.objectName,
-            partId: assigned.get(part.objectName) ?? null,
-            normalizedSha256: part.sha256,
-            triangleCount: part.triangleCount,
-            boundingBoxMm: part.boundingBoxMm,
-            worldTransform: part.worldTransform,
-            // 门禁在上传时就跑完，不留一个"待判定"的中间态：
-            // 未经检查的部件绝不能以任何形式看起来可用。
-            gate: gatePart({
-              stl: part.stl,
-              part,
-              planPart: plan.parts.find((entry) => entry.id === assigned.get(part.objectName)) ?? null
-            })
-          })),
-          createdAt: now()
-        }, {
-          original: binary,
-          partBinaries: Object.fromEntries(normalized.parts.map((part) => [part.objectName, part.stl]))
-        });
-        return { ...decorate(asset), diagnostics: semantics.diagnostics };
-      } catch (error) {
-        return rethrowStoreError(error);
+    /**
+     * 收下一个**本机生成**的 GLB（F-11）。
+     *
+     * 它走的是和上传**完全同一条**摄取路径——同一个标准化、同一套语义映射、
+     * 同一道门禁。生成的模型「必过门禁」是构造保证（ADR-007），
+     * 但**保证要被验证过才算数**：让它真的去过一遍，那句话才有意义。
+     *
+     * 与上传的唯一区别是不问单位——生成器写的就是米，不存在「不知道单位」这回事。
+     */
+    async ingestGeneratedModel(projectId, { binary, shapeRevision, originalName }) {
+      const { plan, palette } = await requireConfirmedPlan(projectId);
+      if (!Number.isInteger(shapeRevision) || shapeRevision < 1) {
+        throw new ModelAssetServiceError(
+          "INVALID_PROJECT_INPUT",
+          "生成的模型必须指明它是哪一版轮廓出来的。",
+          { fieldErrors: [{ path: "shapeRevision", message: "轮廓修订号必须是不小于 1 的整数。" }] }
+        );
       }
+
+      let normalized;
+      try {
+        const document = parseGltf(binary, { fileName: originalName });
+        normalized = normalizeModel(document, { sourceUnit: "meter", upAxis: "y" });
+      } catch (error) {
+        if (error instanceof GltfImportError || error instanceof ModelNormalizeError) {
+          throw new ModelAssetServiceError(error.code, error.message, { statusCode: 422 });
+        }
+        throw error;
+      }
+
+      return persistNormalized({
+        projectId,
+        plan,
+        palette,
+        normalized,
+        binary,
+        source: "generated-shape",
+        shapeRevision,
+        format: "glb",
+        originalName
+      });
     },
 
     async listAssets(projectId) {

@@ -58,6 +58,8 @@ function modelAsset(overrides = {}) {
     revision: 1,
     partPlanRevision: 4,
     source: "user-upload",
+    // 上传的模型没有轮廓修订可言——显式 null，不是省略。
+    shapeRevision: null,
     originalFormat: "glb",
     originalName: "fox.glb",
     originalSha256: "a".repeat(64),
@@ -80,7 +82,8 @@ test("合法的模型资产通过校验", () => {
 });
 
 test("枚举集合就是契约里写死的那几个", () => {
-  assert.deepEqual(MODEL_SOURCES, ["user-upload"]);
+  // 生成的模型走的是和上传完全同一道门，这个字段只回答「谁给的」。
+  assert.deepEqual(MODEL_SOURCES, ["user-upload", "generated-shape"]);
   assert.deepEqual(MODEL_FORMATS, ["glb", "gltf", "obj", "stl"]);
   assert.deepEqual(SOURCE_UNITS, ["meter", "centimeter", "millimeter", "unknown"]);
   assert.deepEqual(UP_AXES, ["y", "z"]);

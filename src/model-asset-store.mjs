@@ -235,6 +235,8 @@ export function createModelAssetStore({ dataDir }) {
         revision: 1,
         partPlanRevision: input.partPlanRevision,
         source: input.source,
+        // 生成的模型指得出是哪一版轮廓；上传的没有轮廓可言，显式 null。
+        shapeRevision: input.shapeRevision ?? null,
         originalFormat: input.originalFormat,
         originalName: input.originalName,
         originalSha256: createHash("sha256").update(original).digest("hex"),

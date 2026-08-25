@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { validateAssemblyVersion } from "./assembly.mjs";
 import { validateBomRevision } from "./bom.mjs";
+import { validatePartShapeRevision } from "./part-shape.mjs";
 import { validateTrialWeighing } from "./trial-weighing.mjs";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -396,6 +397,82 @@ export function createCreativeProjectStore({ dataDir }) {
         const assemblyDirectory = path.join(directory, "assembly");
         await assertSafeDirectory(assemblyDirectory);
         entries = await readdir(assemblyDirectory, { withFileTypes: true });
+      } catch (error) {
+        if (error?.code === "ENOENT") return [];
+        throw error;
+      }
+      return entries
+        .filter((entry) => entry.isFile() && /^\d{6}\.json$/.test(entry.name))
+        .map((entry) => Number(entry.name.slice(0, 6)))
+        .sort((left, right) => left - right);
+    },
+
+    async writePartShapeRevision(projectId, shapes) {
+      assertProjectId(projectId);
+      revisionFileName(shapes?.revision);
+      if (shapes?.projectId !== projectId) {
+        throw new CreativeProjectStoreError(
+          "PART_SHAPE_PROJECT_MISMATCH",
+          "part shape revision belongs to another project"
+        );
+      }
+      // 只校验轮廓自身：与目标尺寸的比对要拿到部件计划，那是服务层的事。
+      // 但**自身不合法的绝不落盘**——生成器对水密性的保证正建立在这上面。
+      const validation = validatePartShapeRevision(shapes);
+      if (!validation.ok) {
+        throw new CreativeProjectStoreError(
+          "PART_SHAPE_INVALID",
+          `part shape revision failed validation: ${validation.errors.map((error) => error.path).join(", ")}`
+        );
+      }
+      const directory = await assertSafeProjectDirectory(projectId).catch((error) => {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("CREATIVE_PROJECT_NOT_FOUND", "creative project does not exist", { cause: error });
+        }
+        throw error;
+      });
+      const shapeDirectory = path.join(directory, "part-shapes");
+      await mkdir(shapeDirectory, { recursive: true });
+      await assertSafeDirectory(shapeDirectory);
+      try {
+        await immutableWriteJson(
+          path.join(shapeDirectory, revisionFileName(shapes.revision)),
+          validation.value
+        );
+      } catch (error) {
+        if (error?.code === "EEXIST") {
+          throw new CreativeProjectStoreError("PART_SHAPE_EXISTS", "part shape revision already exists", { cause: error });
+        }
+        throw error;
+      }
+      return validation.value;
+    },
+
+    async readPartShapeRevision(projectId, revision) {
+      revisionFileName(revision);
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const shapeDirectory = path.join(directory, "part-shapes");
+        await assertSafeDirectory(shapeDirectory);
+        return await readJson(path.join(shapeDirectory, revisionFileName(revision)));
+      } catch (error) {
+        if (error?.code === "ENOENT") {
+          throw new CreativeProjectStoreError("PART_SHAPE_NOT_FOUND", "part shape revision does not exist", { cause: error });
+        }
+        if (error instanceof SyntaxError) {
+          throw new CreativeProjectStoreError("PART_SHAPE_CORRUPT", "part shape revision is not valid JSON", { cause: error });
+        }
+        throw error;
+      }
+    },
+
+    async listPartShapeRevisions(projectId) {
+      let entries;
+      try {
+        const directory = await assertSafeProjectDirectory(projectId);
+        const shapeDirectory = path.join(directory, "part-shapes");
+        await assertSafeDirectory(shapeDirectory);
+        entries = await readdir(shapeDirectory, { withFileTypes: true });
       } catch (error) {
         if (error?.code === "ENOENT") return [];
         throw error;

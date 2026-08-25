@@ -4,7 +4,9 @@
 // 两条贯穿全文的规则：
 // 认不出的东西必须显式标为未映射，不猜；单位不确定时不套默认值，宁可拒绝进入图解。
 
-export const MODEL_SOURCES = ["user-upload"];
+// 模型从哪来。生成的模型走的是和上传**完全同一道门**（标准化 → 语义映射 → 门禁），
+// 这个字段只回答「谁给的」，不改变它要过的那些检查。
+export const MODEL_SOURCES = ["user-upload", "generated-shape"];
 // FBX 不在列：Phase C 决定纯 JS 自研、不引 Blender，见 ADR-004。
 export const MODEL_FORMATS = ["glb", "gltf", "obj", "stl"];
 export const SOURCE_UNITS = ["meter", "centimeter", "millimeter", "unknown"];
@@ -34,6 +36,8 @@ const TOP_LEVEL_FIELDS = new Set([
   "revision",
   "partPlanRevision",
   "source",
+  // 生成的模型是哪一版轮廓出来的。少了它，「这个网格凭什么长这样」就答不出来。
+  "shapeRevision",
   "originalFormat",
   "originalName",
   "originalSha256",
@@ -302,6 +306,24 @@ export function validateModelAsset(input) {
       addError(field, "INVALID_REVISION", `${field} 必须是不小于 1 的整数。`);
     }
   }
+  // 两种 null 要分得开，和辅料长度那条同一个道理：
+  // 上传的模型**没有**轮廓修订可言，生成的模型**必须**指得出是哪一版。
+  if (value.source === "generated-shape") {
+    if (!Number.isInteger(value.shapeRevision) || value.shapeRevision < 1) {
+      addError(
+        "shapeRevision",
+        "MISSING_SHAPE_REVISION",
+        "生成的模型必须指明它是哪一版轮廓出来的。"
+      );
+    }
+  } else if (Object.hasOwn(value, "shapeRevision") && value.shapeRevision !== null) {
+    addError(
+      "shapeRevision",
+      "SHAPE_REVISION_WITHOUT_SOURCE",
+      "上传的模型没有轮廓修订可言，不该带这个字段。"
+    );
+  }
+
   if (!MODEL_SOURCES.includes(value.source)) {
     addError("source", "INVALID_MODEL_SOURCE", "本阶段模型来源只有用户上传。");
   }
