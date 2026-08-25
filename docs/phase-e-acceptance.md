@@ -144,10 +144,10 @@ PRD 第 22 节对 Phase E 的原始门槛：
 - **仓库里的系数表仍然全空**，且 `verificationTolerance` 未设。因此：
   任何 BOM 的置信最高是 D，`verified.level` 也是 D，校准建议里的
   `correctionFactor` 一律为空。这些都是当前事实的如实呈现。
-- **B 只看来源类型，不看那是哪一团线量的**。`referenceConditions.materialProfileId`
-  已加为可选字段；系数表记不下这一点时，判定结果里挂一条 caveat 明说
-  「B 只能说明来自实测样片，不能说明拿同一团线量的」。要彻底解决需要
-  `source` 层面记录材料身份，已记在 TASKS.md 的 Someday。
+- ~~**B 只看来源类型，不看那是哪一团线量的**~~ **已修（2026-08-25，`fd92de0`）**：
+  `source` 增加 `materialProfileId`，measured-swatch 不写清或对不上都只到 C；
+  置信改成按条目判而不是按类别判。E-07 那句 caveat 随之删掉——
+  用一个真正的保证取代了一句提醒。详见 `docs/adr/005-bom-coefficients.md` 的补充一节。
 - **填充估算仍封顶在 C**（PRD 13.3），Phase E 没有改这一条。
 - **`smoke:calibration` 用单个部件**，比 `smoke:bom` 少一件。这是为了跑得快；
   多部件的路径由 `smoke:bom` 覆盖。
