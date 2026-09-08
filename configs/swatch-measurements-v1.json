@@ -1,0 +1,133 @@
+{
+  "$comment": "标准样片称重记录（docs/swatch-protocol-v1.md）。这份文件本身就是系数表的依据：将来要复核某个系数，看的是它，不是脑子。三列称重（start / remaining / consumed）由人各填一遍、系统比一次，是这份记录里唯一能发现抄错的地方（ADR-006 同一条）——所以 consumedGrams 请自己算一遍填上，不要让脚本替你减。",
+  "schemaVersion": "1.0.0",
+  "recordedAt": null,
+  "reference": null,
+  "material": {
+    "$comment": "全程只用同一团线、同一根钩针。换线换针就是另一组系数。materialProfileId 事后补不了。",
+    "label": null,
+    "materialProfileId": null,
+    "skeinGrams": null,
+    "skeinMetres": null
+  },
+  "scale": {
+    "precisionGrams": null,
+    "model": null
+  },
+  "gauge": {
+    "$comment": "钩样片时当场量，钩完再回头量量不准。三项都是必填。",
+    "stitchesPer10cm": null,
+    "roundsPer10cm": null,
+    "hookSizeMm": null
+  },
+  "tailPerSwatchMetres": 0.3,
+  "swatches": [
+    {
+      "id": "A1",
+      "type": "A",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "A2",
+      "type": "A",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "B1",
+      "type": "B",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "B2",
+      "type": "B",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "C1",
+      "type": "C",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "C2",
+      "type": "C",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "D1",
+      "type": "D",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "D2",
+      "type": "D",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "E1",
+      "type": "E",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "E2",
+      "type": "E",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    }
+  ],
+  "seams": [
+    {
+      "id": "S1",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "S2",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    }
+  ],
+  "stuffing": [
+    {
+      "id": "F1",
+      "stuffingLevel": "standard",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    },
+    {
+      "id": "F2",
+      "stuffingLevel": "standard",
+      "startGrams": null,
+      "remainingGrams": null,
+      "consumedGrams": null
+    }
+  ],
+  "wasteRate": {
+    "$comment": "样片量不出损耗率（规程 §6）。第一轮按自定值填 research-baseline，线材封顶 C 但给得出克数，够 10 套实物验误差；那 10 套回来后换成 measured-swatch 才升得到 B。",
+    "value": 0.05,
+    "kind": "research-baseline",
+    "reference": null,
+    "sampleCount": null
+  }
+}
