@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { createCrochetGenServer } from "../src/web-server.mjs";
+import { buildProjectOverview, recommendNextStep } from "../web/creative-workspace.js";
 import { buildGlb, sphereMesh } from "../scripts/glb-fixtures.mjs";
 
 const PNG = Buffer.from(
@@ -295,6 +296,74 @@ test("什么都还没做的项目，每个阶段都是未开始而不是已过�
     }
     assert.equal(view.chain.partPlan, null);
     assert.equal(view.chain.models.total, 0);
+  });
+});
+
+// ---- 界面读的必须是这一份，不是项目记录里那份 ----
+//
+// 这一组是补一个真实的洞。项目记录里持久化的 `downstreamState` 只推导 `concept`
+// （`nextDownstreamState` 只算它，其余原样带过），而界面读的正是那一份——
+// 于是**部件计划早就确认了、模型也传完了，进度列表还写着「未开始」**。
+//
+// 上面那些测试证明的是「端点推得对」，这一组证明的是「界面拿的是端点这一份」。
+// 两件事分开测，因为出问题的从来是它们之间那条缝。
+
+const projectRecord = async (base) => (await json(await fetch(base))).body;
+
+test("**项目记录里那份 downstreamState 是不完整的**——这正是界面不能读它的原因", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { base } = await readyProject(baseUrl);
+    const stored = (await projectRecord(base)).downstreamState;
+    const derived = (await overview(base)).downstreamState;
+
+    // 两份对同一件事给出不同答案，而只有后一份是真的。
+    assert.equal(derived.partPlan, "ready");
+    assert.equal(stored.partPlan, "not-started", "记录里这份没跟上，所以界面不能拿它当真相");
+    assert.equal(derived.models, "ready");
+    assert.equal(stored.models, "not-started");
+  });
+});
+
+test("总览面板拿端点那一份来画进度列表，一件做完的事不会显示成未开始", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { base } = await readyProject(baseUrl);
+    const view = buildProjectOverview(await projectRecord(base), await overview(base));
+    const byKey = Object.fromEntries(view.downstream.map((stage) => [stage.key, stage.state]));
+
+    assert.equal(byKey.partPlan, "ready");
+    assert.equal(byKey.models, "ready");
+    assert.equal(byKey.patterns, "not-started", "还没生成图解，这一项如实说未开始");
+  });
+});
+
+test("**「下一步」跟着真实进度一路走到底**，不停在「去规划部件」", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const { base } = await readyProject(baseUrl);
+    const project = await projectRecord(base);
+
+    // 拿记录里那份：它只知道设计确认了，所以只说得出「去部件工作区」。
+    assert.match(
+      recommendNextStep(project, project.downstreamState).label,
+      /生成并确认部件计划/
+    );
+    // 拿端点那份：计划确认了、模型也齐了，下一格是生成图解。
+    const view = await overview(base);
+    assert.match(recommendNextStep(project, view.downstreamState).label, /批量生成图解/);
+  });
+});
+
+test("什么都没做的项目，「下一步」说的是描述玩偶，不是下游任何一环", async () => {
+  await withServer(async ({ baseUrl }) => {
+    const created = await json(await fetch(`${baseUrl}/api/creative-projects`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "空项目" })
+    }));
+    const base = `${baseUrl}/api/creative-projects/${created.body.id}`;
+    const view = await overview(base);
+    const next = recommendNextStep(await projectRecord(base), view.downstreamState);
+    assert.equal(next.workspace, "creative");
+    assert.match(next.label, /描述你想钩的玩偶/);
   });
 });
 

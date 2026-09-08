@@ -27,7 +27,21 @@ export function formatRevisionSummary(project) {
   return `修订 ${active} · 草稿 · 需要重新确认（已确认修订 ${confirmed}）`;
 }
 
-export function recommendNextStep(project) {
+/**
+ * 「下一步做什么」。
+ *
+ * `downstreamState` 是总览端点读时推导出来的六阶段状态
+ * （`concept` / `partPlan` / `models` / `patterns` / `assembly` / `bom`，
+ * 每项取 not-started / in-progress / ready / stale）。
+ *
+ * **拿不到它时只说到「去部件工作区」就停。** 说一句「去生成图解」而实际上
+ * 模型还没传，比不说更糟——用户会去找一个此刻并不存在的按钮。
+ *
+ * 这个函数原来只有 5 条分支，全部围绕设计规格，**部件计划确认之后就不再给任何指引**，
+ * 而那恰好是流程里最长的后半程。补齐它比做一套一步步高亮的引导划算得多：
+ * 引导覆盖不了一个跨好几天的流程，而这一行在任何时候都指得出下一格。
+ */
+export function recommendNextStep(project, downstreamState = null) {
   if (!project) return { workspace: "creative", label: "先创建一个创意项目。" };
   if (project.status === "archived") {
     return { workspace: "creative", label: "项目已归档，仅供查阅；新建项目可继续设计。" };
@@ -35,13 +49,52 @@ export function recommendNextStep(project) {
   if (project.activeDesignRevision === null) {
     return { workspace: "creative", label: "在创意工作区描述你想钩的玩偶。" };
   }
-  if (project.status === "design_confirmed") {
-    return { workspace: "parts", label: "设计已确认，去部件工作区规划部件与生成顺序。" };
-  }
   if (project.status === "design_ready") {
     return { workspace: "design", label: "设计规格已完整，去设计工作区确认这一版修订。" };
   }
-  return { workspace: "design", label: "去设计工作区补全缺失的尺寸、颜色和部件。" };
+  if (project.status !== "design_confirmed") {
+    return { workspace: "design", label: "去设计工作区补全缺失的尺寸、颜色和部件。" };
+  }
+  if (!downstreamState) {
+    return { workspace: "parts", label: "设计已确认，去部件工作区规划部件与生成顺序。" };
+  }
+
+  const stage = (key) => downstreamState[key] ?? "not-started";
+  const parts = (label) => ({ workspace: "parts", label });
+
+  // 设计被改过压着后面每一环：先回去重新确认，不然下游做多少都会再过期一次。
+  if (stage("concept") === "stale") {
+    return { workspace: "design", label: "设计改过了，先去设计工作区重新确认这一版。" };
+  }
+
+  // 阶梯**只往前走一格**：上游没完成就绝不说下游。
+  // 模型一个都没有的时候说「去生成图解」，用户找不到那个按钮，只会以为界面坏了。
+  if (stage("partPlan") === "stale") return parts("设计改过了，部件计划需要重新确认。");
+  if (stage("partPlan") === "not-started") return parts("设计已确认，去部件工作区生成并确认部件计划。");
+  if (stage("partPlan") === "in-progress") return parts("部件计划还是草稿，确认它之后才能往下走。");
+
+  if (stage("models") === "stale") return parts("部件计划变了，受影响的部件模型要重新生成或重传。");
+  if (stage("models") === "not-started") {
+    // 「填轮廓在本机生成」必须写在这里：不写的话，没有建模软件的人会卡死在这一步，
+    // 而这条路正是这个项目最不一样的地方。
+    return parts("给每个部件一份模型：填一组半径轮廓在本机生成，或上传 GLB。");
+  }
+  if (stage("models") === "in-progress") return parts("还有部件没有通过门禁的模型，先把它们补齐。");
+
+  if (stage("patterns") === "stale") return parts("模型变了，受影响的图解要重新生成。");
+  if (stage("patterns") === "not-started") return parts("模型都过门禁了，去批量生成图解。");
+  // 失败的部件还能单独重来，所以说「哪几个」，不说「从头再来」。
+  if (stage("patterns") === "in-progress") return parts("还有部件的图解没有生成成功，去部件任务里看是哪几个。");
+
+  // 装配与 BOM 互不依赖：谁没做说谁，都没做时一起说。
+  const assembly = stage("assembly");
+  const bom = stage("bom");
+  if (assembly === "stale" || bom === "stale") return parts("上游变过了，装配说明与线材 BOM 需要重算。");
+  if (assembly === "not-started" && bom === "not-started") return parts("图解齐了，可以算线材 BOM 和装配说明了。");
+  if (bom !== "ready") return parts("去算一份线材 BOM——它会告诉你每种颜色要买几团。");
+  if (assembly !== "ready") return parts("去生成装配说明，把各部件的缝合顺序理出来。");
+
+  return parts("六个阶段都齐了：导出项目包，或开始实物试钩并称重。");
 }
 
 export function buildProjectListView({ status, items = [], error = null } = {}) {
@@ -1191,7 +1244,21 @@ export function describeTrustState(project) {
   };
 }
 
-export function buildProjectOverview(project) {
+/**
+ * 项目总览。
+ *
+ * `overview` 是总览端点（`GET .../overview`）的返回值。**它优先于项目记录里那份**：
+ * 记录里持久化的 `downstreamState` 只推导 `concept`，别的五项永远停在 not-started
+ * （`nextDownstreamState` 只算 concept，其余原样带过）。真正的六阶段状态是
+ * `deriveDownstreamState` 读时推出来的，而它只出现在总览端点上。
+ *
+ * 实测过：部件计划已确认时，记录里写的是 `not-started`，端点推出来的是 `ready`——
+ * 界面读前一份，于是进度列表对一件已经做完的事说「未开始」。
+ *
+ * 拿不到端点数据时退回记录里那份而不是留空：一份不完整的进度列表，
+ * 仍然好过一片空白。
+ */
+export function buildProjectOverview(project, overview = null) {
   if (!project) {
     return {
       statusLabel: "未选择项目",
@@ -1202,10 +1269,11 @@ export function buildProjectOverview(project) {
       downstream: DOWNSTREAM_STAGES.map((stage) => describeDownstreamStage(stage.key, "not-started"))
     };
   }
+  const downstreamState = overview?.downstreamState ?? project.downstreamState ?? null;
   return {
     statusLabel: describeProjectStatus(project.status).label,
     trust: describeTrustState(project),
-    nextStep: recommendNextStep(project),
+    nextStep: recommendNextStep(project, downstreamState),
     confirmedLabel: project.confirmedDesignRevision === null
       ? "尚未确认"
       : `修订 ${project.confirmedDesignRevision}`,
@@ -1214,7 +1282,7 @@ export function buildProjectOverview(project) {
       : `修订 ${project.activeDesignRevision}`,
     downstream: DOWNSTREAM_STAGES.map((stage) => describeDownstreamStage(
       stage.key,
-      project.downstreamState?.[stage.key] ?? "not-started"
+      downstreamState?.[stage.key] ?? "not-started"
     ))
   };
 }
@@ -1610,6 +1678,17 @@ export function mountCreativeWorkspace(root = document) {
 
   let listState = { status: "loading", items: [], error: null };
   let activeProject = null;
+  /**
+   * 总览端点读时推导出来的六阶段状态。
+   *
+   * **界面不能读项目记录里那份 `downstreamState`**：它只推导 `concept`，
+   * 别的五项永远停在 not-started，于是部件计划早就确认了、进度列表还写着「未开始」。
+   * 真正的状态只出现在这个端点上。
+   */
+  let projectOverviewData = null;
+  // 切项目切得快时，先发的请求可能后回来。用一个递增的令牌把过期的回包丢掉——
+  // 否则总览会显示上一个项目的进度。
+  let overviewToken = 0;
   let activeWorkspace = "creative";
   let messages = [];
   let sending = false;
@@ -1645,7 +1724,7 @@ export function mountCreativeWorkspace(root = document) {
   }
 
   function renderStatusBar() {
-    const next = recommendNextStep(activeProject);
+    const next = recommendNextStep(activeProject, projectOverviewData?.downstreamState ?? null);
     if (statusName) statusName.textContent = activeProject ? activeProject.name : "未选择项目";
     if (statusRevision) {
       statusRevision.textContent = activeProject ? formatRevisionSummary(activeProject) : "尚无设计修订";
@@ -2239,6 +2318,36 @@ export function mountCreativeWorkspace(root = document) {
     return !activeProject || activeProject.status === "archived" || confirmedPlan?.status !== "confirmed";
   }
 
+  /**
+   * 取一次总览。**失败时保留上一份而不是清空**：一份可能稍旧的进度列表，
+   * 仍然好过一片空白——而这一栏正是用户判断「我走到哪一步了」的依据。
+   */
+  async function refreshProjectOverview() {
+    if (!activeProject) {
+      projectOverviewData = null;
+      renderProjectOverview();
+      renderStatusBar();
+      return;
+    }
+    const token = (overviewToken += 1);
+    const projectId = activeProject.id;
+    try {
+      const body = await creativeJson(await fetch(
+        `/api/creative-projects/${projectId}/overview`,
+        { cache: "no-store" }
+      ));
+      // 回来得晚、或者项目已经切走了，就丢掉这一份。
+      if (token !== overviewToken || activeProject?.id !== projectId) return;
+      projectOverviewData = body;
+    } catch {
+      // 静默：总览是辅助信息，它取不到不该在界面上盖掉用户正在做的事。
+      // 上一份留着，下一次操作会再试。
+      return;
+    }
+    renderProjectOverview();
+    renderStatusBar();
+  }
+
   async function loadModelAssets() {
     if (!activeProject) {
       modelState = { status: "ready", items: [], error: null };
@@ -2257,6 +2366,9 @@ export function mountCreativeWorkspace(root = document) {
       modelState = { status: "failed", items: [], error };
     }
     renderModelAssets();
+    // 模型一变，六阶段状态就变。三个列表加载函数各挂一次，
+    // 比在十几个改动点后面各加一行漏得少。
+    void refreshProjectOverview();
   }
 
   function renderModelAssets() {
@@ -2900,6 +3012,7 @@ export function mountCreativeWorkspace(root = document) {
       partTaskBusy = false;
       renderPartTasks();
     }
+    void refreshProjectOverview();
   }
 
   // 创建任务前先把输入、部件、服务商和费用摆出来由用户确认（PRD V2-FR-05）。
@@ -2984,6 +3097,7 @@ export function mountCreativeWorkspace(root = document) {
       conceptState = { status: "failed", items: [], error };
     }
     renderConceptGallery();
+    void refreshProjectOverview();
   }
 
   function renderConceptGallery() {
@@ -3211,7 +3325,7 @@ export function mountCreativeWorkspace(root = document) {
     if (!projectOverview) return;
     projectOverview.hidden = !activeProject;
     if (!activeProject) return;
-    const overview = buildProjectOverview(activeProject);
+    const overview = buildProjectOverview(activeProject, projectOverviewData);
     if (overviewStatus) overviewStatus.textContent = overview.statusLabel;
     if (overviewTrust) overviewTrust.textContent = `${overview.trust.label} · ${overview.trust.detail}`;
     if (overviewConfirmed) overviewConfirmed.textContent = overview.confirmedLabel;
@@ -3864,6 +3978,8 @@ export function mountCreativeWorkspace(root = document) {
         await fetch(`/api/creative-projects/${projectId}`, { cache: "no-store" })
       );
       activeProject = project;
+      // 先清掉上一个项目的总览：留着它，切过去的那一瞬间显示的是别人的进度。
+      projectOverviewData = null;
       writeStoredProjectId(project.id);
       setWorkspace(project.activeWorkspace, { persist: persistWorkspace });
       setSaveState(project.status === "archived" ? "已归档（只读）" : "已保存");
@@ -3880,6 +3996,7 @@ export function mountCreativeWorkspace(root = document) {
       return project;
     } catch (error) {
       activeProject = null;
+      projectOverviewData = null;
       messages = [];
       renderMessageList();
       renderDesignEditor();

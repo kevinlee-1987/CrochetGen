@@ -118,6 +118,123 @@ test("the recommended next step points at the workspace that can actually unbloc
   assert.equal(recommendNextStep(null).label, "先创建一个创意项目。");
 });
 
+// ---- 「下一步」要一直给到最后一环 ----
+//
+// 这一段补的是一个真实的洞：`recommendNextStep` 原来只有 5 条分支，全部围绕设计规格，
+// **部件计划确认之后就不再给任何指引**——而那恰好是流程里最长的后半程
+// （模型 → 门禁 → 图解 → 装配 → BOM → 导出）。
+//
+// 另一半是 `downstreamState` 有两套真相：项目记录里持久化的那份只推导 concept，
+// 别的五项永远停在 not-started；真正的六阶段状态由总览端点读时推导。
+// 界面读的是前一份，于是**部件计划早就确认了，进度列表还写着「未开始」**。
+
+const confirmedProject = (overrides = {}) => project({
+  status: "design_confirmed",
+  activeDesignRevision: 2,
+  confirmedDesignRevision: 2,
+  ...overrides
+});
+
+const stages = (overrides = {}) => ({
+  concept: "ready",
+  partPlan: "not-started",
+  models: "not-started",
+  patterns: "not-started",
+  assembly: "not-started",
+  bom: "not-started",
+  ...overrides
+});
+
+test("**拿不到六阶段状态时只说到部件工作区**——不编一句下游的话", () => {
+  // 说「去生成图解」而实际上模型还没传，比不说更糟：用户会去找一个不存在的按钮。
+  const next = recommendNextStep(confirmedProject());
+  assert.equal(next.workspace, "parts");
+  assert.match(next.label, /规划部件/);
+});
+
+test("部件计划三种状态各说各的", () => {
+  const at = (partPlan) => recommendNextStep(confirmedProject(), stages({ partPlan })).label;
+  assert.match(at("not-started"), /生成并确认部件计划/);
+  assert.match(at("in-progress"), /还是草稿/);
+  assert.match(at("stale"), /重新确认/);
+});
+
+test("模型这一环：没传、没齐、过期，说的是三件不同的事", () => {
+  const at = (models) => recommendNextStep(confirmedProject(), stages({ partPlan: "ready", models })).label;
+  // 「填轮廓在本机生成」必须写出来——不写的话没有建模软件的人会卡死在这一步。
+  assert.match(at("not-started"), /半径轮廓|上传 GLB/);
+  assert.match(at("in-progress"), /还有部件/);
+  assert.match(at("stale"), /重新生成|重传/);
+});
+
+test("图解这一环同理，且失败不说成「要从头再来」", () => {
+  const at = (patterns) => recommendNextStep(
+    confirmedProject(),
+    stages({ partPlan: "ready", models: "ready", patterns })
+  ).label;
+  assert.match(at("not-started"), /批量生成图解/);
+  assert.match(at("in-progress"), /没有生成成功/);
+  assert.match(at("stale"), /重新生成/);
+});
+
+test("装配与 BOM 互不依赖：谁没做说谁，都没做时一起说", () => {
+  const ready = { partPlan: "ready", models: "ready", patterns: "ready" };
+  const at = (overrides) => recommendNextStep(confirmedProject(), stages({ ...ready, ...overrides })).label;
+  assert.match(at({}), /线材 BOM 和装配说明/);
+  assert.match(at({ assembly: "ready" }), /线材 BOM/);
+  assert.match(at({ bom: "ready" }), /装配说明/);
+});
+
+test("六个阶段都齐了，就该说导出与试钩——而不是继续催下一步", () => {
+  const next = recommendNextStep(confirmedProject(), stages({
+    partPlan: "ready", models: "ready", patterns: "ready", assembly: "ready", bom: "ready"
+  }));
+  assert.match(next.label, /导出项目包|实物试钩/);
+});
+
+test("**上游没完成就不说下游**——阶梯只往前走一格", () => {
+  // 模型还一个都没有的时候，即使图解也是 not-started，也不能说「去生成图解」。
+  const next = recommendNextStep(confirmedProject(), stages({ partPlan: "ready" }));
+  assert.doesNotMatch(next.label, /图解/);
+});
+
+test("设计被改过时，先说回去重新确认设计——它压着后面每一环", () => {
+  const next = recommendNextStep(confirmedProject(), stages({
+    concept: "stale", partPlan: "ready", models: "ready", patterns: "ready"
+  }));
+  assert.equal(next.workspace, "design");
+  assert.match(next.label, /重新确认/);
+});
+
+test("归档与没有设计草稿这两条不受六阶段状态影响", () => {
+  assert.equal(recommendNextStep(project({ status: "archived" }), stages()).workspace, "creative");
+  assert.equal(recommendNextStep(project(), stages()).workspace, "creative");
+});
+
+// ---- 进度列表读的必须是推导出来的那一份 ----
+
+test("**项目总览优先用总览端点的六阶段状态**，而不是项目记录里那份", () => {
+  // 项目记录里持久化的 downstreamState 只推导 concept，别的五项永远是 not-started。
+  // 实测过：部件计划已确认时，持久化的是 not-started，读时推导出来的是 ready。
+  const stored = stages({ concept: "ready" });
+  const derived = stages({ concept: "ready", partPlan: "ready", models: "in-progress" });
+  const overview = buildProjectOverview(confirmedProject({ downstreamState: stored }), {
+    downstreamState: derived
+  });
+  const byKey = Object.fromEntries(overview.downstream.map((stage) => [stage.key, stage.state]));
+  assert.equal(byKey.partPlan, "ready", "部件计划已确认，不能还写着未开始");
+  assert.equal(byKey.models, "in-progress");
+  // 「下一步」也要跟着走到模型那一环。
+  assert.match(overview.nextStep.label, /还有部件/);
+});
+
+test("拿不到总览时退回项目记录里那份，不留空", () => {
+  const overview = buildProjectOverview(confirmedProject({ downstreamState: stages({ concept: "ready" }) }));
+  const byKey = Object.fromEntries(overview.downstream.map((stage) => [stage.key, stage.state]));
+  assert.equal(byKey.concept, "ready");
+  assert.equal(byKey.partPlan, "not-started");
+});
+
 test("the project list view separates loading, failure, empty and ready states", () => {
   assert.equal(buildProjectListView({ status: "loading" }).kind, "loading");
 
