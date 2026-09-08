@@ -1565,7 +1565,7 @@ export function mountCreativeWorkspace(root = document) {
   const modelComparisonSummary = root.querySelector("#model-comparison-summary");
   const modelComparisonRows = root.querySelector("#model-comparison-rows");
   const modelList = root.querySelector("#model-list");
-  const modelStatus = root.querySelector("#model-status");
+  const modelStatus = root.querySelector("#model-assets-status");
 
   const patternBatch = root.querySelector("#pattern-batch");
   const patternBatchProgress = root.querySelector("#pattern-batch-progress");

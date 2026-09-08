@@ -419,7 +419,11 @@
           </div>
 
           <div id="model-list" class="part-tasks-list" data-state="loading" aria-live="polite"></div>
-          <p id="model-status" class="project-status" role="status" aria-live="polite"></p>
+          <!-- 这条以前也叫 model-status，和顶部那条「接的是谁」撞了 id。
+               document.querySelector 只返回第一个，于是模型上传的状态消息
+               会写进顶部那条提示里、把它冲掉。改叫 model-assets-status，
+               和邻居 #model-assets-title / #model-list 对齐。 -->
+          <p id="model-assets-status" class="project-status" role="status" aria-live="polite"></p>
         </section>
 
         <section id="pattern-batch" class="part-tasks" aria-labelledby="pattern-batch-title">
@@ -979,7 +983,11 @@
               <button id="feedback-submit" class="feedback-action" type="submit">保存试钩记录</button>
             </form>
             <div id="feedback-summary" class="feedback-summary" aria-live="polite" hidden></div>
-            <div id="feedback-message" class="feedback-message" aria-live="polite"></div>
+            <!-- 这条以前叫 feedback-message，和页脚意见收集的那个 textarea 撞了 id。
+                 querySelector 只返回第一个（就是这个 div），于是意见收集读到的是
+                 一个 div，`.value` 是 undefined——那个表单一直收不到用户填的字。
+                 这一组的 form 已经带 physical- 前缀，子元素跟上。 -->
+            <div id="physical-feedback-message" class="feedback-message" aria-live="polite"></div>
             </section>
           </details>
         </div>
