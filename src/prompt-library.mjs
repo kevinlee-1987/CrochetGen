@@ -16,6 +16,8 @@ import { fileURLToPath } from "node:url";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export const DEFAULT_PROMPT_PATH = path.join(projectRoot, "configs", "prompts", "creative-v1.json");
+/** 部件轮廓提示词（F-09）。和创意那份是两个文件——两种产出，两套约束。 */
+export const DEFAULT_SHAPE_PROMPT_PATH = path.join(projectRoot, "configs", "prompts", "shape-v1.json");
 
 const PROMPT_FIELDS = new Set(["promptVersion", "systemPrompt", "jsonSchema", "$comment", "createdAt"]);
 

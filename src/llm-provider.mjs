@@ -7,7 +7,7 @@
 //
 // 零 runtime 依赖：用 fetch 手写，不引任何厂商 SDK。
 
-import { loadPrompt } from "./prompt-library.mjs";
+import { loadPrompt, DEFAULT_SHAPE_PROMPT_PATH } from "./prompt-library.mjs";
 import { resolveLlmConfig } from "./llm-providers.mjs";
 
 /**
@@ -69,7 +69,79 @@ const normalizeUsage = (usage) => {
   };
 };
 
-export function createLlmCreativeProvider(config, { prompt, fetch: fetchImpl = globalThis.fetch } = {}) {
+/** 结构化输出的 response_format。厂商不支持严格 schema 时降级为 json_object。 */
+const responseFormatFor = (config, prompt, schemaName) => (
+  config.structuredOutput === "json_schema"
+    ? { type: "json_schema", json_schema: { name: schemaName, strict: true, schema: prompt.jsonSchema } }
+    : { type: "json_object" }
+);
+
+/**
+ * 一次 chat/completions 调用，解析出 JSON 与用量。
+ *
+ * 创意与轮廓共用这一份：两条路的超时、重试、凭证抹除与状态码语义必须一致，
+ * 各写一份的话，同一种故障在两条路上迟早给出两种答复，而那时人只会查其中一条。
+ */
+async function callChatCompletions({ config, fetchImpl, messages, responseFormat, signal }) {
+  const secret = config.apiKey();
+  let response;
+  try {
+    response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
+      method: "POST",
+      signal,
+      headers: {
+        authorization: `Bearer ${secret}`,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ model: config.model, messages, response_format: responseFormat })
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new LlmProviderError("LLM_REQUEST_FAILED", scrub(`调用模型失败：${error?.message}`, secret));
+  }
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new LlmProviderError(
+      "LLM_REQUEST_FAILED",
+      // 状态码留着——401 和 429 要分得清；正文抹掉凭证后截断。
+      scrub(`模型返回 ${response.status}：${detail}`, secret).slice(0, 500)
+    );
+  }
+
+  const payload = await response.json();
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content !== "string") {
+    throw new LlmProviderError("LLM_OUTPUT_UNPARSEABLE", "模型没有返回文本内容。");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new LlmProviderError("LLM_OUTPUT_UNPARSEABLE", "模型返回的不是 JSON。");
+  }
+  return { parsed, usage: normalizeUsage(payload?.usage) };
+}
+
+/**
+ * 重试只针对「返回的不是 JSON」这类格式问题——它是真实存在且一次重试常能解决的。
+ * 但重试必须有上限，否则一个稳定输出垃圾的型号会把配额烧光。
+ */
+async function withBoundedRetry(config, attempt) {
+  let lastError;
+  for (let index = 0; index <= config.maxRetries; index += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      if (error?.code !== "LLM_OUTPUT_UNPARSEABLE") throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+function assertProviderInputs(config, prompt, fetchImpl) {
   if (!config || typeof config.apiKey !== "function") {
     throw new TypeError("config must come from resolveLlmConfig");
   }
@@ -77,80 +149,98 @@ export function createLlmCreativeProvider(config, { prompt, fetch: fetchImpl = g
     throw new TypeError("prompt.systemPrompt and prompt.promptVersion are required");
   }
   if (typeof fetchImpl !== "function") throw new TypeError("fetch is required");
+}
 
-  const responseFormat = config.structuredOutput === "json_schema"
-    ? { type: "json_schema", json_schema: { name: "design_suggestion", strict: true, schema: prompt.jsonSchema } }
-    : { type: "json_object" };
-
-  const callOnce = async ({ messages, currentDesign, signal }) => {
-    const secret = config.apiKey();
-    let response;
-    try {
-      response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
-        method: "POST",
-        signal,
-        headers: {
-          authorization: `Bearer ${secret}`,
-          "content-type": "application/json"
-        },
-        body: JSON.stringify({
-          model: config.model,
-          messages: toMessages(messages, currentDesign, prompt.systemPrompt),
-          response_format: responseFormat
-        })
-      });
-    } catch (error) {
-      if (error?.name === "AbortError") throw error;
-      throw new LlmProviderError("LLM_REQUEST_FAILED", scrub(`调用模型失败：${error?.message}`, secret));
-    }
-
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new LlmProviderError(
-        "LLM_REQUEST_FAILED",
-        // 状态码留着——401 和 429 要分得清；正文抹掉凭证后截断。
-        scrub(`模型返回 ${response.status}：${detail}`, secret).slice(0, 500)
-      );
-    }
-
-    const payload = await response.json();
-    const content = payload?.choices?.[0]?.message?.content;
-    if (typeof content !== "string") {
-      throw new LlmProviderError("LLM_OUTPUT_UNPARSEABLE", "模型没有返回文本内容。");
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(content);
-    } catch {
-      throw new LlmProviderError("LLM_OUTPUT_UNPARSEABLE", "模型返回的不是 JSON。");
-    }
-    return { parsed, usage: normalizeUsage(payload?.usage) };
-  };
+export function createLlmCreativeProvider(config, { prompt, fetch: fetchImpl = globalThis.fetch } = {}) {
+  assertProviderInputs(config, prompt, fetchImpl);
+  const responseFormat = responseFormatFor(config, prompt, "design_suggestion");
 
   return {
     async suggestDesign({ messages = [], currentDesign = null, signal } = {}) {
-      let lastError;
-      // 重试只针对「返回的不是 JSON」这类格式问题——它是真实存在且一次重试常能解决的。
-      // 但重试必须有上限，否则一个稳定输出垃圾的型号会把配额烧光。
-      for (let attempt = 0; attempt <= config.maxRetries; attempt += 1) {
-        try {
-          const { parsed, usage } = await callOnce({ messages, currentDesign, signal });
-          return {
-            provider: config.vendor,
-            model: config.model,
-            promptVersion: prompt.promptVersion,
-            promptSha256: prompt.promptSha256 ?? null,
-            suggestion: stampSources(parsed?.suggestion ?? null),
-            missingInformation: Array.isArray(parsed?.missingInformation) ? parsed.missingInformation : [],
-            usage
-          };
-        } catch (error) {
-          if (error?.name === "AbortError") throw error;
-          if (error?.code !== "LLM_OUTPUT_UNPARSEABLE") throw error;
-          lastError = error;
-        }
-      }
-      throw lastError;
+      return withBoundedRetry(config, async () => {
+        const { parsed, usage } = await callChatCompletions({
+          config,
+          fetchImpl,
+          messages: toMessages(messages, currentDesign, prompt.systemPrompt),
+          responseFormat,
+          signal
+        });
+        return {
+          provider: config.vendor,
+          model: config.model,
+          promptVersion: prompt.promptVersion,
+          promptSha256: prompt.promptSha256 ?? null,
+          suggestion: stampSources(parsed?.suggestion ?? null),
+          missingInformation: Array.isArray(parsed?.missingInformation) ? parsed.missingInformation : [],
+          usage
+        };
+      });
+    }
+  };
+}
+
+/**
+ * 把部件清单整理成模型看得懂的一条用户消息（F-09）。
+ *
+ * 目标尺寸必须真的发出去：模型看不到它就只能编一个，而轮廓与目标尺寸的比对
+ * 是硬的——编出来的那份连保存都保存不了，用户看到的会是一串对不上的毫米数。
+ */
+const toShapeMessages = (input, systemPrompt) => {
+  const chat = [{ role: "system", content: systemPrompt }];
+  if (input.design) {
+    chat.push({ role: "system", content: `这只玩偶的设计规格：
+${JSON.stringify(input.design)}` });
+  }
+  chat.push({
+    role: "user",
+    content: "请为下面这些部件各给出一条轮廓。给不出来的不要塞一个球进去，"
+      + `写进 missingInformation。
+${JSON.stringify(input.parts)}`
+  });
+  return chat;
+};
+
+/**
+ * 模型自报的 `source` 一律抹掉（F-09）。
+ *
+ * 和创意那边的 `fieldSources` 是同一条：它只要写 `user-confirmed`，
+ * 一条没人看过的轮廓就变成了「人确认过的」，而确认门管的正是
+ * 「要钩多大的东西」这件事。来源是关于这份数据**怎么来的**的事实，
+ * 模型没有资格陈述它——它就是那个来源本身。
+ */
+const stripShapeSources = (shapes) => {
+  if (!Array.isArray(shapes)) return shapes;
+  return shapes.map((shape) => {
+    if (!shape || typeof shape !== "object" || Array.isArray(shape)) return shape;
+    const { source: _claimed, ...rest } = shape;
+    return rest;
+  });
+};
+
+export function createLlmShapeProvider(config, { prompt, fetch: fetchImpl = globalThis.fetch } = {}) {
+  assertProviderInputs(config, prompt, fetchImpl);
+  const responseFormat = responseFormatFor(config, prompt, "shape_suggestion");
+
+  return {
+    async suggestDesignShapes(input = {}) {
+      return withBoundedRetry(config, async () => {
+        const { parsed, usage } = await callChatCompletions({
+          config,
+          fetchImpl,
+          messages: toShapeMessages(input, prompt.systemPrompt),
+          responseFormat,
+          signal: input.signal
+        });
+        return {
+          provider: config.vendor,
+          model: config.model,
+          promptVersion: prompt.promptVersion,
+          promptSha256: prompt.promptSha256 ?? null,
+          shapes: stripShapeSources(Array.isArray(parsed?.shapes) ? parsed.shapes : []),
+          missingInformation: Array.isArray(parsed?.missingInformation) ? parsed.missingInformation : [],
+          usage
+        };
+      });
     }
   };
 }
@@ -199,6 +289,49 @@ export async function buildCreativeProvider(config, { fetch: fetchImpl, promptPa
   return {
     ...provider,
     /** 给启动日志、状态页与诊断用。凭证不在这里，因为它根本不在配置对象上。 */
+    describe: () => ({
+      vendor: config.vendor,
+      model: config.model,
+      baseUrl: config.baseUrl,
+      apiKeyEnv: config.apiKeyEnv,
+      structuredOutput: config.structuredOutput,
+      promptVersion: prompt.promptVersion,
+      promptSha256: prompt.promptSha256
+    })
+  };
+}
+
+/**
+ * 从环境变量装配真的轮廓 provider（F-09）。
+ *
+ * 和创意那条路共用同一份厂商配置——厂商、型号、凭证都是同一套，
+ * 不同的只有提示词文件。所以「配了厂商但缺凭证就启动即失败」这条在这里同样成立，
+ * 而且必须成立：两条路一条起得来一条起不来，是最难查的那种半接通状态。
+ */
+export async function shapeProviderFromEnv({ env = {}, fetch: fetchImpl, promptPath } = {}) {
+  const vendor = env.CROCHETGEN_LLM_VENDOR?.trim();
+  if (!vendor) return null;
+
+  const config = resolveLlmConfig({
+    vendor,
+    model: env.CROCHETGEN_LLM_MODEL,
+    baseUrl: env.CROCHETGEN_LLM_BASE_URL,
+    apiKeyEnv: env.CROCHETGEN_LLM_API_KEY_ENV,
+    structuredOutput: env.CROCHETGEN_LLM_STRUCTURED_OUTPUT,
+    maxRetries: env.CROCHETGEN_LLM_MAX_RETRIES === undefined
+      ? undefined
+      : Number.parseInt(env.CROCHETGEN_LLM_MAX_RETRIES, 10)
+  }, env);
+
+  return buildShapeProvider(config, { fetch: fetchImpl, promptPath });
+}
+
+/** 与 `buildCreativeProvider` 同一个理由抽出来：describe 只能有一处。 */
+export async function buildShapeProvider(config, { fetch: fetchImpl, promptPath } = {}) {
+  const prompt = await loadPrompt(promptPath ?? DEFAULT_SHAPE_PROMPT_PATH);
+  const provider = createLlmShapeProvider(config, { prompt, fetch: fetchImpl });
+  return {
+    ...provider,
     describe: () => ({
       vendor: config.vendor,
       model: config.model,

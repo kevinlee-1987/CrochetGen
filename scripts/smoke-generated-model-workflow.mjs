@@ -215,12 +215,30 @@ try {
     `应当报出差 30 毫米：${mismatched.text}`
   );
 
-  // 6. AI 建议的轮廓在人确认之前不能拿去生成模型——轮廓决定要钩多大的东西。
-  const aiSuggested = await call(baseUrl, `${projectPath}/part-shapes`, {
+  // 6. 人手保存的轮廓不能自称是 AI 建议的——那是在替模型陈述来源，
+  //    而这一版根本没有谱系可落，「哪一版提示词出的」事后就答不出来了。
+  const claiming = await call(baseUrl, `${projectPath}/part-shapes`, {
     method: "POST",
     body: { shapes: [{ ...bodyShape("body"), source: "ai-suggested" }, bodyShape("head")] }
   });
+  assert.equal(claiming.status, 400, claiming.text);
+  assert.equal(claiming.body.code, "SHAPE_SOURCE_NOT_ALLOWED");
+
+  // 6.1 AI 建议轮廓（F-09）：建议即一版 ai-suggested 修订，谱系落在修订本身。
+  const aiSuggested = await call(baseUrl, `${projectPath}/part-shapes/suggestion`, {
+    method: "POST",
+    body: { requestId: "smoke-shape-1" }
+  });
   assert.equal(aiSuggested.status, 201, aiSuggested.text);
+  assert.ok(
+    aiSuggested.body.shapes.shapes.every((shape) => shape.source === "ai-suggested"),
+    "来源由服务端盖章，模型说什么都不算数"
+  );
+  // 「这一版轮廓是哪一版提示词出来的」将来一定要答得出。
+  assert.equal(aiSuggested.body.shapes.suggestedBy.promptVersion, "shape-v1");
+  assert.deepEqual(aiSuggested.body.checkedDimensions.sort(), ["body", "head"]);
+
+  // 6.2 建议在人确认之前不能拿去生成模型——轮廓决定要钩多大的东西。
   const refused = await call(
     baseUrl,
     `${projectPath}/part-shapes/${aiSuggested.body.shapes.revision}/model`,

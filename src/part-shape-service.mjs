@@ -14,6 +14,7 @@
 
 import { buildShapeGlb } from "./shape-mesh.mjs";
 import { validatePartShapeRevision } from "./part-shape.mjs";
+import { requestShapeSuggestion } from "./shape-provider.mjs";
 
 export class PartShapeServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -29,6 +30,8 @@ export function createPartShapeService({
   store,
   partPlanService,
   modelAssetService,
+  shapeProvider = null,
+  shapeProviderTimeoutMs = 30_000,
   newId = () => globalThis.crypto.randomUUID(),
   now = () => new Date().toISOString()
 }) {
@@ -85,6 +88,153 @@ export function createPartShapeService({
       };
     },
 
+    /**
+     * 让模型建议一份轮廓（F-09），并写成一版 `ai-suggested` 的修订。
+     *
+     * 走的是和创意建议**同一条**「建议 → 人确认」的路：建议即一版草稿修订，
+     * 人改完再存一版 `user-confirmed`。`generateModel` 早就在拒绝 `ai-suggested`，
+     * 确认门是现成的，这里不新开一道。
+     *
+     * 三件事在这里守住：
+     *
+     * - **来源由服务端盖章**。模型自报的那一份在适配器里已经被抹掉，
+     *   这里盖上 `ai-suggested`——它没有资格陈述「这份数据怎么来的」。
+     * - **谱系落进修订本身**。创意那条路把它挂在助手消息上，轮廓这条路没有对话，
+     *   落在别处就等于答不出「这一版轮廓是哪一版提示词出来的」。
+     * - **对不上目标尺寸就整份拒绝，不落盘**，并把差多少报出来。绝不拿模型给的
+     *   轮廓去覆盖设计里的尺寸——那是自动纠正，会把模型的系统性偏差掩盖掉。
+     */
+    async suggestShapes(projectId, rawInput = {}) {
+      if (!shapeProvider) {
+        throw new PartShapeServiceError(
+          "SHAPE_PROVIDER_UNAVAILABLE",
+          "没有配置轮廓建议服务。",
+          { statusCode: 503 }
+        );
+      }
+      const project = await store.readProject(projectId);
+      if (project.status === "archived") {
+        throw new PartShapeServiceError("INVALID_STATE_TRANSITION", "归档项目不能再改轮廓。", {
+          statusCode: 409
+        });
+      }
+      const requestId = typeof rawInput?.requestId === "string" ? rawInput.requestId.trim() : "";
+      if (!requestId || requestId.length > 120) {
+        throw new PartShapeServiceError("INVALID_SHAPE_INPUT", "请求 ID 必须是 1 至 120 个字符的文本。", {
+          statusCode: 400
+        });
+      }
+
+      const plan = await requireConfirmedPlan(projectId);
+      const parts = (plan.parts ?? [])
+        .filter((part) => part.construction !== "accessory")
+        .map((part) => ({
+          partId: part.id,
+          name: part.name,
+          mainAxis: part.mainAxis ?? null,
+          targetDimensionsMm: part.targetDimensionsMm ?? null
+        }));
+      if (parts.length === 0) {
+        throw new PartShapeServiceError(
+          "EMPTY_SHAPE_REQUEST_PARTS",
+          "这份部件计划里没有钩织部件，没有东西可以描述轮廓。",
+          { statusCode: 409 }
+        );
+      }
+
+      const design = await store.readDesignRevision(projectId, plan.designRevision).catch(() => null);
+
+      let suggestion;
+      try {
+        suggestion = await requestShapeSuggestion({
+          provider: shapeProvider,
+          timeoutMs: shapeProviderTimeoutMs,
+          input: {
+            project: { id: projectId },
+            design: design
+              ? { name: design.name ?? null, promptSummary: design.promptSummary ?? null }
+              : null,
+            parts,
+            locale: "zh-CN",
+            requestId
+          }
+        });
+      } catch (error) {
+        throw new PartShapeServiceError(
+          error?.code ?? "SHAPE_PROVIDER_FAILED",
+          error?.message ?? "轮廓服务暂时不可用，请稍后重试。",
+          { statusCode: error?.statusCode ?? 502, fieldErrors: error?.fieldErrors ?? [] }
+        );
+      }
+
+      if (suggestion.shapes.length === 0) {
+        // 一条都给不出来时不写一版空修订：EMPTY_SHAPES 在契约里就是不合法的，
+        // 而「模型说不知道」是一个要让人看见的答复，不是一次失败的落盘。
+        throw Object.assign(
+          new PartShapeServiceError(
+            "SHAPE_SUGGESTION_EMPTY",
+            `模型没能给出任何轮廓：${suggestion.missingInformation.join("；") || "没有说明原因"}。`
+            + "这些部件走手工填写那条路。",
+            { statusCode: 422 }
+          ),
+          {
+            missingInformation: suggestion.missingInformation,
+            providerCall: { calledProvider: true, usage: suggestion.usage ?? null }
+          }
+        );
+      }
+
+      const revision = {
+        schemaVersion: "1.0.0",
+        id: newId(),
+        projectId,
+        revision: await nextRevision(projectId),
+        designRevision: plan.designRevision,
+        shapes: suggestion.shapes.map((shape) => ({ ...shape, source: "ai-suggested" })),
+        suggestedBy: {
+          provider: suggestion.provider,
+          model: suggestion.model,
+          promptVersion: suggestion.promptVersion,
+          // 版本号是给人看的，指纹是给失效判定用的：改了提示词却忘了改版本号
+          // 一定会发生，而那时下游完全看不见（系数表在 D-02 已经踩过）。
+          promptSha256: suggestion.promptSha256 ?? null
+        },
+        createdAt: now()
+      };
+
+      const validation = validatePartShapeRevision(revision, {
+        targetDimensions: dimensionsFromPlan(plan)
+      });
+      if (!validation.ok) {
+        // 厂商已经调过了，这一笔账必须记上——「建议出错了」不等于「没花钱」。
+        throw Object.assign(
+          new PartShapeServiceError("PART_SHAPE_INVALID", "模型给出的轮廓不合法，没有保存。", {
+            fieldErrors: validation.errors.map((entry) => ({
+              path: entry.path,
+              code: entry.code,
+              message: entry.message
+            }))
+          }),
+          { providerCall: { calledProvider: true, usage: suggestion.usage ?? null } }
+        );
+      }
+
+      try {
+        await store.writePartShapeRevision(projectId, validation.value);
+      } catch (error) {
+        throw Object.assign(error, {
+          providerCall: { calledProvider: true, usage: suggestion.usage ?? null }
+        });
+      }
+      return {
+        shapes: validation.value,
+        checkedDimensions: validation.checkedDimensions,
+        // 模型给不出轮廓的部件如实列出来，它们走手工填写那条路。
+        missingInformation: suggestion.missingInformation,
+        providerCall: { calledProvider: true, usage: suggestion.usage ?? null }
+      };
+    },
+
     /** 收下一份轮廓，写成新修订。不合法就拒绝，并指到具体是哪一条哪一点。 */
     async saveShapes(projectId, input) {
       const project = await store.readProject(projectId);
@@ -97,6 +247,23 @@ export function createPartShapeService({
         throw new PartShapeServiceError("INVALID_SHAPE_INPUT", "轮廓必须是结构化对象，且带 shapes 列表。", {
           statusCode: 400
         });
+      }
+
+      // 这条路是**人填的那条**。写 ai-suggested 等于替模型陈述来源，
+      // 而这一版根本没有谱系可以落——「哪一版提示词出的」事后就答不出来了。
+      // AI 建议只能由 suggestShapes 那条路产生（F-09）。
+      const claimingAi = input.shapes
+        .filter((shape) => shape?.source === "ai-suggested")
+        .map((shape) => shape?.partId)
+        .filter((partId) => typeof partId === "string")
+        .sort();
+      if (claimingAi.length > 0) {
+        throw new PartShapeServiceError(
+          "SHAPE_SOURCE_NOT_ALLOWED",
+          `这些轮廓自称是 AI 建议的：${claimingAi.join("、") || "（未命名）"}。`
+          + "AI 建议只能由建议那条路产生；人手保存的轮廓请写 user-entered 或 user-confirmed。",
+          { statusCode: 400 }
+        );
       }
 
       const plan = await requireConfirmedPlan(projectId);

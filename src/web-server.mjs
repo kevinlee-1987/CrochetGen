@@ -16,7 +16,7 @@ import {
 } from "./creative-project-store.mjs";
 import { createCreativeProjectService } from "./creative-project-service.mjs";
 import { createFakeCreativeProvider } from "./creative-provider.mjs";
-import { creativeProviderFromEnv } from "./llm-provider.mjs";
+import { creativeProviderFromEnv, shapeProviderFromEnv, buildShapeProvider } from "./llm-provider.mjs";
 import { buildCreativeProvider } from "./llm-provider.mjs";
 import { ModelConfigError, assertUsable, createModelConfigStore, validateModelConfig } from "./model-config.mjs";
 import { LLM_VENDORS, resolveLlmConfig } from "./llm-providers.mjs";
@@ -40,6 +40,7 @@ import { createAssemblyService } from "./assembly-service.mjs";
 import { createBomService } from "./bom-service.mjs";
 import { createProjectPackageService } from "./project-package-service.mjs";
 import { createPartShapeService } from "./part-shape-service.mjs";
+import { createFakeShapeProvider } from "./shape-provider.mjs";
 import { createTrialWeighingService } from "./trial-weighing-service.mjs";
 import { compareWeighing } from "./weighing-comparison.mjs";
 import { buildTrialReport } from "./trial-report.mjs";
@@ -1846,11 +1847,27 @@ export async function startupCreativeProvider({ dataDir, env }) {
   return buildCreativeProvider(resolveLlmConfig(config, env));
 }
 
+/**
+ * 轮廓建议 provider 的启动装配（F-09）。
+ *
+ * 和创意那一份共用同一套厂商配置与同一个优先级——管理员保存的那份优先，
+ * 环境变量兜底。**两条路必须一起换**：一条接着真模型、另一条还在用假数据，
+ * 是最难查的那种半接通状态，而两边的产出看起来都很正常。
+ */
+export async function startupShapeProvider({ dataDir, env }) {
+  const stored = await createModelConfigStore({ dataDir }).read();
+  if (stored === null) return shapeProviderFromEnv({ env });
+  const { schemaVersion, updatedAt, updatedBy, ...config } = stored;
+  return buildShapeProvider(resolveLlmConfig(config, env));
+}
+
 export function createCrochetGenServer({
   dataDir,
   generationEnv = process.env,
   creativeProvider = createFakeCreativeProvider(),
   creativeProviderTimeoutMs = 10_000,
+  shapeProvider = createFakeShapeProvider(),
+  shapeProviderTimeoutMs = 30_000,
   conceptProvider = createFakeConceptProvider(),
   conceptProviderTimeoutMs = 20_000,
   // 生成超时：环境变量优先，其次代码默认值。测试用它注入一个很短的值。
@@ -1929,6 +1946,11 @@ export function createCrochetGenServer({
   //
   // 正在进行的请求用的是它开始时拿到的那一个，不中途切：
   // 一次调用横跨两份配置，账记在谁头上都说不清。
+  let activeShapeProvider = shapeProvider;
+  const shapeProviderProxy = {
+    suggestDesignShapes: (...args) => activeShapeProvider.suggestDesignShapes(...args),
+    describe: () => (typeof activeShapeProvider?.describe === "function" ? activeShapeProvider.describe() : null)
+  };
   let activeCreativeProvider = creativeProvider;
   const creativeProviderProxy = {
     suggestDesign: (...args) => activeCreativeProvider.suggestDesign(...args),
@@ -1975,7 +1997,11 @@ export function createCrochetGenServer({
   const partShapeService = createPartShapeService({
     store: creativeProjectStore,
     partPlanService,
-    modelAssetService
+    modelAssetService,
+    // 和创意那一份同一个理由走代理：管理员改完配置当场重装，
+    // 服务对象拿在手里的必须是**当前生效**的那一个。
+    shapeProvider: shapeProviderProxy,
+    shapeProviderTimeoutMs
   });
   const projectPaletteService = createProjectPaletteService({
     store: creativeProjectStore,
@@ -2373,12 +2399,21 @@ export function createCrochetGenServer({
     if (stored === null) {
       // 退回环境变量那一份。环境变量也没配，就退回内置假数据——
       // 并且状态页会明说是假数据，不会让人以为还接着。
+      // **两条路一起换**：轮廓还留在旧 provider 上，就成了一半接通一半假数据，
+      // 而两边的产出看起来都很正常，出事时查不出是哪一半。
       const fromEnv = await creativeProviderFromEnv({ env: generationEnv });
+      const shapeFromEnv = await shapeProviderFromEnv({ env: generationEnv });
       activeCreativeProvider = fromEnv ?? createFakeCreativeProvider();
+      activeShapeProvider = shapeFromEnv ?? createFakeShapeProvider();
       return;
     }
     const { schemaVersion, updatedAt, updatedBy, ...config } = stored;
-    activeCreativeProvider = await buildCreativeProvider(resolveLlmConfig(config, generationEnv));
+    // 先各自装出来、再一起换上去：装不出来就抛，壳里那两个原样不动。
+    const resolved = resolveLlmConfig(config, generationEnv);
+    const nextCreative = await buildCreativeProvider(resolved);
+    const nextShape = await buildShapeProvider(resolved);
+    activeCreativeProvider = nextCreative;
+    activeShapeProvider = nextShape;
   };
 
   /**
@@ -3330,9 +3365,36 @@ export function createCrochetGenServer({
         const shapeSuggestionMatch = url.pathname.match(
           /^\/api\/creative-projects\/([0-9a-f-]{36})\/part-shapes\/suggestion$/
         );
-        if (request.method === "GET" && shapeSuggestionMatch) {
+        if (["GET", "POST"].includes(request.method ?? "") && shapeSuggestionMatch) {
           try {
-            sendJson(response, 200, await partShapeService.getSuggestion(shapeSuggestionMatch[1]));
+            if (request.method === "GET") {
+              // 待填的骨架，不调任何模型：尺寸从部件计划带过来，轮廓一律留空。
+              sendJson(response, 200, await partShapeService.getSuggestion(shapeSuggestionMatch[1]));
+              return;
+            }
+            const input = await parseJsonBody(request, {
+              label: "shape suggestion",
+              maximumBytes: MAX_CREATIVE_PROJECT_BYTES
+            });
+            // 一次建议就是一次厂商调用，占一笔。产出几条轮廓不影响这一点：
+            // 厂商是按这一次调用计费的，不是按里面有几个部件。
+            const decision = await reserveQuota(response, requestId, {
+              kind: "shape-suggestion",
+              count: 1
+            });
+            if (!decision) return;
+            try {
+              const suggested = await partShapeService.suggestShapes(shapeSuggestionMatch[1], input);
+              const { providerCall, ...body } = suggested;
+              await settleQuota(decision, { calls: [{ requestId, usage: providerCall.usage }] });
+              sendJson(response, 201, body);
+            } catch (error) {
+              // 参数校验那几种失败身上没有 providerCall，也就不会被记账；
+              // 厂商返回之后的失败（轮廓不合法、落盘失败）带着它，
+              // 那一笔钱确实花了，账上不能是空的。
+              await closeQuotaAfterFailure(decision, error, requestId);
+              throw error;
+            }
           } catch (error) {
             sendCreativeProjectError(response, error, requestId);
           }
@@ -4376,6 +4438,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   // 概念图同样必须在 listen 之前装好：配了型号却缺凭证时，
   // 服务起不来好过起来了、要到用户点「生成概念图」才发现。
   const imageProvider = await conceptProviderFromEnv({ env: process.env });
+  // 轮廓建议走同一套厂商配置。**必须和创意一起装**：一条起得来一条起不来，
+  // 或者一条接了真模型另一条还在用假数据，都是「以为接通了其实没有」的变种。
+  const shapeLlmProvider = await startupShapeProvider({ dataDir, env: process.env });
   // 环境变量到模式的翻译只发生在这一处。认不出的值在这里就抛，
   // 服务起不来好过起来了却没有隔离。
   const tenancyMode = resolveOwnershipMode(process.env);
@@ -4417,6 +4482,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     // 不会因为这次改造多写出一个 usage 目录来（门槛 7 要求那时行为不变）。
     ...(quotaConfig.source === "none" ? {} : { quotaConfig }),
     ...(llmProvider ? { creativeProvider: llmProvider } : {}),
+    ...(shapeLlmProvider ? { shapeProvider: shapeLlmProvider } : {}),
     ...(imageProvider ? { conceptProvider: imageProvider } : {})
   });
   server.listen(port, host, () => {

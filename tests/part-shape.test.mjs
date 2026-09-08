@@ -43,6 +43,16 @@ const shape = (overrides = {}) => ({
 // 与 crossSection 对得上的目标尺寸：2 × 46 × 1 = 92，2 × 46 × 0.94 = 86.48。
 const targetDimensions = { head: { x: 92, y: 86.48, z: 92 } };
 
+// 建议这一版轮廓的是谁（F-09）。默认的 shape() 是 AI 建议的，所以修订里默认带着它——
+// 有 ai-suggested 的轮廓却说不出是谁建议的，这一版的谱系就断了。
+const suggestedBy = (overrides = {}) => ({
+  provider: "deepseek",
+  model: "deepseek-chat",
+  promptVersion: "shape-v1",
+  promptSha256: "a".repeat(64),
+  ...overrides
+});
+
 const revision = (overrides = {}) => ({
   schemaVersion: "1.0.0",
   id: "22222222-2222-4222-8222-222222222222",
@@ -50,9 +60,16 @@ const revision = (overrides = {}) => ({
   revision: 1,
   designRevision: 2,
   shapes: [shape()],
+  suggestedBy: suggestedBy(),
   createdAt: "2026-08-25T10:00:00.000Z",
   ...overrides
 });
+
+/** 去掉谱系字段——「没有这个字段」和「字段是空的」不是一回事。 */
+const withoutLineage = (value) => {
+  const { suggestedBy: _dropped, ...rest } = value;
+  return rest;
+};
 
 function expectError(value, path, code, options) {
   const result = validatePartShapeRevision(value, options);
@@ -298,4 +315,67 @@ test("修订号、时间戳与 id 按既有规矩校验", () => {
   expectError(revision({ createdAt: "2026-08-25" }), "createdAt", "INVALID_TIMESTAMP");
   expectError(revision({ id: "not-a-uuid" }), "id", "INVALID_UUID");
   expectError(revision({ designRevision: 0 }), "designRevision", "INVALID_REVISION");
+});
+
+// ---- F-09：AI 建议的轮廓要说得出是谁建议的 ----
+//
+// 「这一版轮廓是哪一版提示词出来的」将来一定要答得出。创意那条路把谱系挂在
+// 助手消息上，轮廓这条路没有对话，所以只能落在修订本身。
+//
+// 版本号是给人看的，指纹是给失效判定用的——人手维护的版本号一定会有人忘了改，
+// 而那时下游完全看不见（系数表在 D-02 已经踩过这个洞）。
+
+test("AI 建议的轮廓必须带 suggestedBy，否则谱系断在这里", () => {
+  expectError(withoutLineage(revision()), "suggestedBy", "SUGGESTION_LINEAGE_MISSING", { targetDimensions });
+});
+
+test("人填的轮廓不需要 suggestedBy", () => {
+  const result = validatePartShapeRevision(
+    withoutLineage(revision({ shapes: [shape({ source: "user-entered" })] })),
+    { targetDimensions }
+  );
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+});
+
+test("人改过之后确认，谱系可以留着——它记的是这份数据怎么来的", () => {
+  const result = validatePartShapeRevision(
+    revision({ shapes: [shape({ source: "user-confirmed" })], suggestedBy: suggestedBy() }),
+    { targetDimensions }
+  );
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+});
+
+test("提示词指纹允许为空——假 provider 没有提示词，但不许是别的东西", () => {
+  const withoutFingerprint = validatePartShapeRevision(
+    revision({ suggestedBy: suggestedBy({ promptSha256: null }) }),
+    { targetDimensions }
+  );
+  assert.equal(withoutFingerprint.ok, true, JSON.stringify(withoutFingerprint.errors));
+
+  expectError(
+    revision({ suggestedBy: suggestedBy({ promptSha256: "不是十六进制" }) }),
+    "suggestedBy.promptSha256",
+    "INVALID_PROMPT_SHA256",
+    { targetDimensions }
+  );
+});
+
+test("suggestedBy 的厂商、型号与提示词版本都不能空着", () => {
+  for (const field of ["provider", "model", "promptVersion"]) {
+    expectError(
+      revision({ suggestedBy: suggestedBy({ [field]: "" }) }),
+      `suggestedBy.${field}`,
+      "INVALID_SUGGESTION_LINEAGE",
+      { targetDimensions }
+    );
+  }
+  expectError(revision({ suggestedBy: "deepseek" }), "suggestedBy", "INVALID_SUGGESTION_LINEAGE", {
+    targetDimensions
+  });
+  expectError(
+    revision({ suggestedBy: suggestedBy({ temperature: 0.7 }) }),
+    "suggestedBy.temperature",
+    "UNKNOWN_FIELD",
+    { targetDimensions }
+  );
 });

@@ -49,8 +49,10 @@ const REVISION_FIELDS = new Set([
   "revision",
   "designRevision",
   "shapes",
+  "suggestedBy",
   "createdAt"
 ]);
+const SUGGESTED_BY_FIELDS = new Set(["provider", "model", "promptVersion", "promptSha256"]);
 const SHAPE_FIELDS = new Set([
   "partId",
   "mainAxis",
@@ -65,6 +67,7 @@ const CAP_FIELDS = new Set(["start", "end"]);
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SLUG_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -247,6 +250,52 @@ function validateDimensionsInto(shape, at, { maxRadius, axes, dimensions }, addE
 }
 
 /**
+ * 建议这一版轮廓的是谁（F-09）。
+ *
+ * 创意那条路把谱系挂在助手消息上，轮廓这条路没有对话，只能落在修订本身。
+ * **有 ai-suggested 的轮廓就必须说得出是谁建议的**——否则「这一版轮廓是哪一版
+ * 提示词出来的」事后答不出来，而那个问题将来一定会被问到。
+ *
+ * 指纹允许为空：假 provider 没有提示词，让它编一个出来等于给这个问题一个假答案。
+ * 空表示「没有提示词」，不是「不知道」。
+ */
+function validateSuggestedByInto(value, addError) {
+  const lineage = value.suggestedBy;
+  const hasSuggested = Array.isArray(value.shapes)
+    && value.shapes.some((shape) => isPlainObject(shape) && shape.source === "ai-suggested");
+
+  if (lineage === undefined) {
+    if (hasSuggested) {
+      addError(
+        "suggestedBy",
+        "SUGGESTION_LINEAGE_MISSING",
+        "这一版里有 AI 建议的轮廓，必须记下是哪个厂商、哪个型号、哪一版提示词建议的。"
+      );
+    }
+    return;
+  }
+
+  if (!isPlainObject(lineage)) {
+    addError("suggestedBy", "INVALID_SUGGESTION_LINEAGE", "建议来源必须是结构化对象。");
+    return;
+  }
+  rejectUnknownFields(lineage, SUGGESTED_BY_FIELDS, "suggestedBy", addError);
+
+  for (const field of ["provider", "model", "promptVersion"]) {
+    if (typeof lineage[field] !== "string" || lineage[field].trim() === "" || lineage[field].length > 100) {
+      addError(`suggestedBy.${field}`, "INVALID_SUGGESTION_LINEAGE", `${field} 必须是 1 至 100 个字符的文本。`);
+    }
+  }
+  if (lineage.promptSha256 !== null && !SHA256_PATTERN.test(String(lineage.promptSha256 ?? ""))) {
+    addError(
+      "suggestedBy.promptSha256",
+      "INVALID_PROMPT_SHA256",
+      "提示词指纹必须是 64 位十六进制，或为空表示这个 provider 没有提示词。"
+    );
+  }
+}
+
+/**
  * 校验一份 PartShape 修订。
  *
  * `options.targetDimensions`：`{ [partId]: { x, y, z } }`，来自已确认的部件计划。
@@ -349,6 +398,8 @@ export function validatePartShapeRevision(input, { targetDimensions = null } = {
       checkedDimensions.push(shape.partId);
     }
   });
+
+  validateSuggestedByInto(value, addError);
 
   return { ok: errors.length === 0, value, errors, checkedDimensions: checkedDimensions.sort() };
 }

@@ -322,3 +322,166 @@ test("假 provider 的指纹为空——它没有提示词，不能假装有一�
   });
   assert.equal(result.promptSha256, null);
 });
+
+// ---- F-09：同一份适配器，第二种产出 ----
+//
+// 轮廓和创意规格共用厂商配置、共用超时重试、共用凭证规矩。
+// 不同的只有提示词文件与那份契约——所以这里只测「确实是同一份实现」
+// 以及「轮廓这条路自己的那几条」。
+
+const SHAPE_REQUEST = {
+  project: { id: "3f6b1a2c-8d4e-4f1a-9b2c-5e7d8a9f0c11" },
+  design: { name: "小狐狸", promptSummary: "一只橙色小狐狸。" },
+  parts: [{ partId: "head", name: "头部", mainAxis: "z", targetDimensionsMm: { x: 92, y: 86, z: 92 } }],
+  locale: "zh-CN",
+  requestId: "req-shape-1"
+};
+
+const SHAPE_PROMPT = {
+  promptVersion: "shape-v1",
+  systemPrompt: "你在为一只钩针玩偶的每个部件给出造型轮廓。",
+  jsonSchema: { type: "object" }
+};
+
+const MODEL_SHAPE = {
+  partId: "head",
+  mainAxis: "z",
+  lengthMm: 92,
+  crossSection: { x: 1, y: 0.935 },
+  profile: [
+    { t: 0, radiusMm: 0 },
+    { t: 0.25, radiusMm: 32.527 },
+    { t: 0.5, radiusMm: 46 },
+    { t: 0.75, radiusMm: 32.527 },
+    { t: 1, radiusMm: 0 }
+  ],
+  caps: { start: "closed", end: "closed" }
+};
+
+const shapeBody = (payload = { shapes: [MODEL_SHAPE], missingInformation: [] }) => ({
+  ok: true,
+  status: 200,
+  async json() {
+    return {
+      choices: [{ message: { content: JSON.stringify(payload) } }],
+      usage: { prompt_tokens: 7, completion_tokens: 9, total_tokens: 16 }
+    };
+  }
+});
+
+test("轮廓也走 OpenAI 兼容的 chat/completions，和创意共用同一份厂商配置", async () => {
+  const { createLlmShapeProvider } = await import("../src/llm-provider.mjs");
+  const { requestShapeSuggestion } = await import("../src/shape-provider.mjs");
+  const calls = [];
+  const provider = createLlmShapeProvider(config(), {
+    prompt: SHAPE_PROMPT,
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      return shapeBody();
+    }
+  });
+  const result = await requestShapeSuggestion({ provider, input: SHAPE_REQUEST });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api.deepseek.com/v1/chat/completions");
+  assert.equal(calls[0].init.headers.authorization, `Bearer ${KEY}`);
+  const sent = JSON.parse(calls[0].init.body);
+  assert.equal(sent.model, "some-model");
+  assert.equal(sent.messages[0].role, "system");
+  assert.equal(sent.messages[0].content, SHAPE_PROMPT.systemPrompt);
+  // 部件清单必须真的发出去：模型看不到目标尺寸就只能编一个。
+  assert.match(JSON.stringify(sent.messages), /head/);
+  assert.match(JSON.stringify(sent.messages), /92/);
+
+  assert.equal(result.provider, "deepseek");
+  assert.equal(result.model, "some-model");
+  assert.equal(result.promptVersion, "shape-v1");
+  assert.deepEqual(result.usage, { promptTokens: 7, completionTokens: 9, totalTokens: 16 });
+});
+
+test("**来源由适配器盖章，模型自报的 source 一律作废**", async () => {
+  const { createLlmShapeProvider } = await import("../src/llm-provider.mjs");
+  const { requestShapeSuggestion } = await import("../src/shape-provider.mjs");
+  const provider = createLlmShapeProvider(config(), {
+    prompt: SHAPE_PROMPT,
+    // 模型自报 user-confirmed 就绕过了确认门——它没有资格陈述这个事实。
+    fetch: async () => shapeBody({
+      shapes: [{ ...MODEL_SHAPE, source: "user-confirmed" }],
+      missingInformation: []
+    })
+  });
+  const result = await requestShapeSuggestion({ provider, input: SHAPE_REQUEST });
+  assert.equal(Object.hasOwn(result.shapes[0], "source"), false);
+});
+
+test("模型返回的轮廓照样要过 PartShape 契约——不因为来自真模型就放行", async () => {
+  const { createLlmShapeProvider } = await import("../src/llm-provider.mjs");
+  const { requestShapeSuggestion } = await import("../src/shape-provider.mjs");
+  const provider = createLlmShapeProvider(config(), {
+    prompt: SHAPE_PROMPT,
+    // 封口端半径不为 0：会漏出一圈开放边。
+    fetch: async () => shapeBody({
+      shapes: [{ ...MODEL_SHAPE, profile: [{ t: 0, radiusMm: 12 }, { t: 1, radiusMm: 0 }] }],
+      missingInformation: []
+    })
+  });
+  const error = await requestShapeSuggestion({ provider, input: SHAPE_REQUEST })
+    .then(() => null, (caught) => caught);
+  assert.equal(error.code, "SHAPE_PROVIDER_INVALID_OUTPUT");
+});
+
+test("轮廓这条路的重试同样只针对「返回的不是 JSON」，且有上限", async () => {
+  const { createLlmShapeProvider } = await import("../src/llm-provider.mjs");
+  const { requestShapeSuggestion } = await import("../src/shape-provider.mjs");
+  let attempts = 0;
+  const provider = createLlmShapeProvider(config({ maxRetries: 1 }), {
+    prompt: SHAPE_PROMPT,
+    fetch: async () => {
+      attempts += 1;
+      return { ok: true, status: 200, async json() { return { choices: [{ message: { content: "不是 JSON" } }] }; } };
+    }
+  });
+  const error = await requestShapeSuggestion({ provider, input: SHAPE_REQUEST })
+    .then(() => null, (caught) => caught);
+  assert.equal(attempts, 2, "一次原始调用加一次重试，不许无限试下去");
+  assert.equal(error.code, "SHAPE_PROVIDER_FAILED");
+});
+
+test("轮廓适配器的凭证同样不进错误信息", async () => {
+  const { createLlmShapeProvider } = await import("../src/llm-provider.mjs");
+  const provider = createLlmShapeProvider(config(), {
+    prompt: SHAPE_PROMPT,
+    fetch: async () => ({ ok: false, status: 401, async text() { return `bad key ${KEY}`; } })
+  });
+  const error = await provider.suggestDesignShapes(SHAPE_REQUEST).then(() => null, (caught) => caught);
+  assert.match(error.message, /401/, "状态码要留着——401 和 429 要分得清");
+  assert.equal(inspect(error, { depth: 8 }).includes(KEY), false);
+});
+
+test("没配厂商时轮廓 provider 也返回 null，缺凭证时同样启动就报错", async () => {
+  const { shapeProviderFromEnv } = await import("../src/llm-provider.mjs");
+  assert.equal(await shapeProviderFromEnv({ env: {} }), null);
+
+  const error = await shapeProviderFromEnv({
+    env: { CROCHETGEN_LLM_VENDOR: "deepseek", CROCHETGEN_LLM_MODEL: "deepseek-chat" }
+  }).then(() => null, (caught) => caught);
+  assert.ok(error instanceof LlmConfigError);
+  assert.equal(error.code, "LLM_CREDENTIAL_MISSING");
+});
+
+test("装配出来的轮廓 provider 说得出自己用的是哪一版提示词", async () => {
+  const { shapeProviderFromEnv } = await import("../src/llm-provider.mjs");
+  const provider = await shapeProviderFromEnv({
+    env: {
+      CROCHETGEN_LLM_VENDOR: "deepseek",
+      CROCHETGEN_LLM_MODEL: "deepseek-chat",
+      DEEPSEEK_API_KEY: KEY
+    },
+    fetch: async () => shapeBody()
+  });
+  const described = provider.describe();
+  assert.equal(described.vendor, "deepseek");
+  assert.equal(described.promptVersion, "shape-v1");
+  assert.match(described.promptSha256, /^[0-9a-f]{64}$/);
+  assert.equal(inspect(described, { depth: 8 }).includes(KEY), false);
+});
