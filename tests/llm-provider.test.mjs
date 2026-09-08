@@ -485,3 +485,117 @@ test("装配出来的轮廓 provider 说得出自己用的是哪一版提示词"
   assert.match(described.promptSha256, /^[0-9a-f]{64}$/);
   assert.equal(inspect(described, { depth: 8 }).includes(KEY), false);
 });
+
+// ---- F-10：多模态读参考图 ----
+//
+// 图必须跟着**那一句话**走。用户说的是「照这张图改耳朵」，把图和这句话拆到
+// 两条消息里，模型就得自己猜它们的对应关系。
+//
+// 还有一条更要紧：**没有读图提示词就拒绝把图发出去**。模型收到几张没有任何说明的图，
+// 多半会从图上估一个尺寸出来，而一张图没有比例尺——估出来的毫米数会一路走到
+// 线材用量和购买清单上。
+
+const REFERENCES = [
+  {
+    id: "5c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+    mediaType: "image/png",
+    byteLength: 8,
+    sha256: "d".repeat(64),
+    base64: "aGVsbG8="
+  }
+];
+
+const READING_PROMPT = { ...PROMPT, referenceImagePrompt: "用户附了参考图，照着图看造型，不要照着图猜尺寸。" };
+
+test("参考图挂在最后一条用户消息上，和那句话在一起", async () => {
+  const { createLlmCreativeProvider } = await import("../src/llm-provider.mjs");
+  const calls = [];
+  const provider = createLlmCreativeProvider(config(), {
+    prompt: READING_PROMPT,
+    fetch: async (url, init) => {
+      calls.push(JSON.parse(init.body));
+      return okBody();
+    }
+  });
+  await requestCreativeSuggestion({
+    provider,
+    input: { ...REQUEST, references: REFERENCES }
+  });
+
+  const sent = calls[0].messages;
+  // 读图那一段插在正文之后：它是对这一次请求的补充说明，不是另一套人格。
+  assert.equal(sent[0].content, PROMPT.systemPrompt);
+  assert.equal(sent[1].content, READING_PROMPT.referenceImagePrompt);
+
+  const lastUser = sent.findLast((message) => message.role === "user");
+  assert.ok(Array.isArray(lastUser.content), "带图的那条消息是内容块列表");
+  assert.deepEqual(lastUser.content[0], { type: "text", text: "一只小狐狸" });
+  assert.deepEqual(lastUser.content[1], {
+    type: "image_url",
+    image_url: { url: "data:image/png;base64,aGVsbG8=" }
+  });
+});
+
+test("**没有读图提示词就拒绝把图发出去**，而不是静默地发一堆没说明的图", async () => {
+  const { createLlmCreativeProvider } = await import("../src/llm-provider.mjs");
+  let called = false;
+  const provider = createLlmCreativeProvider(config(), {
+    prompt: PROMPT,
+    fetch: async () => {
+      called = true;
+      return okBody();
+    }
+  });
+  const error = await provider.suggestDesign({ ...REQUEST, references: REFERENCES })
+    .then(() => null, (caught) => caught);
+  assert.equal(error.code, "LLM_REFERENCE_NOT_SUPPORTED");
+  assert.equal(called, false, "一个字节都不该发出去");
+});
+
+test("不附图时消息结构和从前逐条一致——读图不该改动既有那条路", async () => {
+  const { createLlmCreativeProvider } = await import("../src/llm-provider.mjs");
+  const calls = [];
+  const provider = createLlmCreativeProvider(config(), {
+    prompt: READING_PROMPT,
+    fetch: async (url, init) => {
+      calls.push(JSON.parse(init.body));
+      return okBody();
+    }
+  });
+  await requestCreativeSuggestion({ provider, input: REQUEST });
+  assert.deepEqual(calls[0].messages, [
+    { role: "system", content: PROMPT.systemPrompt },
+    { role: "user", content: "一只小狐狸" }
+  ]);
+});
+
+test("轮廓那条路同样读得了图，同样在没有读图提示词时拒绝", async () => {
+  const { createLlmShapeProvider } = await import("../src/llm-provider.mjs");
+  const { requestShapeSuggestion } = await import("../src/shape-provider.mjs");
+  const calls = [];
+  const provider = createLlmShapeProvider(config(), {
+    prompt: { ...SHAPE_PROMPT, referenceImagePrompt: "图给的是形状，尺寸仍以目标尺寸为准。" },
+    fetch: async (url, init) => {
+      calls.push(JSON.parse(init.body));
+      return shapeBody();
+    }
+  });
+  await requestShapeSuggestion({ provider, input: { ...SHAPE_REQUEST, references: REFERENCES } });
+  const lastUser = calls[0].messages.findLast((message) => message.role === "user");
+  assert.equal(lastUser.content[1].image_url.url, "data:image/png;base64,aGVsbG8=");
+
+  const blind = createLlmShapeProvider(config(), { prompt: SHAPE_PROMPT, fetch: async () => shapeBody() });
+  const error = await blind.suggestDesignShapes({ ...SHAPE_REQUEST, references: REFERENCES })
+    .then(() => null, (caught) => caught);
+  assert.equal(error.code, "LLM_REFERENCE_NOT_SUPPORTED");
+});
+
+test("两份内置提示词都带读图那一段——不然读参考图这条路根本发不出去", async () => {
+  const { loadPrompt, DEFAULT_PROMPT_PATH, DEFAULT_SHAPE_PROMPT_PATH } = await import("../src/prompt-library.mjs");
+  for (const source of [DEFAULT_PROMPT_PATH, DEFAULT_SHAPE_PROMPT_PATH]) {
+    const prompt = await loadPrompt(source);
+    assert.equal(typeof prompt.referenceImagePrompt, "string", source);
+    // 「图上看不出来的写进 missingInformation」是这一段存在的全部理由。
+    assert.match(prompt.referenceImagePrompt, /尺寸/);
+  }
+});

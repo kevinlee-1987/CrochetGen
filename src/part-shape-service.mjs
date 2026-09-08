@@ -15,6 +15,7 @@
 import { buildShapeGlb } from "./shape-mesh.mjs";
 import { validatePartShapeRevision } from "./part-shape.mjs";
 import { requestShapeSuggestion } from "./shape-provider.mjs";
+import { MAX_REFERENCE_IMAGES, validateReferenceImages } from "./reference-image.mjs";
 
 export class PartShapeServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [] } = {}) {
@@ -32,6 +33,8 @@ export function createPartShapeService({
   modelAssetService,
   shapeProvider = null,
   shapeProviderTimeoutMs = 30_000,
+  /** 读一张参考图（F-10）。没有注入就是这个部署不读图，附了图会明确报错。 */
+  readReferenceImage = null,
   newId = () => globalThis.crypto.randomUUID(),
   now = () => new Date().toISOString()
 }) {
@@ -55,6 +58,57 @@ export function createPartShapeService({
       .filter((part) => part.construction !== "accessory")
       .map((part) => [part.id, part.targetDimensionsMm ?? null])
   );
+
+  /**
+   * 把 `referenceAssetIds` 换成要发给模型的那几张图（F-10）。
+   *
+   * **图给的是形状，不是尺寸。** 一张图没有比例尺，所以最大半径仍然由
+   * targetDimensionsMm 倒推——这条写在提示词里，也由「轮廓必须与目标尺寸对得上」
+   * 在数据层兜住：模型真从图上估了一个数，这份建议连保存都保存不了。
+   */
+  const collectReferences = async (projectId, referenceAssetIds) => {
+    if (referenceAssetIds === undefined || referenceAssetIds === null) return [];
+    if (!Array.isArray(referenceAssetIds)) {
+      throw new PartShapeServiceError("INVALID_SHAPE_INPUT", "referenceAssetIds 必须是列表。", {
+        statusCode: 400
+      });
+    }
+    if (referenceAssetIds.length === 0) return [];
+    if (referenceAssetIds.length > MAX_REFERENCE_IMAGES) {
+      throw new PartShapeServiceError("TOO_MANY_REFERENCES", `一次最多附 ${MAX_REFERENCE_IMAGES} 张参考图。`, {
+        statusCode: 400
+      });
+    }
+    if (typeof readReferenceImage !== "function") {
+      throw new PartShapeServiceError(
+        "REFERENCE_IMAGES_UNAVAILABLE",
+        "这个部署没有接读参考图的能力，附上的图不会被读取。",
+        { statusCode: 409 }
+      );
+    }
+    const references = [];
+    for (const assetId of referenceAssetIds) {
+      try {
+        references.push(await readReferenceImage(projectId, assetId));
+      } catch (error) {
+        // 「这张图不存在」和「磁盘读不出来」是两件事，后者不能咽下去当 404。
+        if (error?.code !== "CONCEPT_ASSET_NOT_FOUND" && error?.code !== "INVALID_CONCEPT_ASSET_ID") throw error;
+        throw new PartShapeServiceError(
+          "REFERENCE_IMAGE_NOT_FOUND",
+          `读不到参考图 ${typeof assetId === "string" ? assetId : "（ID 不合法）"}。`,
+          { statusCode: 404 }
+        );
+      }
+    }
+    const validation = validateReferenceImages(references, "referenceAssetIds");
+    if (!validation.ok) {
+      throw new PartShapeServiceError("INVALID_REFERENCES", "参考图不能这样附。", {
+        statusCode: 400,
+        fieldErrors: validation.errors
+      });
+    }
+    return references;
+  };
 
   const nextRevision = async (projectId) => {
     const revisions = await store.listPartShapeRevisions(projectId);
@@ -143,6 +197,8 @@ export function createPartShapeService({
       }
 
       const design = await store.readDesignRevision(projectId, plan.designRevision).catch(() => null);
+      // 归属判定（上面的 readProject）之后再读图——反过来就是一次不会显形的跨租户泄漏。
+      const references = await collectReferences(projectId, rawInput?.referenceAssetIds);
 
       let suggestion;
       try {
@@ -155,6 +211,7 @@ export function createPartShapeService({
               ? { name: design.name ?? null, promptSummary: design.promptSummary ?? null }
               : null,
             parts,
+            references,
             locale: "zh-CN",
             requestId
           }

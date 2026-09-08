@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { validateDesignSpec } from "./design-spec.mjs";
 import { requestCreativeSuggestion } from "./creative-provider.mjs";
+import { MAX_REFERENCE_IMAGES, referenceLineage, validateReferenceImages } from "./reference-image.mjs";
 
 export class CreativeProjectServiceError extends Error {
   constructor(code, message, { statusCode = 422, fieldErrors = [], currentRevision } = {}) {
@@ -105,6 +106,11 @@ export function createCreativeProjectService({
   store,
   provider,
   providerTimeoutMs = 10_000,
+  /**
+   * 读一张参考图（F-10）。**没有注入就是这个部署不读图**——
+   * 附了图会明确报错，而不是安静地把图丢掉再返回一份看起来正常的建议。
+   */
+  readReferenceImage = null,
   now = () => new Date().toISOString(),
   // 删除留痕要有地方去。默认写 stderr；测试注入一个数组来断言它真的写了。
   log = (line) => process.stderr.write(`${line}
@@ -114,6 +120,62 @@ export function createCreativeProjectService({
   if (!store) throw new TypeError("store is required");
 
   const writeTails = new Map();
+
+  /**
+   * 把 `referenceAssetIds` 换成真正要发给模型的那几张图（F-10）。
+   *
+   * 空清单与不给是同一个意思：这次不附图，绝大多数请求都是这样。
+   * **读不出来就整次失败**，不是跳过那一张——少发一张图，模型给出的建议
+   * 会是一份看起来完全正常、却不是用户要的东西，而没有任何地方说得出少了什么。
+   */
+  const collectReferences = async (projectId, referenceAssetIds) => {
+    if (referenceAssetIds === undefined || referenceAssetIds === null) return [];
+    if (!Array.isArray(referenceAssetIds)) {
+      throw new CreativeProjectServiceError("INVALID_PROJECT_INPUT", "referenceAssetIds 必须是列表。", {
+        fieldErrors: [{ path: "referenceAssetIds", message: "参考图 ID 必须是列表。" }]
+      });
+    }
+    if (referenceAssetIds.length === 0) return [];
+    if (referenceAssetIds.length > MAX_REFERENCE_IMAGES) {
+      throw new CreativeProjectServiceError(
+        "TOO_MANY_REFERENCES",
+        `一次最多附 ${MAX_REFERENCE_IMAGES} 张参考图。`,
+        { statusCode: 400 }
+      );
+    }
+    if (typeof readReferenceImage !== "function") {
+      throw new CreativeProjectServiceError(
+        "REFERENCE_IMAGES_UNAVAILABLE",
+        "这个部署没有接读参考图的能力，附上的图不会被读取。",
+        { statusCode: 409 }
+      );
+    }
+
+    const references = [];
+    for (const assetId of referenceAssetIds) {
+      try {
+        references.push(await readReferenceImage(projectId, assetId));
+      } catch (error) {
+        // 「这张图不存在」和「磁盘读不出来」是两件事。后者咽下去当 404，
+        // 会让一次真正的故障看起来像用户填错了 id，而那时没人会去查磁盘。
+        if (error?.code !== "CONCEPT_ASSET_NOT_FOUND" && error?.code !== "INVALID_CONCEPT_ASSET_ID") throw error;
+        throw new CreativeProjectServiceError(
+          "REFERENCE_IMAGE_NOT_FOUND",
+          `读不到参考图 ${typeof assetId === "string" ? assetId : "（ID 不合法）"}。`,
+          { statusCode: 404 }
+        );
+      }
+    }
+    const validation = validateReferenceImages(references, "referenceAssetIds");
+    if (!validation.ok) {
+      throw new CreativeProjectServiceError("INVALID_REFERENCES", "参考图不能这样附。", {
+        statusCode: 400,
+        fieldErrors: validation.errors
+      });
+    }
+    return references;
+  };
+
   const withProjectWriteLock = async (projectId, operation) => {
     const previous = writeTails.get(projectId) ?? Promise.resolve();
     const current = previous.catch(() => {}).then(operation);
@@ -453,6 +515,10 @@ export function createCreativeProjectService({
         }
 
         const project = await store.readProject(projectId);
+        // **归属判定之后再去读参考图。** 反过来的话，一个不属于自己的项目 id
+        // 也能在 404 之前把那个项目的概念图字节读出来——那是一次跨租户泄漏，
+        // 而它不会在任何一条响应里显形。
+        const references = await collectReferences(projectId, input.referenceAssetIds);
         const conversation = await store.readConversation(projectId, project.activeConversationId);
         const previousUserMessage = conversation.messages.find((message) => (
           message.role === "user" && message.requestId === requestId
@@ -522,6 +588,7 @@ export function createCreativeProjectService({
               project,
               messages: publicConversation(currentConversation).messages,
               currentDesign,
+              references,
               locale: "zh-CN",
               requestId
             }
@@ -620,6 +687,10 @@ export function createCreativeProjectService({
             // 是一定会发生的，而那时下游完全看不见——系数表已经踩过这个洞（D-02）。
             promptSha256: providerResult.promptSha256 ?? null
           },
+          // 照哪几张图出的（F-10）。**只留 id 与指纹，不留字节**——
+          // 图本身在概念图仓储里，那才是它该待的地方；要答的问题是
+          // 「这份规格是照哪一张图、哪一个版本出来的」，id 加指纹正好答得出。
+          references: referenceLineage(references),
           diagnostic: { providerResponse: providerResult },
           createdAt: timestampAfter(now(), designRevision.createdAt)
         };

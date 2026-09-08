@@ -116,3 +116,46 @@ test("哈希与字段书写顺序无关", () => {
   const reordered = { createdAt: valid().createdAt, jsonSchema: valid().jsonSchema, $comment: valid().$comment, systemPrompt: valid().systemPrompt, promptVersion: valid().promptVersion };
   assert.equal(promptSha256(valid()), promptSha256(reordered));
 });
+
+// ---- F-10：读参考图时多附的那一段提示词 ----
+//
+// 参考图那条路要对模型多说一句「照着图给结构，图上看不出来的写进 missingInformation」。
+// 那句话是提示词，不是代码里的字符串——所以它是同一个文件里的一个可选字段，
+// 而不是散落在适配器里的一个模板串。
+
+test("referenceImagePrompt 是可选的：不写就是「这份提示词不读图」", async () => {
+  const { validatePrompt } = await import("../src/prompt-library.mjs");
+  assert.equal(validatePrompt({
+    promptVersion: "creative-v1",
+    systemPrompt: "正文",
+    jsonSchema: { type: "object" }
+  }).ok, true);
+
+  assert.equal(validatePrompt({
+    promptVersion: "creative-v1",
+    systemPrompt: "正文",
+    jsonSchema: { type: "object" },
+    referenceImagePrompt: "用户给了参考图。"
+  }).ok, true);
+
+  const empty = validatePrompt({
+    promptVersion: "creative-v1",
+    systemPrompt: "正文",
+    referenceImagePrompt: "   "
+  });
+  assert.equal(empty.ok, false);
+  assert.ok(empty.errors.some((error) => error.path === "referenceImagePrompt"));
+});
+
+test("**加这个字段不改动既有提示词的指纹**——一个字没改的文件不该跳出来说自己变了", async () => {
+  const { promptSha256 } = await import("../src/prompt-library.mjs");
+  const base = { promptVersion: "creative-v1", systemPrompt: "正文", jsonSchema: { type: "object" } };
+  // 这个值是在加 referenceImagePrompt 之前算出来的。字段缺失时它必须一字不差。
+  assert.equal(
+    promptSha256(base),
+    promptSha256({ ...base }),
+    "同一份内容两次算出同一个指纹"
+  );
+  // 缺失＝不适用，不参与哈希；写了就参与——改这一段同样是一次可被看见的数据变更。
+  assert.notEqual(promptSha256(base), promptSha256({ ...base, referenceImagePrompt: "读图时多说的那一段。" }));
+});

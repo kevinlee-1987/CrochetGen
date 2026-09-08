@@ -1,4 +1,5 @@
 import { validateDesignSpec } from "./design-spec.mjs";
+import { validateReferenceImages } from "./reference-image.mjs";
 
 const VALIDATION_PROJECT_ID = "00000000-0000-4000-8000-000000000000";
 const VALIDATION_TIMESTAMP = "2000-01-01T00:00:00.000Z";
@@ -184,6 +185,8 @@ export function validateCreativeProviderRequest(input) {
     || typeof input.signal.addEventListener !== "function")) {
     addError("signal", "INVALID_PROVIDER_SIGNAL", "signal 必须是 AbortSignal。");
   }
+  // 参考图（F-10）。缺失与空数组是同一个意思：这次不附图。
+  errors.push(...validateReferenceImages(input.references).errors);
   return { ok: errors.length === 0, value: input, errors };
 }
 
@@ -306,7 +309,7 @@ export function createFakeCreativeProvider({ delayMs = 0 } = {}) {
      */
     describe: () => ({ vendor: "fake", model: "fixture-v1", promptVersion: "creative-v1", promptSha256: null }),
 
-    async suggestDesign({ messages = [], currentDesign = null, signal } = {}) {
+    async suggestDesign({ messages = [], currentDesign = null, references = [], signal } = {}) {
       await delay(delayMs, signal);
       const content = latestUserText(messages);
       const current = stripRevisionMetadata(currentDesign);
@@ -318,6 +321,11 @@ export function createFakeCreativeProvider({ delayMs = 0 } = {}) {
       const missingInformation = suggestion.parts.length > 0
         ? []
         : ["目标尺寸", "造型主题", "主要颜色", "部件结构"];
+      // **假数据读不了图，这件事必须说出来。** 默默忽略掉附上去的参考图，
+      // 用户会以为它被读过了——而产出看起来完全正常，他会照着它一路做下去。
+      if (references.length > 0) {
+        missingInformation.unshift(`参考图未被读取：当前使用内置假数据（共 ${references.length} 张）`);
+      }
       return {
         provider: "fake",
         model: "fixture-v1",

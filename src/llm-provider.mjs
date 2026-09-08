@@ -8,6 +8,7 @@
 // 零 runtime 依赖：用 fetch 手写，不引任何厂商 SDK。
 
 import { loadPrompt, DEFAULT_SHAPE_PROMPT_PATH } from "./prompt-library.mjs";
+import { toImageContentParts } from "./reference-image.mjs";
 import { resolveLlmConfig } from "./llm-providers.mjs";
 
 /**
@@ -45,18 +46,54 @@ export class LlmProviderError extends Error {
 /** 把凭证从任何要外泄的文本里抹掉。上游可能把 message 原样返给前端。 */
 const scrub = (text, secret) => String(text ?? "").split(secret).join("[已隐藏的凭证]");
 
-const toMessages = (messages, currentDesign, systemPrompt) => {
-  const chat = [{ role: "system", content: systemPrompt }];
+/**
+ * 把参考图挂到最后一条用户消息上（F-10）。
+ *
+ * 图必须跟着**那一句话**走，而不是自成一条消息：用户说的是「照这张图改耳朵」，
+ * 把图和这句话拆到两条消息里，模型就得自己猜它们的对应关系。
+ *
+ * 没有 `referenceImagePrompt` 的提示词**拒绝读图**，不是静默地把图发出去：
+ * 那样模型收到几张没有任何说明的图，多半会从图上估一个尺寸出来，
+ * 而一张图没有比例尺——估出来的毫米数会一路走到线材用量和购买清单上。
+ */
+const attachReferences = (chat, references, referenceImagePrompt) => {
+  if (!Array.isArray(references) || references.length === 0) return chat;
+  if (typeof referenceImagePrompt !== "string" || referenceImagePrompt.trim() === "") {
+    throw new LlmProviderError(
+      "LLM_REFERENCE_NOT_SUPPORTED",
+      "这一版提示词没有读图那一段，附上的参考图不会被发出去。"
+      + "请在提示词文件里补 referenceImagePrompt，或去掉参考图重试。",
+      { statusCode: 409 }
+    );
+  }
+  const lastUser = chat.findLastIndex((message) => message.role === "user");
+  const parts = toImageContentParts(references);
+  if (lastUser === -1) {
+    chat.push({ role: "user", content: parts });
+  } else {
+    chat[lastUser] = {
+      role: "user",
+      content: [{ type: "text", text: chat[lastUser].content }, ...parts]
+    };
+  }
+  // 读图那一段插在正文之后：它是对这一次请求的补充说明，不是另一套人格。
+  chat.splice(1, 0, { role: "system", content: referenceImagePrompt });
+  return chat;
+};
+
+const toMessages = (messages, currentDesign, prompt, references) => {
+  const chat = [{ role: "system", content: prompt.systemPrompt }];
   if (currentDesign) {
     chat.push({
       role: "system",
-      content: `这是当前已确认的设计规格，请在它的基础上修改：\n${JSON.stringify(currentDesign)}`
+      content: `这是当前已确认的设计规格，请在它的基础上修改：
+${JSON.stringify(currentDesign)}`
     });
   }
   for (const message of messages) {
     chat.push({ role: message.role === "assistant" ? "assistant" : "user", content: message.content });
   }
-  return chat;
+  return attachReferences(chat, references, prompt.referenceImagePrompt);
 };
 
 const normalizeUsage = (usage) => {
@@ -156,12 +193,12 @@ export function createLlmCreativeProvider(config, { prompt, fetch: fetchImpl = g
   const responseFormat = responseFormatFor(config, prompt, "design_suggestion");
 
   return {
-    async suggestDesign({ messages = [], currentDesign = null, signal } = {}) {
+    async suggestDesign({ messages = [], currentDesign = null, references = [], signal } = {}) {
       return withBoundedRetry(config, async () => {
         const { parsed, usage } = await callChatCompletions({
           config,
           fetchImpl,
-          messages: toMessages(messages, currentDesign, prompt.systemPrompt),
+          messages: toMessages(messages, currentDesign, prompt, references),
           responseFormat,
           signal
         });
@@ -185,8 +222,8 @@ export function createLlmCreativeProvider(config, { prompt, fetch: fetchImpl = g
  * 目标尺寸必须真的发出去：模型看不到它就只能编一个，而轮廓与目标尺寸的比对
  * 是硬的——编出来的那份连保存都保存不了，用户看到的会是一串对不上的毫米数。
  */
-const toShapeMessages = (input, systemPrompt) => {
-  const chat = [{ role: "system", content: systemPrompt }];
+const toShapeMessages = (input, prompt) => {
+  const chat = [{ role: "system", content: prompt.systemPrompt }];
   if (input.design) {
     chat.push({ role: "system", content: `这只玩偶的设计规格：
 ${JSON.stringify(input.design)}` });
@@ -197,7 +234,7 @@ ${JSON.stringify(input.design)}` });
       + `写进 missingInformation。
 ${JSON.stringify(input.parts)}`
   });
-  return chat;
+  return attachReferences(chat, input.references, prompt.referenceImagePrompt);
 };
 
 /**
@@ -227,7 +264,7 @@ export function createLlmShapeProvider(config, { prompt, fetch: fetchImpl = glob
         const { parsed, usage } = await callChatCompletions({
           config,
           fetchImpl,
-          messages: toShapeMessages(input, prompt.systemPrompt),
+          messages: toShapeMessages(input, prompt),
           responseFormat,
           signal: input.signal
         });

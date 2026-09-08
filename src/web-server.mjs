@@ -1956,15 +1956,36 @@ export function createCrochetGenServer({
     suggestDesign: (...args) => activeCreativeProvider.suggestDesign(...args),
     describe: () => activeCreativeProvider.describe?.() ?? null
   };
+  const conceptAssetStore = createConceptAssetStore({ dataDir });
+  /**
+   * 读一张参考图交给模型（F-10）。
+   *
+   * 参考图**就是**概念图资产（`user-upload` 那一支），不另开一套存储：
+   * 多一份契约、一份仓储、一处归属过滤，就多一处泄漏面。
+   * 代价是它挂在设计修订上，所以读图这条路的前提是项目里已经有一版设计。
+   *
+   * 归属判定由调用它的服务在 `readProject` 那一步做完；这里只负责把字节取出来。
+   */
+  const readReferenceImage = async (projectId, assetId) => {
+    const asset = await conceptAssetStore.readAsset(projectId, assetId);
+    const binary = await conceptAssetStore.readAssetBinary(projectId, assetId);
+    return {
+      id: asset.id,
+      mediaType: asset.mediaType,
+      byteLength: asset.byteLength,
+      sha256: asset.sha256,
+      base64: Buffer.from(binary).toString("base64")
+    };
+  };
   const creativeProjectService = createCreativeProjectService({
     store: creativeProjectStore,
     provider: creativeProviderProxy,
     providerTimeoutMs: creativeProviderTimeoutMs,
+    readReferenceImage,
     log
   });
   const modelConfigStore = createModelConfigStore({ dataDir });
   const productFeedbackService = createProductFeedbackService({ store: creativeProjectStore });
-  const conceptAssetStore = createConceptAssetStore({ dataDir });
   const partPlanService = createPartPlanService({
     store: creativeProjectStore,
     conceptStore: conceptAssetStore
@@ -2001,7 +2022,8 @@ export function createCrochetGenServer({
     // 和创意那一份同一个理由走代理：管理员改完配置当场重装，
     // 服务对象拿在手里的必须是**当前生效**的那一个。
     shapeProvider: shapeProviderProxy,
-    shapeProviderTimeoutMs
+    shapeProviderTimeoutMs,
+    readReferenceImage
   });
   const projectPaletteService = createProjectPaletteService({
     store: creativeProjectStore,

@@ -12,6 +12,7 @@
 // 盖章在服务层落盘时做，这里只负责把模型自报的那一份挡回去。
 
 import { validatePartShapeRevision } from "./part-shape.mjs";
+import { validateReferenceImages } from "./reference-image.mjs";
 
 const PROBE_PROJECT_ID = "00000000-0000-4000-8000-000000000000";
 const PROBE_TIMESTAMP = "2000-01-01T00:00:00.000Z";
@@ -82,6 +83,8 @@ export function validateShapeProviderRequest(input) {
     || typeof input.signal.addEventListener !== "function")) {
     addError("signal", "INVALID_SHAPE_REQUEST_SIGNAL", "signal 必须是 AbortSignal。");
   }
+  // 参考图（F-10）：图给的是形状，尺寸仍然以目标尺寸为准。
+  errors.push(...validateReferenceImages(input.references).errors);
 
   return { ok: errors.length === 0, value: input, errors };
 }
@@ -208,9 +211,13 @@ export function createFakeShapeProvider() {
      */
     describe: () => ({ vendor: "fake", model: "fixture-v1", promptVersion: "shape-v1", promptSha256: null }),
 
-    async suggestDesignShapes({ parts = [] } = {}) {
+    async suggestDesignShapes({ parts = [], references = [] } = {}) {
       const shapes = [];
       const missingInformation = [];
+      // 假数据读不了图。默默忽略掉会让人以为它被读过了。
+      if (references.length > 0) {
+        missingInformation.push(`参考图未被读取：当前使用内置假数据（共 ${references.length} 张）`);
+      }
 
       for (const part of parts) {
         const dimensions = part?.targetDimensionsMm;

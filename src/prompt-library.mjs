@@ -19,7 +19,17 @@ export const DEFAULT_PROMPT_PATH = path.join(projectRoot, "configs", "prompts", 
 /** 部件轮廓提示词（F-09）。和创意那份是两个文件——两种产出，两套约束。 */
 export const DEFAULT_SHAPE_PROMPT_PATH = path.join(projectRoot, "configs", "prompts", "shape-v1.json");
 
-const PROMPT_FIELDS = new Set(["promptVersion", "systemPrompt", "jsonSchema", "$comment", "createdAt"]);
+const PROMPT_FIELDS = new Set([
+  "promptVersion",
+  "systemPrompt",
+  // F-10：附上参考图时多说的那一段。**没有这个字段＝这份提示词不读图**，
+  // 和 jsonSchema 缺失表示「不约束结构化输出」是同一条：缺失是「不适用」，
+  // 不是「有一个空的」。它是提示词，所以它在这个文件里，不在适配器的代码里。
+  "referenceImagePrompt",
+  "jsonSchema",
+  "$comment",
+  "createdAt"
+]);
 
 export class PromptLibraryError extends Error {
   constructor(code, message, options = {}) {
@@ -58,6 +68,10 @@ export function validatePrompt(input) {
   // 图像提示词就是这样：它要的产出是图片字节，没有 JSON 结构可约束。
   // 硬塞一个占位 schema 会让人以为那里真的有约束在起作用。
   // 字段缺失＝不适用；写了就必须是合法的。
+  if (input.referenceImagePrompt !== undefined
+    && (typeof input.referenceImagePrompt !== "string" || input.referenceImagePrompt.trim() === "")) {
+    addError("referenceImagePrompt", "INVALID_REFERENCE_PROMPT", "读图提示词写了就不能是空的。");
+  }
   if (input.jsonSchema !== undefined && input.jsonSchema !== null) {
     if (!isPlainObject(input.jsonSchema)) {
       addError("jsonSchema", "INVALID_PROMPT_SCHEMA", "jsonSchema 必须是 JSON 对象。");
@@ -82,6 +96,12 @@ export function promptSha256(prompt) {
     systemPrompt: prompt?.systemPrompt ?? null,
     jsonSchema: stableClone(prompt?.jsonSchema ?? null)
   };
+  // **只在真的有这一段时才进哈希。** 无条件塞一个 null 进去会让每一份既有提示词的
+  // 指纹当场变一遍，于是所有既有规格都跳出来说自己是另一版提示词出来的——
+  // 而那些文件一个字都没改。缺失＝不适用，不适用的东西不该改变指纹。
+  if (typeof prompt?.referenceImagePrompt === "string") {
+    canonical.referenceImagePrompt = prompt.referenceImagePrompt;
+  }
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
