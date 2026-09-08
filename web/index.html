@@ -34,10 +34,6 @@
   </header>
 
   <main class="page-shell">
-    <!-- 老数据的去向：空列表和「数据被删掉了」必须让人分得开。 -->
-    <p id="ownership-notice" class="ownership-notice" role="status" aria-live="polite" hidden></p>
-    <!-- 接的是谁：没接通时更显眼，接通了反而安静——要防的是「以为接通了其实没有」。 -->
-    <p id="model-status" class="model-status" role="status" aria-live="polite" hidden></p>
     <section class="intro" aria-labelledby="page-title">
       <p class="eyebrow">IDEA → CROCHET PATTERN</p>
       <h1 id="page-title">把一个玩偶的想法，变成<br><em>能照着钩</em>的图解。</h1>
@@ -64,6 +60,25 @@
         <a id="start-from-capabilities" class="intro-action intro-action-quiet" href="/capabilities">它能做什么、做不到什么</a>
       </div>
     </section>
+
+    <!--
+      这两条提示**摆在首屏文案之下**，不是之上。
+
+      它们默认 hidden，取到状态之后才显示，而摆在最上面时那一下会把整个首屏
+      整块顶下去——实测移动端 CLS 0.204，位移的源节点正是 .intro 与
+      #creative-workspace。和「模型配置表单摆首屏之上」踩的是同一个洞。
+
+      移到这里不牺牲那句「没接通时更显眼」：它仍然在工作台正上方，
+      而工作台才是真正会用到模型的地方。归属提示同理——它说的是项目列表的事，
+      贴着列表比贴着标题更该待。
+
+      预留固定高度不行：这两条的文案长度差得远（接通了一句话，没接通四五行），
+      预留够长的一段会在接通时留下一大块空白。
+    -->
+    <!-- 老数据的去向：空列表和「数据被删掉了」必须让人分得开。 -->
+    <p id="ownership-notice" class="ownership-notice" role="status" aria-live="polite" hidden></p>
+    <!-- 接的是谁：没接通时更显眼，接通了反而安静——要防的是「以为接通了其实没有」。 -->
+    <p id="model-status" class="model-status" role="status" aria-live="polite" hidden></p>
 
     <section id="creative-workspace" class="history-panel creative-panel" aria-labelledby="creative-title" data-workspace="creative">
       <div class="history-heading">

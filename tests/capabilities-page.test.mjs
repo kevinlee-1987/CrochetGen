@@ -98,6 +98,25 @@ test("页面描述（搜索结果与分享卡片里那一行）跟着改了", as
   });
 });
 
+test("**两条提示摆在首屏文案之下**——摆之上会把整个首屏顶下去", async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const body = visible((await fetchPage(baseUrl, "/")).html);
+    const intro = body.indexOf('class="intro"');
+    const workspace = body.indexOf('id="creative-workspace"');
+    for (const id of ["ownership-notice", "model-status"]) {
+      const at = body.indexOf(`id="${id}"`);
+      assert.ok(at > intro, `#${id} 摆在了首屏文案之上`);
+      assert.ok(at < workspace, `#${id} 应该在工作台正上方，别掉到别处去`);
+    }
+    // 这两条默认 hidden，取到状态之后才显示。摆在最上面时那一下会把整块顶下去：
+    // 实测移动端 CLS 0.204，位移源节点正是 .intro 与 #creative-workspace。
+    // 移到首屏文案之下后 0.058，桌面 0.207 → 0.035。
+    // 预留固定高度不行——接通了一句话、没接通四五行，长度差得远。
+    assert.match(body, /id="model-status"[^>]*hidden/);
+    assert.match(body, /id="ownership-notice"[^>]*hidden/);
+  });
+});
+
 // ---- 「做不到什么」逐条钉住 ----
 
 test("**每一条硬边界都还在**——删掉哪一条，用户就会花一晚上去撞它", async () => {
