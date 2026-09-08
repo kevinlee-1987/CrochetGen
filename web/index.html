@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4efe5">
-  <meta name="description" content="CrochetGen 本地研究工具：将受支持的 OBJ/STL 模型转换为经过针数校验的连续螺旋短针图纸。">
+  <meta name="description" content="CrochetGen：把一个玩偶的想法变成可以照着钩的图解、装配说明和线材清单。不需要建模软件；AI 只给建议，你确认了才往下走。">
   <title>CrochetGen 本地研究台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23d7654c'/%3E%3Ctext x='32' y='38' text-anchor='middle' font-family='Arial' font-size='19' font-weight='700' fill='white'%3ECG%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/app.css">
@@ -23,6 +23,7 @@
       <a href="#result-panel">查看图纸</a>
       <a href="#multi-part-projects">玩偶项目</a>
       <a href="#job-history">历史记录</a>
+      <a href="/capabilities">能力与边界</a>
     </nav>
     <span class="build-badge">LOCAL RESEARCH BUILD</span>
     <!-- 默认隐藏：单用户模式下没有「会话」这件事，这块界面根本不该出现。 -->
@@ -38,12 +39,29 @@
     <!-- 接的是谁：没接通时更显眼，接通了反而安静——要防的是「以为接通了其实没有」。 -->
     <p id="model-status" class="model-status" role="status" aria-live="polite" hidden></p>
     <section class="intro" aria-labelledby="page-title">
-      <p class="eyebrow">3D MODEL → CROCHET PATTERN</p>
-      <h1 id="page-title">把简单造型，变成<br><em>能够验证</em>的钩织初稿。</h1>
-      <p class="lede">上传封闭的单主体 OBJ 或 STL，输入实际钩织密度。系统会先拒绝不适合连续螺旋短针的模型，再生成逐圈图纸。</p>
+      <p class="eyebrow">IDEA → CROCHET PATTERN</p>
+      <h1 id="page-title">把一个玩偶的想法，变成<br><em>能照着钩</em>的图解。</h1>
+      <!--
+        这三句话是新手唯一会读的东西，所以它们只回答新手真正在问的三个问题：
+        我要准备什么、AI 会不会替我拿主意、我第一步该点哪。
+
+        原来这里写的是「上传封闭的单主体 OBJ 或 STL」——那是 Phase 0 的产品。
+        主路径早就不需要建模软件了，而那句话会让一个没有 3D 模型的人
+        当场认定自己用不了。
+      -->
+      <p class="lede">
+        用中文描述你想钩的东西，系统整理成设计规格、部件拆分、逐圈图解、装配说明和线材清单。
+        <strong>不需要建模软件</strong>——部件的形状用一组半径轮廓描述，模型在本机生成。
+      </p>
+      <p class="lede intro-caveat">
+        <strong>AI 只给建议，不替你拿主意。</strong>
+        每一项都标着「AI 建议」，你确认之前它进不了下一步——因为一个编出来的尺寸
+        和你真正想要的尺寸在数据里看起来一模一样，而错的那个会一路走到买线清单上。
+      </p>
       <div class="intro-actions">
         <a id="start-from-idea" class="intro-action intro-action-primary" href="#creative-workspace" data-creative-workspace="creative">从创意开始</a>
         <a id="start-from-model" class="intro-action" href="#part-generation">导入已有模型</a>
+        <a id="start-from-capabilities" class="intro-action intro-action-quiet" href="/capabilities">它能做什么、做不到什么</a>
       </div>
     </section>
 

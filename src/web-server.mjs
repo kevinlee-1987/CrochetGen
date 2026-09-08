@@ -68,6 +68,7 @@ import {
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const indexPath = path.join(projectRoot, "web", "index.html");
+const capabilitiesPagePath = path.join(projectRoot, "web", "capabilities.html");
 const stylePath = path.join(projectRoot, "web", "app.css");
 const scriptPath = path.join(projectRoot, "web", "app.js");
 const previewScriptPath = path.join(projectRoot, "web", "preview.js");
@@ -2841,6 +2842,15 @@ export function createCrochetGenServer({
       await requestOwner.run(identity, async () => {
         if (request.method === "GET" && url.pathname === "/") {
           send(response, 200, await readFile(indexPath, "utf8"), "text/html");
+          return;
+        }
+        // 「能做什么、做不到什么」（新手引导）。
+        //
+        // **排在认证之后**，和首页一样。它不含任何用户数据，但也没有理由
+        // 在登录之前放出去：这一页是给已经在用这个工具的人看的，
+        // 而多租户部署下未登录的访客本来就只该看见登录页。
+        if (request.method === "GET" && url.pathname === "/capabilities") {
+          send(response, 200, await readFile(capabilitiesPagePath, "utf8"), "text/html");
           return;
         }
         if (request.method === "GET" && url.pathname === "/api/trial-profiles") {

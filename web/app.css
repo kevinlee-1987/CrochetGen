@@ -1048,3 +1048,62 @@ tbody tr:focus-visible { outline: 2px solid #e7c15b; outline-offset: -2px; }
 .feedback-status:empty { display: none; }
 .feedback-status.is-error { color: var(--coral-dark); }
 .feedback-form :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* ── 能力与边界页（/capabilities）───────────────────────────────
+   一个只用来读的页面，所以它刻意不复用 .panel 那套：
+   .panel 有 min-height 550px 和毛玻璃背景，那是给工作区面板的，
+   连着摆四段会变成四块半屏高的空盒子。
+
+   也刻意不用 <table>：全局 table 样式是给历史记录那张深色表做的
+   （深色表头、等宽首列、整行可点），套在正文里会变成一张能点的假表格。
+   这里用 <dl>，顺带在窄屏上自动变成上下两行。 */
+.doc-shell { width: min(760px, calc(100% - 40px)); padding-bottom: 64px; }
+.doc-shell .intro { max-width: none; }
+
+.doc-section { margin-bottom: 34px; padding: clamp(20px, 3.4vw, 28px); border: 1px solid var(--line); border-radius: 18px; background: var(--white); }
+.doc-section h2 { margin: 0 0 14px; font-size: clamp(21px, 3.2vw, 26px); line-height: 1.25; }
+.doc-section h3 { margin: 26px 0 8px; font-size: 15px; letter-spacing: 0.01em; }
+.doc-section h3:first-of-type { margin-top: 18px; }
+.doc-section p { margin: 0 0 10px; font-size: 14px; line-height: 1.65; }
+.doc-section code { padding: 1px 5px; border-radius: 5px; background: var(--paper-deep); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.92em; }
+
+.doc-lead { font-size: 16px !important; font-weight: 650; }
+
+/* 「做不到什么」整段加一条左边框。颜色只是冗余——那一节的标题本身就写着
+   「它做不到的事」，靠颜色分辨的人和不靠的人读到的是同一件事（WCAG 1.4.1）。 */
+.doc-section-limits { border-left: 4px solid var(--coral); }
+
+.doc-flow { margin: 0 0 14px; padding-left: 22px; }
+.doc-flow > li { margin-bottom: 7px; font-size: 14px; line-height: 1.6; }
+.doc-branch { margin: 6px 0 0; padding-left: 18px; list-style: none; }
+.doc-branch > li { position: relative; margin-bottom: 4px; padding-left: 14px; color: var(--muted-on-deep); font-size: 13.5px; }
+.doc-branch > li::before { position: absolute; left: 0; content: "└"; }
+
+.doc-list { margin: 0 0 12px; padding-left: 20px; }
+.doc-list > li { margin-bottom: 7px; font-size: 14px; line-height: 1.6; }
+.doc-list-ordered > li { margin-bottom: 10px; }
+
+.doc-terms { display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: 8px 18px; margin: 0 0 14px; }
+.doc-terms-wide { grid-template-columns: minmax(150px, auto) 1fr; }
+.doc-terms dt { font-size: 13.5px; font-weight: 700; line-height: 1.5; }
+.doc-terms dd { margin: 0; font-size: 13.5px; line-height: 1.6; }
+
+.doc-callout { margin: 16px 0 0 !important; padding: 14px 16px; border: 1px solid var(--line); border-left: 4px solid var(--moss); border-radius: 12px; background: var(--paper); }
+.doc-quote { margin: 0 0 12px !important; padding: 12px 14px; border-radius: 10px; background: var(--paper-deep); overflow-x: auto; }
+.doc-quote code { background: none; white-space: pre; }
+
+/* 首页那句「AI 只给建议」——它是理解整个产品的钥匙，
+   但它不该和标题下那句主文案抢同一个视觉重量。 */
+.intro-caveat { margin-top: 12px; font-size: 14px; }
+/* 透明底的控件必须自己有一道看得见的轮廓：.intro-action 那两个兄弟靠白色填充
+   和页面区分得开，这一个没有填充，就只剩边框了。--line 在米色底上只有 1.4:1，
+   达不到 WCAG 1.4.11 的 3:1——和 .session-logout、.model-config-row 同一条。 */
+.intro-action-quiet { border-color: var(--muted-on-deep); color: var(--muted-on-deep); background: transparent; }
+.intro-action-quiet:hover { border-color: var(--ink); color: var(--ink); }
+
+@media (max-width: 560px) {
+  .doc-shell { width: min(100% - 24px, 760px); }
+  .doc-section { padding: 18px 16px; border-radius: 14px; }
+  .doc-terms, .doc-terms-wide { grid-template-columns: 1fr; gap: 2px 0; }
+  .doc-terms dd { margin-bottom: 10px; }
+}
